@@ -1804,7 +1804,68 @@
     opacity: 1;
   }
 
-  </style>
+  
+  /* Termômetro de certeza: estados base e selecionados distintos em telas pequenas. */
+  [data-theme="light"] .certainty-bar .cert-btn {
+    min-height: 42px;
+    padding: 9px 13px;
+    border: 1.5px solid #bcc9be;
+    background: #f8faf7;
+    color: #48564c;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    box-shadow: none;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn:focus-visible {
+    outline: 3px solid rgba(83, 107, 90, .35);
+    outline-offset: 2px;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn.active-Certeza {
+    color: #1f5730;
+    background: #dcefe0;
+    border: 2px solid #4f805a;
+    box-shadow: 0 0 0 2px rgba(79, 128, 90, .18);
+    font-weight: 800;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn.active-Dúvida {
+    color: #684b0d;
+    background: #f8edcf;
+    border: 2px solid #ae8736;
+    box-shadow: 0 0 0 2px rgba(174, 135, 54, .18);
+    font-weight: 800;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn.active-Chute {
+    color: #7a332e;
+    background: #f5e0dd;
+    border: 2px solid #b36b63;
+    box-shadow: 0 0 0 2px rgba(179, 107, 99, .18);
+    font-weight: 800;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn[class*="active-"]::before {
+    content: "✓";
+    display: inline-block;
+    margin-right: 6px;
+    font-weight: 900;
+  }
+
+  .sync-conflict-modal { width: min(680px, calc(100vw - 28px)); }
+  .sync-conflict-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 12px; }
+  .sync-conflict-version { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); min-width: 0; }
+  .sync-conflict-version strong { color: var(--text); }
+  .sync-conflict-version p { color: var(--text-muted); font-size: .82rem; line-height: 1.5; margin: 0; flex: 1; overflow-wrap: anywhere; }
+  .sync-conflict-version .btn { width: 100%; min-height: 42px; white-space: normal; }
+  .sync-conflict-offline { color: var(--warning); background: var(--warning-soft); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: .84rem; }
+  .sync-conflict-footnote { color: var(--text-muted); font-size: .78rem; line-height: 1.5; margin-bottom: 0; }
+  @media (max-width: 560px) {
+    .certainty-bar { gap: 8px; }
+    .certainty-bar .cert-btn { min-height: 44px; flex: 1 1 28%; padding: 9px 10px; font-size: 12px; }
+    [data-theme="light"] .certainty-bar .cert-btn { flex: 1 1 28%; }
+    .sync-conflict-grid { grid-template-columns: 1fr; }
+    .sync-conflict-modal { max-height: calc(100dvh - 24px); overflow-y: auto; }
+  }
+
+</style>
 </head>
 <body>
   <section id="authGate" class="auth-gate no-print" aria-label="Acesso ao ESTUDO">
@@ -2480,6 +2541,27 @@
     </div>
   </div>
 
+  <div id="syncConflictModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="syncConflictTitle" aria-describedby="syncConflictDescription">
+    <div class="modal sync-conflict-modal">
+      <div class="card-title"><span id="syncConflictTitle">Conflito entre dispositivos</span></div>
+      <p id="syncConflictDescription">A mesma conta foi modificada em mais de um dispositivo. Escolha qual versão deverá permanecer na sua conta. A outra versão será baixada automaticamente como backup antes da substituição.</p>
+      <div class="sync-conflict-grid">
+        <section class="sync-conflict-version">
+          <strong>Versão deste dispositivo</strong>
+          <p id="syncConflictLocalSummary">Carregando resumo...</p>
+          <button class="btn btn-primary" id="btnKeepLocalVersion" type="button">Manter esta versão</button>
+        </section>
+        <section class="sync-conflict-version">
+          <strong>Versão mais recente na nuvem</strong>
+          <p id="syncConflictCloudSummary">Carregando resumo...</p>
+          <button class="btn" id="btnUseCloudVersion" type="button">Manter versão da nuvem</button>
+        </section>
+      </div>
+      <p id="syncConflictOfflineNotice" class="sync-conflict-offline hidden" role="status">Reconecte à Internet para consultar a versão atual e resolver o conflito com segurança.</p>
+      <p class="sync-conflict-footnote">As versões não serão mescladas automaticamente. A cópia que não for mantida será exportada como arquivo JSON para que você possa recuperá-la, se necessário.</p>
+    </div>
+  </div>
+
   <div id="confirmModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="modal">
       <div class="card-title"><span id="confirmTitle"></span></div>
@@ -2539,6 +2621,7 @@
     let hasPendingCloudSync = false;
     let cloudReady = false;        // só salva depois de carregar o estado da conta
     let cloudStale = false;        // existe uma revisão remota concorrente
+    let pendingSyncConflict = null; // preserva o snapshot remoto e a revisão para escolha explícita
     let saveInFlight = false;
     let saveInFlightPromise = null;
     let saveQueued = false;
@@ -2937,6 +3020,12 @@
           revision: stateRevision,
           pending: Boolean(hasPendingCloudSync),
           data: serializeStudentState(),
+          syncConflict: pendingSyncConflict ? {
+            remoteData: pendingSyncConflict.remoteData || {},
+            remoteRevision: Number(pendingSyncConflict.remoteRevision) || 0,
+            remoteUpdatedAt: pendingSyncConflict.remoteUpdatedAt || null,
+            detectedAt: pendingSyncConflict.detectedAt || new Date().toISOString()
+          } : null,
           savedAt: new Date().toISOString()
         }));
       } catch (e) {
@@ -2957,6 +3046,122 @@
       cloudLoadRetryTimer = setTimeout(() => loadFromCloud().catch((e) => console.warn('Nova tentativa de sincronização falhou:', e)), 12000);
     }
 
+    function summarizeStudentVersion(snapshot) {
+      const state = snapshot && typeof snapshot === 'object' ? snapshot : {};
+      const active = state.activeExam && typeof state.activeExam === 'object' ? state.activeExam : null;
+      const activeAnswers = active && active.answers && typeof active.answers === 'object'
+        ? Object.values(active.answers).filter(Boolean).length : 0;
+      const activeSummary = active
+        ? `Sessão em andamento: ${active.title || 'Simulado'} — ${activeAnswers}/${(active.questions || []).length} respondidas`
+        : 'Nenhuma sessão em andamento';
+      const savedCount = Array.isArray(state.activeExams) ? state.activeExams.length : 0;
+      const historyCount = Array.isArray(state.history) ? state.history.length : 0;
+      const updatedAt = Number(state.updatedAt) || 0;
+      const dateSummary = updatedAt ? new Date(updatedAt).toLocaleString('pt-BR') : 'sem registro de alteração';
+      return [activeSummary, `${savedCount} sessão(ões) interrompida(s)`, `${historyCount} simulado(s) concluído(s)`, `Alteração local: ${dateSummary}`].join(' · ');
+    }
+
+    function showSyncConflictModal(canResolve = true) {
+      if (!pendingSyncConflict || !activeUser) return;
+      $('syncConflictLocalSummary').textContent = summarizeStudentVersion(serializeStudentState());
+      $('syncConflictCloudSummary').textContent = summarizeStudentVersion(pendingSyncConflict.remoteData || {});
+      $('btnKeepLocalVersion').disabled = !canResolve;
+      $('btnUseCloudVersion').disabled = !canResolve;
+      $('syncConflictOfflineNotice').classList.toggle('hidden', canResolve);
+      $('syncConflictModal').classList.remove('hidden');
+      if (canResolve) $('btnKeepLocalVersion').focus();
+    }
+
+    function hideSyncConflictModal() {
+      $('syncConflictModal').classList.add('hidden');
+    }
+
+    function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true) {
+      pendingSyncConflict = {
+        remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
+        remoteRevision: Number(remoteRevision) || 0,
+        remoteUpdatedAt: remoteUpdatedAt || null,
+        localRevision: Number(localRevision) || 0,
+        detectedAt: new Date().toISOString()
+      };
+      stateRevision = Number(localRevision) || 0;
+      hasPendingCloudSync = true;
+      cloudStale = true;
+      cloudReady = false;
+      cloudSyncFailed = !canResolve;
+      setSyncPill('error', canResolve ? 'Conflito — escolha uma versão' : 'Conflito — aguardando conexão');
+      writeLocalNow();
+      showSyncConflictModal(canResolve && navigator.onLine);
+    }
+
+    function downloadConflictSnapshot(snapshot, label) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const payload = {
+        titulo: `ESTUDO — cópia preservada (${label})`,
+        exportadoEm: new Date().toISOString(),
+        ...((snapshot && typeof snapshot === 'object') ? snapshot : {})
+      };
+      downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+        `estudo_conflito_${label}_${stamp}.json`);
+    }
+
+    async function resolveSyncConflict(choice) {
+      if (!pendingSyncConflict || !activeUser) return;
+      if (!navigator.onLine || !cloudReady && !cloudStale && cloudSyncFailed) {
+        showToast('A conexão é necessária para resolver o conflito com segurança.');
+        return;
+      }
+
+      const conflict = pendingSyncConflict;
+      const localSnapshot = serializeStudentState();
+      const cloudSnapshot = conflict.remoteData || {};
+      const cloudRevision = Number(conflict.remoteRevision) || 0;
+      const ownerId = activeUser.id;
+
+      try {
+        if (choice === 'local') {
+          // Preserva a cópia da nuvem antes de substituí-la deliberadamente.
+          downloadConflictSnapshot(cloudSnapshot, 'nuvem');
+          pendingSyncConflict = null;
+          stateRevision = cloudRevision;
+          cloudStale = false;
+          cloudReady = true;
+          cloudSyncFailed = false;
+          hasPendingCloudSync = true;
+          db.updatedAt = Math.max(Date.now(), (Number(db.updatedAt) || 0) + 1);
+          hideSyncConflictModal();
+          writeLocalNow();
+          await pushStudentState();
+          if (!activeUser || activeUser.id !== ownerId) return;
+          if (pendingSyncConflict || cloudStale) {
+            showToast('Outra alteração chegou à nuvem durante a resolução. Compare as versões novamente.');
+          } else if (!hasPendingCloudSync && !cloudSyncFailed) {
+            showToast('Versão deste dispositivo mantida e sincronizada. A versão anterior da nuvem foi baixada como backup.');
+          } else {
+            showToast('Sua versão foi preservada neste dispositivo. A sincronização ainda está pendente; mantenha o navegador aberto.');
+          }
+        } else if (choice === 'cloud') {
+          // Preserva a cópia local antes de substituí-la pela revisão remota.
+          downloadConflictSnapshot(localSnapshot, 'dispositivo');
+          applyLoadedDb(cloudSnapshot);
+          stateRevision = cloudRevision;
+          pendingSyncConflict = null;
+          hasPendingCloudSync = false;
+          cloudStale = false;
+          cloudReady = true;
+          cloudSyncFailed = false;
+          hideSyncConflictModal();
+          writeLocalNow();
+          refreshCurrentView();
+          showToast('Versão da nuvem mantida. A cópia deste dispositivo foi baixada como backup.');
+          setSyncPill('synced', 'Sincronizado');
+        }
+      } catch (err) {
+        console.error('Falha ao resolver conflito entre dispositivos:', err);
+        showToast('Não foi possível concluir a escolha: ' + (err.message || err));
+      }
+    }
+
     async function loadFromCloud(options = {}) {
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser) return false;
       clearTimeout(cloudLoadRetryTimer);
@@ -2973,15 +3178,15 @@
         if (error) throw error;
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
-          if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
+          if (cached && cached.pending && (cached.syncConflict || Number(cached.revision) !== remoteRevision)) {
+            applyLoadedDb(cached.data);
+            const localRevision = Number(cached.revision) || 0;
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true);
+          } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
             applyLoadedDb(cached.data); stateRevision = remoteRevision;
             hasPendingCloudSync = true; cloudStale = false; cloudReady = true;
+            pendingSyncConflict = null;
             writeLocalNow(); await pushStudentState();
-          } else if (cached && cached.pending && Number(cached.revision) !== remoteRevision) {
-            applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
-            hasPendingCloudSync = true; cloudStale = true; cloudReady = false;
-            setSyncPill('error', 'Conflito entre dispositivos');
-            showToast('Há alterações locais e uma revisão mais recente na nuvem. Exporte um backup antes de recarregar os dados da conta.');
           } else {
             applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
             hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
@@ -3006,7 +3211,21 @@
         if (cached && cached.data) {
           applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
           hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
-          setSyncPill('error', 'Offline — cache deste dispositivo'); scheduleCloudLoadRetry(); return false;
+          if (cached.syncConflict) {
+            pendingSyncConflict = {
+              remoteData: cached.syncConflict.remoteData || {},
+              remoteRevision: Number(cached.syncConflict.remoteRevision) || 0,
+              remoteUpdatedAt: cached.syncConflict.remoteUpdatedAt || null,
+              localRevision: Number(cached.revision) || 0,
+              detectedAt: cached.syncConflict.detectedAt || new Date().toISOString()
+            };
+            cloudStale = true;
+            setSyncPill('error', 'Conflito — aguardando conexão');
+            showSyncConflictModal(false);
+          } else {
+            setSyncPill('error', 'Offline — cache deste dispositivo');
+          }
+          scheduleCloudLoadRetry(); return false;
         }
         cloudReady = false; cloudSyncFailed = true;
         setSyncPill('error', 'Falha ao carregar a conta'); scheduleCloudLoadRetry(); return false;
@@ -3047,9 +3266,20 @@
               hasPendingCloudSync = true;
               cloudStale = true;
               cloudReady = false;
-              writeLocalNow();
-              setSyncPill('error', 'Conflito entre dispositivos');
-              showToast('Outra sessão atualizou seus dados primeiro. A sincronização foi pausada para evitar sobrescrita; exporte um backup e recarregue a versão remota.');
+              const localRevision = stateRevision;
+              const { data: remote, error: remoteError } = await supabaseClient
+                .from('estudo_student_states')
+                .select('data, revision, updated_at')
+                .eq('user_id', ownerId)
+                .maybeSingle();
+              if (!activeUser || activeUser.id !== ownerId) return;
+              if (remoteError) {
+                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false);
+                console.warn('Não foi possível consultar a versão concorrente:', remoteError);
+              } else {
+                registerSyncConflict(remote?.data || {}, Number(remote?.revision ?? result.revision) || 0,
+                  remote?.updated_at || null, localRevision, true);
+              }
               return;
             }
             if (!result || result.ok !== true) throw new Error('Resposta inesperada ao salvar os dados.');
@@ -3182,6 +3412,8 @@
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
         studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
       currentResultId = null; stateRevision = 0; hydratedUserId = null;
+      pendingSyncConflict = null;
+      $('syncConflictModal')?.classList.add('hidden');
       cloudReady = false; cloudStale = false; hasPendingCloudSync = false; cloudSyncFailed = false; saveQueued = false;
       applyTheme(); updateBankBadge();
     }
@@ -4656,7 +4888,10 @@
 
       document.querySelectorAll('.cert-btn').forEach((b) => {
         const c = b.dataset.cert;
-        b.className = 'cert-btn' + (cert === c ? ' active-' + c : '');
+        const selected = cert === c;
+        b.className = 'cert-btn' + (selected ? ' active-' + c : '');
+        b.setAttribute('aria-pressed', String(selected));
+        b.setAttribute('aria-label', `${c} (${b.textContent.match(/\((.)\)/)?.[1] || ''}) — ${selected ? 'selecionado' : 'não selecionado'}`);
       });
 
       const confirmBtn = $('btnConfirmStudy');
@@ -5645,6 +5880,8 @@
       $('authModeToggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
       $('authForgot').addEventListener('click', requestPasswordReset);
       $('btnSignOut').addEventListener('click', signOutUser);
+      $('btnKeepLocalVersion').addEventListener('click', () => resolveSyncConflict('local'));
+      $('btnUseCloudVersion').addEventListener('click', () => resolveSyncConflict('cloud'));
       $('btnAdminPublish').addEventListener('click', adminPublishFromInputs);
       $('btnAdminExport').addEventListener('click', async () => {
         if (!isAdmin) { showToast('A exportação da biblioteca é restrita aos administradores.'); return; }
