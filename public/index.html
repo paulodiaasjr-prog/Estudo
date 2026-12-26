@@ -1596,6 +1596,103 @@
     .admin-material-row span:last-child { color:var(--text-muted); white-space:nowrap; }
     @media(max-width:760px) { .admin-panel-grid { grid-template-columns:1fr; } .auth-card { padding:24px; } }
 
+  
+  /* Tema claro final: corrige cores escuras herdadas da camada visual mais recente. */
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f2f5f1; --surface: #ffffff; --surface-2: #f7f9f6; --surface-3: #edf1ed;
+    --border: #d9e1da; --border-soft: #e5ebe5; --text: #222b25; --text-muted: #66736a;
+    --muted-2: #7b887f; --muted: #66736a; --primary: #667f6d; --primary-hover: #536b5a;
+    --primary-soft: #e7eee8; --success: #527d60; --success-soft: #e3eee5;
+    --warning: #8b754e; --warning-soft: #f1ecdf; --danger: #9a625e; --danger-soft: #f3e7e5;
+    --purple: #776a91; --purple-soft: #eeeaf3; --shadow: 0 8px 24px rgba(30,40,34,.06);
+  }
+  :root { --muted: var(--text-muted); }
+  [data-theme="light"] body, [data-theme="light"] html { background: var(--bg); color: var(--text); }
+  [data-theme="light"] .app-topbar { background: rgba(250,252,249,.94); border-bottom-color: var(--border); }
+  [data-theme="light"] .breadcrumb b { color: var(--text); }
+  [data-theme="light"] .search-shortcut,
+  [data-theme="light"] .sync-pill,
+  [data-theme="light"] .icon-btn { background: var(--surface); color: var(--text-muted); border-color: var(--border); }
+  [data-theme="light"] .key { color: var(--text-muted); border-color: var(--border); }
+  [data-theme="light"] .home-start-card { background: linear-gradient(110deg,#edf3ed 0%,#f6f8f5 62%,#f8faf7 100%); border-color: var(--border); }
+  [data-theme="light"] .home-start-card h2,
+  [data-theme="light"] .solve-active-card h2 { color: var(--text); }
+  [data-theme="light"] .home-card-copy,
+  [data-theme="light"] .home-activity-row,
+  [data-theme="light"] .home-activity-main strong,
+  [data-theme="light"] .home-srs-row { color: var(--text-muted); }
+  [data-theme="light"] .home-srs-row strong,
+  [data-theme="light"] .home-activity-main span { color: var(--text); }
+  [data-theme="light"] .home-activity-mark { background: var(--surface-2); color: var(--primary); }
+  [data-theme="light"] .home-week-bar { background: #9eafa2; }
+  [data-theme="light"] .home-week-bar.current { background: var(--primary); }
+  [data-theme="light"] .btn { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .btn:hover { background: var(--surface-2); border-color: #bcc9be; }
+  [data-theme="light"] .btn-primary,
+  [data-theme="light"] .btn-success { color: #fff; background: var(--primary); border-color: var(--primary); }
+  [data-theme="light"] .btn-primary:hover,
+  [data-theme="light"] .btn-success:hover { color: #fff; background: var(--primary-hover); border-color: var(--primary-hover); }
+  [data-theme="light"] .btn-danger { color: #fff; background: #9a625e; border-color: #9a625e; }
+  [data-theme="light"] .btn-soft-primary { color: #49634f; background: #e7eee8; border-color: #d4e0d5; }
+  [data-theme="light"] .btn-soft-danger { color: #89544f; background: #f3e7e5; border-color: #ead5d2; }
+  [data-theme="light"] .form-label { color: var(--text); }
+  [data-theme="light"] .input,
+  [data-theme="light"] .textarea,
+  [data-theme="light"] .select { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .input:focus,
+  [data-theme="light"] .textarea:focus,
+  [data-theme="light"] .select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(102,127,109,.13); }
+  [data-theme="light"] .upload-zone { color: var(--text-muted); background: var(--surface-2); border-color: #bcc9be; }
+  [data-theme="light"] .upload-zone:hover,
+  [data-theme="light"] .upload-zone.dragover { background: var(--primary-soft); }
+  [data-theme="light"] .badge-topic,
+  [data-theme="light"] .tag.neutral { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .diff-Intermediária { color: #536e5a; background: #e7eee8; }
+  [data-theme="light"] .diff-Difícil { color: #806a43; background: #f1ecdf; }
+  [data-theme="light"] .diff-Cirúrgica { color: #6d5e87; background: #eeeaf3; }
+  [data-theme="light"] .badge-success { color: #456e51; background: #e3eee5; }
+  [data-theme="light"] .badge-danger { color: #89544f; background: #f3e7e5; }
+  [data-theme="light"] .badge-warning,
+  [data-theme="light"] .tag.warn { color: #806a43; background: #f1ecdf; }
+  [data-theme="light"] .alert-info { color: #405a48; background: #edf3ed; border-color: #d9e5da; }
+  [data-theme="light"] .alert-success { color: #456e51; background: #e3eee5; border-color: #d0e2d3; }
+  [data-theme="light"] .alert-warning { color: #806a43; background: #f1ecdf; border-color: #e8dfc9; }
+  [data-theme="light"] .alert-danger { color: #89544f; background: #f3e7e5; border-color: #ead5d2; }
+  [data-theme="light"] .mode-option { color: var(--text); background: var(--surface-2); }
+  [data-theme="light"] .mode-option.selected { background: var(--primary-soft); border-color: var(--primary); }
+  [data-theme="light"] .timer-box { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .timer-box.urgent { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+  [data-theme="light"] .question-text { color: var(--text); }
+  [data-theme="light"] .alt-btn { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .alt-btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--primary); }
+  [data-theme="light"] .alt-btn.selected { background: var(--primary-soft); border-color: var(--primary); }
+  [data-theme="light"] .alt-btn.correct { background: var(--success-soft); border-color: var(--success); }
+  [data-theme="light"] .alt-btn.wrong { background: var(--danger-soft); border-color: var(--danger); }
+  [data-theme="light"] .alt-letter { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .elim-btn { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .elim-btn.active { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+  [data-theme="light"] .comment-box { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .pegadinha-box { color: #6f5c38; background: #f1ecdf; border-left-color: var(--warning); }
+  [data-theme="light"] .bank-explorer-question,
+  [data-theme="light"] .bank-origin-question { background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .bank-explorer-question-head:hover { background: rgba(30,45,34,.035); }
+  [data-theme="light"] .bank-explorer-option { border-color: var(--border); }
+  [data-theme="light"] .bank-explorer-option-letter { color: var(--primary); }
+  [data-theme="light"] .material-performance-material-head span:first-child { color: var(--text); }
+  [data-theme="light"] .material-performance-material-head strong { color: var(--primary); }
+  [data-theme="light"] .material-performance-track { background: var(--border); }
+  [data-theme="light"] .weekly-performance-bar.wrong,
+  [data-theme="light"] .weekly-performance-legend .wrong-dot { background: #c2cbc4; }
+  [data-theme="light"] .weekly-performance-bar.correct { background: #7d9a83; }
+  [data-theme="light"] .bank-explorer-personal-badge.active { color: #49634f; }
+  [data-theme="light"] .calendar-event-row,
+  [data-theme="light"] .calendar-detail { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .app-sidebar { background: #202724; border-right-color: #303a35; }
+  [data-theme="light"] .app-sidebar .nav-btn.active { background: #334139; color: #edf1ed; }
+  .elim-btn { display: grid; place-items: center; line-height: 1; }
+  .elim-btn span { display: block; font-size: 18px; line-height: 1; }
+
   </style>
 </head>
 <body>
@@ -2234,7 +2331,7 @@
           <input type="checkbox" id="redoGuess" checked /> Respondidas com Chute ou Dúvida
         </label>
         <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;">
-          <input type="checkbox" id="redoFlagged" /> Marcadas para revisão ()
+          <input type="checkbox" id="redoFlagged" /> Marcadas para revisão
         </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
@@ -2246,7 +2343,7 @@
 
   <div id="editQuestionModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="editQuestionTitle">
     <div class="modal" style="max-width:760px;">
-      <div class="card-title"><span id="editQuestionTitle">Editar questão do banco</span><button class="btn btn-sm" type="button" id="btnCloseEditQuestion"></button></div>
+      <div class="card-title"><span id="editQuestionTitle">Editar questão do banco</span><button class="btn btn-sm icon-btn" type="button" id="btnCloseEditQuestion" aria-label="Fechar janela de edição" title="Fechar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
       <form id="editQuestionForm">
         <input type="hidden" id="editBankId" />
         <div class="grid-2">
@@ -2255,8 +2352,12 @@
         </div>
         <div class="form-group"><label class="form-label" for="editQStatement">Enunciado</label><textarea class="textarea" id="editQStatement" required></textarea></div>
         <div class="grid-2">
-          ${''.join([f'<div class="form-group"><label class="form-label" for="editQAlt{L}">Alternativa {L}</label><textarea class="textarea edit-q-alt" id="editQAlt{L}" style="min-height:76px;"></textarea></div>' for L in 'ABCDE'])}
-          <div class="form-group"><label class="form-label" for="editQAnswer">Gabarito</label><select class="select" id="editQAnswer">${''.join([f'<option value="{L}">{L}</option>' for L in 'ABCDE'])}</select></div>
+          <div class="form-group"><label class="form-label" for="editQAltA">Alternativa A</label><textarea class="textarea edit-q-alt" id="editQAltA" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltB">Alternativa B</label><textarea class="textarea edit-q-alt" id="editQAltB" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltC">Alternativa C</label><textarea class="textarea edit-q-alt" id="editQAltC" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltD">Alternativa D</label><textarea class="textarea edit-q-alt" id="editQAltD" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltE">Alternativa E</label><textarea class="textarea edit-q-alt" id="editQAltE" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAnswer">Gabarito</label><select class="select" id="editQAnswer"><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option><option value="E">E</option></select></div>
         </div>
         <div class="form-group"><label class="form-label" for="editQTrap">Pegadinha FGV</label><textarea class="textarea" id="editQTrap" style="min-height:90px;"></textarea></div>
         <div class="form-group"><label class="form-label" for="editQComment">Comentário explicativo</label><textarea class="textarea" id="editQComment" style="min-height:120px;"></textarea></div>
@@ -4414,7 +4515,7 @@
               <span class="alt-letter">${L}</span>
               <span>${escapeHtml(q.alternativas[L])}</span>
             </button>
-            <button class="elim-btn ${elimMap[L] ? 'active' : ''}" data-elim="${L}" title="Riscar alternativa (Shift+${L})" ${isConfirmed ? 'disabled' : ''}></button>
+            <button class="elim-btn ${elimMap[L] ? 'active' : ''}" data-elim="${L}" title="Riscar alternativa (Shift+${L})" aria-label="Riscar alternativa ${L}" ${isConfirmed ? 'disabled' : ''}><span aria-hidden="true">×</span></button>
           </div>
         `;
       }).join('');
@@ -5883,14 +5984,59 @@
             (parsed.history || []).forEach((h) => {
               if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
             });
-            const savedIds = new Set((db.activeExams || []).map((item) => item.id));
+            // Mescla sessões salvas sem substituir a sessão ativa local.
+            let omittedSavedSessions = 0;
+            db.activeExams = Array.isArray(db.activeExams) ? db.activeExams : [];
+            const savedIds = new Set(db.activeExams.map((item) => item && item.id).filter(Boolean));
             (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
-              if (item && typeof item === 'object' && item.id && !savedIds.has(item.id) && !((db.activeExam || {}).id === item.id)) {
-                savedIds.add(item.id);
-                db.activeExams.push(ensureRecordSchema(item));
-              }
+              if (!item || typeof item !== 'object' || !item.id || savedIds.has(item.id) || item.id === (db.activeExam || {}).id) return;
+              if (db.activeExams.length >= 30) { omittedSavedSessions++; return; }
+              savedIds.add(item.id);
+              db.activeExams.push(ensureRecordSchema(item));
             });
-            db.activeExams = db.activeExams.slice(0, 30);
+
+            // Restaura a sessão ativa do backup sem perder uma sessão ativa local.
+            if (parsed.activeExam && typeof parsed.activeExam === 'object') {
+              const importedActiveExam = ensureRecordSchema(parsed.activeExam);
+              const importedId = importedActiveExam && importedActiveExam.id;
+              const alreadyPresent = importedId && (savedIds.has(importedId) || importedId === (db.activeExam || {}).id);
+              if (importedActiveExam && importedId && !alreadyPresent) {
+                if (!db.activeExam) {
+                  db.activeExam = importedActiveExam;
+                } else if (db.activeExams.length < 30) {
+                  savedIds.add(importedId);
+                  db.activeExams.push(importedActiveExam);
+                } else {
+                  omittedSavedSessions++;
+                }
+              }
+            }
+
+            // Mescla cada entrada SRS, dando preferência à revisão mais recente.
+            const importedSrs = parsed.srs && typeof parsed.srs === 'object' && !Array.isArray(parsed.srs) ? parsed.srs : {};
+            Object.entries(importedSrs).forEach(([key, incoming]) => {
+              if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
+              const current = db.srs && db.srs[key];
+              const incomingAt = Number(incoming.lastReviewedAt) || 0;
+              const currentAt = Number(current && current.lastReviewedAt) || 0;
+              if (!current || incomingAt > currentAt) db.srs[key] = { ...incoming };
+            });
+
+            // Restaura preferências SRS válidas que acompanham o backup.
+            if (parsed.srsConfig && typeof parsed.srsConfig === 'object' && !Array.isArray(parsed.srsConfig)) {
+              const importedConfig = parsed.srsConfig;
+              const requestedBatch = Number(importedConfig.batchLimit);
+              db.srsConfig = {
+                preset: SRS_PRESETS[importedConfig.preset] ? importedConfig.preset : db.srsConfig.preset,
+                batchLimit: Number.isFinite(requestedBatch)
+                  ? Math.min(100, Math.max(1, Math.round(requestedBatch)))
+                  : db.srsConfig.batchLimit,
+                includeUncertain: typeof importedConfig.includeUncertain === 'boolean'
+                  ? importedConfig.includeUncertain
+                  : db.srsConfig.includeUncertain
+              };
+            }
+
             const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
             ['favorites','review','consulted'].forEach(kind => { db.bankStudy[kind] = { ...db.bankStudy[kind], ...importedBankStudy[kind] }; });
             // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
@@ -5898,7 +6044,9 @@
           }
           persistDb(true);
           refreshCurrentView();
-          showToast('Backup restaurado com sucesso!');
+          showToast(typeof omittedSavedSessions !== 'undefined' && omittedSavedSessions > 0
+            ? `Backup restaurado. ${omittedSavedSessions} sessão(ões) não foram importadas porque o limite de 30 sessões salvas foi atingido.`
+            : 'Backup restaurado com sucesso!');
         } catch (err) {
           showToast('Erro ao restaurar backup: ' + err.message);
         }
