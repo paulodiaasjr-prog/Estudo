@@ -1879,7 +1879,50 @@
     .saved-version-item > .btn { width:100%; min-height:42px; }
   }
 
-</style>
+
+    .error-notebook-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .error-notebook-item { padding:0; overflow:hidden; }
+    .error-notebook-trigger { width:100%; display:flex; align-items:center; justify-content:space-between; gap:14px; border:0; background:transparent; color:var(--text); padding:15px 17px; text-align:left; cursor:pointer; font:inherit; }
+    .error-notebook-trigger:hover { background:var(--surface-2); }
+    .error-notebook-trigger:focus-visible { outline:3px solid var(--primary); outline-offset:-3px; }
+    .error-notebook-trigger-main { min-width:0; flex:1; display:flex; flex-direction:column; gap:7px; }
+    .error-notebook-badges { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+    .error-notebook-preview { color:var(--text); font-size:.88rem; line-height:1.55; overflow-wrap:anywhere; }
+    .error-notebook-meta { color:var(--text-muted); font-size:.73rem; }
+    .error-notebook-expand { flex:none; display:flex; align-items:center; gap:8px; color:var(--primary); font-size:.75rem; font-weight:700; }
+    .error-notebook-expand span { font-size:1.15rem; }
+    .error-notebook-content { padding:0 17px 17px; border-top:1px solid var(--border); }
+    .error-notebook-feedback { margin-top:.55rem; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--surface-2); font-size:.83rem; }
+    .bank-explorer-option.is-correct { background:var(--success-soft); border-color:var(--success); }
+    .bank-explorer-option.is-wrong { background:var(--danger-soft); border-color:var(--danger); }
+    .bank-explorer-option strong { color:var(--text); }
+    #resSubtabs .subtab { color:var(--text-muted); opacity:1; }
+    #resSubtabs .subtab.active { color:var(--primary); font-weight:750; opacity:1; }
+    [data-theme="light"] #resSubtabs .subtab { color:#526057; }
+    [data-theme="light"] #resSubtabs .subtab.active { color:#285238; border-bottom-color:#285238; }
+    [data-theme="light"] .bank-search-result { color:#253129; background:#ffffff; border-color:#d4ddd6; }
+    [data-theme="light"] .bank-search-result p { color:#4d5c52 !important; }
+    [data-theme="light"] .bank-search-result .badge-topic { color:#405247; background:#edf2ee; border-color:#d5dfd7; }
+    [data-theme="light"] .form-label { color:#34443a; }
+    [data-theme="light"] .btn-soft-primary { color:#284a35; background:#e7efe9; border-color:#bdcfc1; }
+    [data-theme="light"] .btn-soft-primary:hover { color:#203d2b; background:#dce9df; border-color:#9fb8a5; }
+    [data-theme="light"] .error-notebook-trigger:hover { background:#f1f5f2; }
+    [data-theme="light"] .error-notebook-preview { color:#27342b; }
+    [data-theme="light"] .error-notebook-meta { color:#526057; }
+    [data-theme="light"] .error-notebook-expand { color:#285238; }
+    [data-theme="light"] .error-notebook-feedback { color:#26342b; background:#f2f6f3; border-color:#d5dfd8; }
+    [data-theme="light"] .bank-explorer-option.is-correct { color:#23432e; background:#e6f1e8; border-color:#9cbea4; }
+    [data-theme="light"] .bank-explorer-option.is-wrong { color:#702f2b; background:#f8e9e7; border-color:#d9aaa5; }
+    [data-theme="dark"] #resSubtabs .subtab.active { color:#d0dfd3; }
+    .btn:focus-visible, .subtab:focus-visible, .input:focus-visible, .select:focus-visible, .textarea:focus-visible { outline:3px solid var(--primary); outline-offset:2px; }
+    @media(max-width:680px) {
+      .error-notebook-trigger { align-items:flex-start; flex-direction:column; gap:9px; }
+      .error-notebook-expand { align-self:flex-end; }
+      .error-notebook-actions { width:100%; }
+      .error-notebook-actions .btn { flex:1 1 180px; }
+    }
+
+  </style>
 </head>
 <body>
   <section id="authGate" class="auth-gate no-print" aria-label="Acesso ao ESTUDO">
@@ -1923,15 +1966,11 @@
         <button class="nav-btn" data-view="solve" type="button">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5h12M8 12h12M8 19h12"/><path d="M3.5 5h.01M3.5 12h.01M3.5 19h.01" stroke-width="3" stroke-linecap="round"/></svg></span>
           <span class="nav-text">Resolver questões</span>
+          <span id="bankCountBadge" class="nav-count">0</span>
         </button>
         <button class="nav-btn" data-view="errors" type="button">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4.5 17a8 8 0 1 0-.3-9.5L3 12"/><path d="M12 8v4l2.5 1.5"/></svg></span>
           <span class="nav-text">Revisões</span>
-        </button>
-        <button class="nav-btn" data-view="bank" type="button">
-          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M4 6h16M8 10h8M8 13.5h6"/></svg></span>
-          <span class="nav-text">Banco de questões</span>
-          <span id="bankCountBadge" class="nav-count">0</span>
         </button>
         <button class="nav-btn hidden" id="navAdmin" data-view="admin" type="button">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 12.5h5M8 16h8"/></svg></span>
@@ -2064,33 +2103,21 @@
         <div class="home-card-actions"><button class="btn btn-primary" id="btnSolveResume">Continuar sessão →</button><button class="btn btn-soft-danger" id="btnSolveDiscard">Descartar sessão</button></div>
       </div>
       <div class="card" style="margin-bottom:1rem;"><div class="card-title"><span>Sessões interrompidas</span><span class="badge badge-topic">Até 30 sessões salvas</span></div><div id="savedExamList" class="saved-exam-list"></div></div>
+
       <div class="solve-setup-intro">
         <div>
-          <h2>Biblioteca oficial de questões</h2>
-          <p>Consulte os materiais publicados pela administração. A biblioteca é compartilhada entre os estudantes e somente administradores podem adicionar ou alterar questões.</p>
+          <h2>Biblioteca e simulados</h2>
+          <p>Consulte os materiais publicados, pesquise questões e monte sessões de estudo em um único espaço. A publicação e a edição continuam restritas à administração.</p>
         </div>
-        <button class="btn btn-primary" id="btnOpenBankFromSolve">Explorar biblioteca e montar sessão →</button>
+        <button class="btn btn-primary" id="btnOpenBankFromSolve" type="button">Ir para montagem do simulado ↓</button>
       </div>
-      <div class="card solve-library-card">
-        <div class="card-title">
-          <span>Materiais disponíveis para resolução</span>
-          <span class="badge badge-topic" id="solveLibraryCount">Carregando biblioteca</span>
-        </div>
-        <p class="text-muted" style="font-size:.82rem;margin-top:0;">Selecione um material para consultar as questões publicadas. A consulta, os favoritos e as marcações pessoais estão disponíveis para todos os estudantes; a publicação e a edição permanecem restritas à administração.</p>
-        <div id="solveMaterialsPreview" class="solve-material-grid" aria-live="polite"></div>
-        <div id="solveLibraryEmpty" class="solve-library-empty hidden" role="status"></div>
+      <div class="hidden" id="legacySolveLibraryHooks" aria-hidden="true">
+        <span id="solveLibraryCount">Biblioteca</span>
+        <div id="solveMaterialsPreview"></div>
+        <div id="solveLibraryEmpty" class="hidden"></div>
       </div>
-      <div class="card hidden" id="bankOriginQuestionsPanel" aria-live="polite">
-        <div class="card-title">
-          <span id="bankOriginQuestionsTitle">Questões do material</span>
-          <button class="btn btn-sm" type="button" data-close-origin-questions>Fechar</button>
-        </div>
-        <div id="bankOriginQuestionsList"></div>
-      </div>
-    </section>
+      <div id="bankWorkspace">
 
-    <!-- ==================== VIEW: BANK & GENERATOR ==================== -->
-    <section id="view-bank" class="hidden">
       <div class="grid-4" style="margin-bottom:1rem;" id="bankKpis"></div>
 
       <div class="grid-2">
@@ -2202,6 +2229,15 @@
           <input id="bankQuestionSearch" class="input" type="search" placeholder="Digite pelo menos 2 caracteres..." autocomplete="off" />
         </div>
         <div id="bankQuestionSearchResults"><p class="text-muted" style="font-size:0.85rem;">Digite pelo menos 2 caracteres para pesquisar no Banco de Questões.</p></div>
+      </div>
+      </div>
+
+      <div class="card hidden" id="bankOriginQuestionsPanel" aria-live="polite">
+        <div class="card-title">
+          <span id="bankOriginQuestionsTitle">Questões do material</span>
+          <button class="btn btn-sm" type="button" data-close-origin-questions>Fechar</button>
+        </div>
+        <div id="bankOriginQuestionsList"></div>
       </div>
     </section>
 
@@ -2376,7 +2412,10 @@
       <div class="card">
         <div class="card-title">
           <span>Caderno de erros</span>
-          <button class="btn btn-primary btn-sm" id="btnPracticeErrors">Treinar questões filtradas</button>
+          <div class="error-notebook-actions">
+            <button class="btn btn-soft-primary btn-sm" id="btnExportErrorHistoryPdf" type="button">Exportar histórico de erros (PDF)</button>
+            <button class="btn btn-primary btn-sm" id="btnPracticeErrors" type="button">Treinar questões filtradas</button>
+          </div>
         </div>
         <div class="grid-4" style="margin-bottom:1rem;">
           <select id="errFilterType" class="select">
@@ -2667,6 +2706,7 @@
     let bankExplorerPersonalFilter = '';
     let bankExplorerExpanded = new Set();
     let bankExplorerRevealed = new Set();
+    let errorNotebookExpanded = new Set();
     let bankQuestionSearchTimer = null;
     let bankExplorerSearchTimer = null;
     let questionHistoryStatsCache = null;
@@ -4316,6 +4356,18 @@
 
     function bindSrsEvents() {
       $('view-errors').addEventListener('click', (e) => {
+        if (e.target.closest('#btnExportErrorHistoryPdf')) {
+          exportHistoricalErrorReport();
+          return;
+        }
+        const toggle = e.target.closest('[data-error-toggle]');
+        if (toggle) {
+          const key = toggle.dataset.errorToggle;
+          if (errorNotebookExpanded.has(key)) errorNotebookExpanded.delete(key);
+          else errorNotebookExpanded.add(key);
+          renderErrorNotebook();
+          return;
+        }
         const a = e.target.closest('[data-srs]');
         if (a) { if (a.dataset.srs === 'start') startSrsBattery(); else if (a.dataset.srs === 'import') srsImportFromHistory(); return; }
         const b = e.target.closest('[data-srs-q]');
@@ -4344,9 +4396,9 @@
     function showView(name) {
       if (name === 'admin' && !isAdmin) { showToast('Área restrita à administração.'); name = 'home'; }
       currentView = name;
-      const pageTitles = { home: 'Visão geral', solve: 'Resolver questões', bank: 'Banco de questões', exam: 'Sessão de questões', results: 'Resultado', analytics: 'Desempenho', errors: 'Revisões', plan: 'Planejamento', backup: 'Backup e dados', admin: 'Administração' };
+      const pageTitles = { home: 'Visão geral', solve: 'Resolver questões', exam: 'Sessão de questões', results: 'Resultado', analytics: 'Desempenho', errors: 'Revisões', plan: 'Planejamento', backup: 'Backup e dados', admin: 'Administração' };
       if ($('appPageTitle')) $('appPageTitle').textContent = pageTitles[name] || 'Estudo';
-      ['home', 'solve', 'bank', 'exam', 'results', 'analytics', 'errors', 'plan', 'backup', 'admin'].forEach((v) => {
+      ['home', 'solve', 'exam', 'results', 'analytics', 'errors', 'plan', 'backup', 'admin'].forEach((v) => {
         const el = $('view-' + v);
         if (el) el.classList.toggle('hidden', v !== name);
       });
@@ -4371,8 +4423,6 @@
         renderHomeDashboard();
       } else if (currentView === 'solve') {
         renderSolveView();
-      } else if (currentView === 'bank') {
-        renderBankView();
       } else if (currentView === 'exam') {
         if (db.activeExam) renderExamQuestion();
         else showView('home');
@@ -4633,6 +4683,7 @@
         }).join('') : '<p class="text-muted">Nenhuma sessão interrompida.</p>';
       }
       renderSolveLibraryPreview();
+      renderBankView();
     }
 
     function interruptActiveExam() {
@@ -5932,43 +5983,187 @@
       });
     }
 
+    function getHistoricalWrongItems() {
+      const bankLookup = buildBankOriginLookup();
+      const records = (Array.isArray(db.history) ? db.history : []).slice().sort((a, b) => {
+        const at = Date.parse(a.finishedAt || a.startedAt || '') || 0;
+        const bt = Date.parse(b.finishedAt || b.startedAt || '') || 0;
+        return at - bt;
+      });
+      const byQuestion = new Map();
+      records.forEach((record) => {
+        const questions = Array.isArray(record.questions) ? record.questions : [];
+        const answers = record.answers && typeof record.answers === 'object' ? record.answers : {};
+        const causes = record.errorCauses && typeof record.errorCauses === 'object' ? record.errorCauses : {};
+        const notes = record.notes && typeof record.notes === 'object' ? record.notes : {};
+        const when = record.finishedAt || record.startedAt || '';
+        questions.forEach((question, index) => {
+          if (!question || !question.enunciado) return;
+          const key = bankStudyQuestionKey(question);
+          const answer = answers[index] || '';
+          const isCorrect = Boolean(answer) && answer === question.gabarito;
+          let item = byQuestion.get(key);
+          if (!item && !isCorrect) {
+            item = {
+              key, q: question, material: resolveMaterialOrigin(question, record.title, bankLookup),
+              errorCount: 0, firstErrorAt: when, lastErrorAt: when,
+              firstErrorSession: record.title || 'Sessão sem título',
+              lastErrorSession: record.title || 'Sessão sem título',
+              lastWrongAnswer: answer || 'Em branco', lastErrorCause: causes[index] || '',
+              lastErrorNote: notes[index] || '', lastAttemptAt: when, lastAttemptCorrect: false,
+              sessions: new Set()
+            };
+            byQuestion.set(key, item);
+          }
+          if (!item) return;
+          item.q = question;
+          item.material = resolveMaterialOrigin(question, record.title, bankLookup);
+          item.lastAttemptAt = when;
+          item.lastAttemptCorrect = isCorrect;
+          item.sessions.add(String(record.id || when || record.title || 'Sessão sem título'));
+          if (!isCorrect) {
+            item.errorCount++;
+            if (!item.firstErrorAt) {
+              item.firstErrorAt = when;
+              item.firstErrorSession = record.title || 'Sessão sem título';
+            }
+            item.lastErrorAt = when;
+            item.lastErrorSession = record.title || 'Sessão sem título';
+            item.lastWrongAnswer = answer || 'Em branco';
+            item.lastErrorCause = causes[index] || '';
+            item.lastErrorNote = notes[index] || '';
+          }
+        });
+      });
+      return Array.from(byQuestion.values());
+    }
+
+    function exportHistoricalErrorReport() {
+      const selectedDiff = $('errFilterDiff').value;
+      const selectedOrigin = $('errFilterOrigin').value;
+      const selectedCause = $('errFilterCause').value;
+      const items = getHistoricalWrongItems().filter((item) => {
+        if (selectedDiff !== 'all' && item.q.dificuldade !== selectedDiff) return false;
+        if (selectedOrigin !== 'all' && item.material !== selectedOrigin) return false;
+        if (selectedCause === 'unclassified' && item.lastErrorCause) return false;
+        if (selectedCause !== 'all' && selectedCause !== 'unclassified' && item.lastErrorCause !== selectedCause) return false;
+        return true;
+      }).sort((a, b) => a.material.localeCompare(b.material, 'pt-BR') ||
+        a.q.enunciado.localeCompare(b.q.enunciado, 'pt-BR'));
+
+      if (!items.length) {
+        showToast('Não há questões erradas no histórico que correspondam aos filtros atuais.');
+        return;
+      }
+      const totalOccurrences = items.reduce((sum, item) => sum + item.errorCount, 0);
+      const materialCount = new Set(items.map((item) => item.material)).size;
+      let html = '<h1 style="margin:0 0 4pt;font-size:18pt;">Relatório consolidado de questões erradas</h1>';
+      html += '<div style="font-size:9.5pt;margin-bottom:10pt;">Gerado em ' + escapeHtml(formatDate(new Date().toISOString())) +
+        ' · ' + items.length + ' questão(ões) únicas · ' + totalOccurrences + ' ocorrência(s) de erro/em branco · ' +
+        materialCount + ' material(is)</div>';
+      html += '<div class="print-summary"><strong>Critério:</strong> reúne cada questão que foi errada ou deixada em branco em pelo menos uma sessão. Questões repetidas são apresentadas uma única vez, com a quantidade de ocorrências. Questões acertadas posteriormente permanecem incluídas.</div>';
+
+      let currentMaterial = '';
+      items.forEach((item, index) => {
+        const q = item.q || {};
+        if (item.material !== currentMaterial) {
+          currentMaterial = item.material;
+          html += '<h2 style="font-size:13pt;margin:18pt 0 7pt;">' + escapeHtml(currentMaterial) + '</h2>';
+        }
+        const answer = item.lastWrongAnswer || 'Em branco';
+        html += '<div class="print-q">';
+        html += '<div class="print-meta">Questão ' + (index + 1) + ' · ' + escapeHtml(q.dificuldade || 'Sem dificuldade') +
+          ' · ' + escapeHtml(q.topico || 'Geral') + ' · Erros registrados: ' + item.errorCount +
+          ' · Última resposta incorreta: ' + escapeHtml(answer) + ' · Gabarito: ' + escapeHtml(q.gabarito || '—') + '</div>';
+        html += '<div class="print-meta">Primeiro erro: ' + escapeHtml(formatDate(item.firstErrorAt)) +
+          ' · Erro mais recente: ' + escapeHtml(formatDate(item.lastErrorAt)) +
+          ' · Sessões envolvidas: ' + item.sessions.size +
+          (item.lastAttemptCorrect ? ' · Acertada em tentativa posterior' : ' · Ainda não acertada após o último erro') + '</div>';
+        html += '<div style="font-weight:650;margin:7pt 0 5pt;">Enunciado</div>' + renderParagraphs(q.enunciado || '');
+        const alternatives = q.alternativas || {};
+        html += LETTERS.map((letter) => {
+          const correct = letter === q.gabarito;
+          const selectedWrong = answer !== 'Em branco' && letter === answer;
+          const marker = (correct ? ' [GABARITO]' : '') + (selectedWrong ? ' [ÚLTIMA RESPOSTA INCORRETA]' : '');
+          return '<div class="print-alt ' + (correct ? 'is-correct' : '') + '">' +
+            letter + ') ' + escapeHtml(alternatives[letter] || 'Alternativa não cadastrada') + marker + '</div>';
+        }).join('');
+        html += '<div class="print-box"><strong>Pegadinha:</strong> ' + escapeHtml(q.pegadinha_fgv || 'Não cadastrada.') + '</div>';
+        html += '<div class="print-box"><strong>Comentário explicativo:</strong>' + renderParagraphs(q.comentario || 'Não cadastrado.') + '</div>';
+        if (item.lastErrorCause) html += '<div class="print-box"><strong>Causa registrada:</strong> ' + escapeHtml(item.lastErrorCause) + '</div>';
+        if (item.lastErrorNote) html += '<div class="print-box"><strong>Anotação pessoal:</strong>' + renderParagraphs(item.lastErrorNote) + '</div>';
+        html += '<div class="print-meta">Sessão do último erro: ' + escapeHtml(item.lastErrorSession || '—') + '</div></div>';
+      });
+      $('printArea').innerHTML = html;
+      window.print();
+    }
+
     function renderErrorNotebook() {
       renderSrsPanel();
       const bankLookup = buildBankOriginLookup();
       const origins = new Set();
-      db.history.forEach((h) => (h.questions || []).forEach((q) => origins.add(resolveMaterialOrigin(q, h.title, bankLookup))));
+      (Array.isArray(db.history) ? db.history : []).forEach((record) => {
+        (record.questions || []).forEach((question) => origins.add(resolveMaterialOrigin(question, record.title, bankLookup)));
+      });
       const currentOrigin = $('errFilterOrigin').value;
-      $('errFilterOrigin').innerHTML = `<option value="all">Todos os materiais / origens</option>` +
-        Array.from(origins).sort((a, b) => a.localeCompare(b)).map((origin) =>
-          `<option value="${escapeHtml(origin)}" ${origin === currentOrigin ? 'selected' : ''}>${escapeHtml(origin)}</option>`
+      $('errFilterOrigin').innerHTML = '<option value="all">Todos os materiais / origens</option>' +
+        Array.from(origins).sort((a, b) => a.localeCompare(b, 'pt-BR')).map((origin) =>
+          '<option value="' + escapeHtml(origin) + '" ' + (origin === currentOrigin ? 'selected' : '') + '>' +
+          escapeHtml(origin) + '</option>'
         ).join('');
 
       const items = getFilteredErrorItems();
       const list = $('errorNotebookList');
-      if (items.length === 0) {
-        list.innerHTML = `<p style="color:var(--text-muted);font-size:0.88rem;margin:0;">Nenhuma questão encontrada para os filtros atuais.</p>`;
+      if (!items.length) {
+        list.innerHTML = '<p style="color:var(--text-muted);font-size:0.88rem;margin:0;">Nenhuma questão encontrada para os filtros atuais.</p>';
         return;
       }
+      list.innerHTML = items.map((item) => {
+        const q = item.q || {};
+        const expanded = errorNotebookExpanded.has(item.key);
+        const answer = item.ans || 'Em branco';
+        let card = '<article class="card error-notebook-item">';
+        card += '<button class="error-notebook-trigger" type="button" data-error-toggle="' + escapeHtml(item.key) +
+          '" aria-expanded="' + (expanded ? 'true' : 'false') + '">';
+        card += '<span class="error-notebook-trigger-main"><span class="error-notebook-badges">';
+        card += '<span class="badge ' + (item.ok ? 'badge-warning' : 'badge-danger') + '">' +
+          (item.ok ? 'Acerto com ' + escapeHtml(item.cert || 'incerteza') : 'Erro · marcou ' + escapeHtml(answer)) + '</span>';
+        card += '<span class="badge diff-' + escapeHtml(q.dificuldade || 'Intermediária') + '">' +
+          escapeHtml(q.dificuldade || 'Intermediária') + '</span>';
+        card += '<span class="badge badge-topic">' + escapeHtml(item.material) + '</span>';
+        if (item.cause) card += '<span class="badge badge-topic">Causa: ' + escapeHtml(item.cause) + '</span>';
+        card += '</span><span class="error-notebook-preview">' + escapeHtml(q.enunciado || '').slice(0, 260) +
+          ((q.enunciado || '').length > 260 ? '…' : '') + '</span>';
+        card += '<span class="error-notebook-meta">' + escapeHtml(item.simTitle || 'Sessão sem título') +
+          ' · ' + escapeHtml(formatDate(item.date)) + '</span></span>';
+        card += '<span class="error-notebook-expand">' + (expanded ? 'Ocultar questão' : 'Abrir questão') +
+          '<span aria-hidden="true">' + (expanded ? '−' : '+') + '</span></span></button>';
 
-      list.innerHTML = items.map((it) => `
-        <div class="card" style="background:var(--surface-2);margin-bottom:0.85rem;">
-          <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;">
-            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-              <span class="badge ${it.ok ? 'badge-warning' : 'badge-danger'}">${it.ok ? 'Acerto com ' + escapeHtml(it.cert) : 'Erro (Marcou ' + escapeHtml(it.ans) + ')'}</span>
-              <span class="badge diff-${it.q.dificuldade}">${it.q.dificuldade}</span>
-              <span class="badge badge-topic">${escapeHtml(it.material)}</span>
-              ${it.cause ? `<span class="badge badge-topic">Causa: ${escapeHtml(it.cause)}</span>` : ''}
-            </div>
-            <span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(it.simTitle)}</span>
-          </div>
-          <div class="question-text" style="font-size:0.94rem;margin:0.45rem 0;">${renderParagraphs(it.q.enunciado)}</div>
-          <div style="font-size:0.88rem;margin-bottom:0.45rem;"><strong>Gabarito ${it.q.gabarito}:</strong> ${escapeHtml(it.q.alternativas[it.q.gabarito])}</div>
-          <div class="pegadinha-box" style="margin-top:0.4rem;"><strong>Pegadinha FGV:</strong> ${escapeHtml(it.q.pegadinha_fgv || '—')}</div>
-          <div class="comment-box" style="margin-top:0.4rem;"><strong>Comentário:</strong>${renderParagraphs(it.q.comentario)}</div>
-          ${it.note ? `<div class="comment-box" style="margin-top:0.4rem;border-color:var(--primary);"><strong>Minha anotação:</strong>${renderParagraphs(it.note)}</div>` : ''}
-          ${srsControlsHtml(it.key)}
-        </div>
-      `).join('');
+        if (expanded) {
+          card += '<div class="error-notebook-content">';
+          card += '<div class="question-text">' + renderParagraphs(q.enunciado || '') + '</div>';
+          const alternatives = q.alternativas || {};
+          card += LETTERS.map((letter) => {
+            const correct = letter === q.gabarito;
+            const selectedWrong = letter === item.ans && !item.ok;
+            return '<div class="bank-explorer-option ' + (correct ? 'is-correct' : '') +
+              (selectedWrong ? ' is-wrong' : '') + '"><strong>' + letter + ')</strong><span>' +
+              escapeHtml(alternatives[letter] || 'Alternativa não cadastrada') +
+              (correct ? ' <strong>· Gabarito</strong>' : '') +
+              (selectedWrong ? ' <strong>· Sua resposta</strong>' : '') + '</span></div>';
+          }).join('');
+          card += '<div class="error-notebook-feedback"><strong>Gabarito: ' + escapeHtml(q.gabarito || '—') +
+            '</strong> · Sua resposta: ' + escapeHtml(answer) + '</div>';
+          card += '<div class="pegadinha-box" style="margin-top:.55rem;"><strong>Pegadinha FGV:</strong> ' +
+            escapeHtml(q.pegadinha_fgv || 'Não cadastrada.') + '</div>';
+          card += '<div class="comment-box" style="margin-top:.55rem;"><strong>Comentário:</strong>' +
+            renderParagraphs(q.comentario || 'Não cadastrado.') + '</div>';
+          if (item.note) card += '<div class="comment-box" style="margin-top:.55rem;border-color:var(--primary);"><strong>Minha anotação:</strong>' +
+            renderParagraphs(item.note) + '</div>';
+          card += srsControlsHtml(item.key) + '</div>';
+        }
+        return card + '</article>';
+      }).join('');
     }
 
     // ==================== CALENDÁRIO DE ESTUDOS ====================
@@ -6327,17 +6522,17 @@
       $('editQuestionForm').addEventListener('submit', saveEditedBankQuestion);
       $('btnDeleteBankQuestion').addEventListener('click', deleteEditedBankQuestion);
       $('brandHome').addEventListener('click', () => showView('home'));
-      $('btnGlobalSearch').addEventListener('click', () => { showView('bank'); $('bankQuestionSearch').focus(); });
+      $('btnGlobalSearch').addEventListener('click', () => { showView('solve'); const panel = $('bankQuestionSearchPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('bankQuestionSearch').focus({ preventScroll: true }); });
 
       document.querySelectorAll('.app-sidebar .nav-btn').forEach((btn) => {
         btn.addEventListener('click', () => showView(btn.dataset.view));
       });
       $('btnHomeStartSession').addEventListener('click', () => showView('solve'));
-      $('btnHomeOpenBank').addEventListener('click', () => showView('bank'));
+      $('btnHomeOpenBank').addEventListener('click', () => { showView('solve'); const target = $('bankWorkspace'); if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
       $('btnHomeOpenCalendar').addEventListener('click', () => showView('plan'));
       $('btnHomeOpenPerformance').addEventListener('click', () => showView('analytics'));
       $('btnHomeStartReview').addEventListener('click', startSrsBattery);
-      $('btnOpenBankFromSolve').addEventListener('click', () => showView('bank'));
+      $('btnOpenBankFromSolve').addEventListener('click', () => { const target = $('bankWorkspace'); if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
       $('btnSolveResume').addEventListener('click', () => {
         if (!db.activeExam) return;
         showView('exam');
@@ -6787,7 +6982,7 @@
 
       // Keyboard Shortcuts
       document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('bank'); $('bankQuestionSearch').focus(); return; }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankQuestionSearchPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('bankQuestionSearch').focus({ preventScroll: true }); return; }
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         // Não sequestrar atalhos do navegador (Ctrl/Cmd+C, Ctrl+F...) nem repetir ao segurar a tecla
