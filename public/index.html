@@ -1476,6 +1476,20 @@
   .material-performance-fill.mid { background:#a99772; }
   .material-performance-fill.low { background:#9b7470; }
   .material-performance-meta { margin-top:4px; color:var(--muted-2); font-size:9px; }
+  .bank-explorer-toolbar { display:grid; grid-template-columns:minmax(220px,2fr) repeat(2,minmax(145px,1fr)); gap:8px; margin:12px 0; }
+  .bank-explorer-toolbar .form-group { margin:0; }
+  .bank-explorer-question { border:1px solid var(--border-soft); border-radius:10px; background:#1b2021; overflow:hidden; }
+  .bank-explorer-question + .bank-explorer-question { margin-top:9px; }
+  .bank-explorer-question-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; cursor:pointer; }
+  .bank-explorer-question-head:hover { background:rgba(255,255,255,.025); }
+  .bank-explorer-question-body { padding:0 14px 14px; border-top:1px solid var(--border-soft); }
+  .bank-explorer-statement { white-space:pre-wrap; line-height:1.65; font-size:13px; color:var(--text); margin:13px 0; }
+  .bank-explorer-option { display:flex; gap:9px; align-items:flex-start; padding:9px 10px; margin:6px 0; border:1px solid var(--border-soft); border-radius:8px; font-size:12px; line-height:1.55; }
+  .bank-explorer-option-letter { font-weight:800; color:var(--primary); min-width:18px; }
+  .bank-explorer-feedback { margin-top:12px; padding:12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border-soft); font-size:12px; line-height:1.6; }
+  .bank-explorer-pagination { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  .bank-explorer-pagination-controls { display:flex; align-items:center; gap:5px; }
+  @media(max-width:680px) { .bank-explorer-toolbar { grid-template-columns:1fr; } .bank-explorer-question-head { align-items:flex-start; } }
   .bank-origin-detail { margin-top:14px; border-top:1px solid var(--border-soft); padding-top:14px; }
   .bank-origin-detail-list { display:flex; flex-direction:column; gap:8px; }
   .bank-origin-question { display:flex; justify-content:space-between; gap:14px; align-items:flex-start; padding:12px 13px; border:1px solid var(--border-soft); border-radius:9px; background:#1b2021; }
@@ -2309,6 +2323,13 @@
     let calendarSelectedKey = localDateKey(Date.now());
     let editingBankQuestionId = null;
     let selectedBankOrigin = null;
+    let bankExplorerPage = 1;
+    let bankExplorerSearch = '';
+    let bankExplorerTopic = '';
+    let bankExplorerDifficulty = '';
+    let bankExplorerExpanded = new Set();
+    let bankExplorerRevealed = new Set();
+    const BANK_EXPLORER_PAGE_SIZE = 10;
 
     // ==================== SAMPLE DATA ====================
     const SAMPLE_FGV = {
@@ -3938,34 +3959,67 @@
       }
     }
 
+    function getBankExplorerQuestions(origin) {
+      const needle = normalizeKey(bankExplorerSearch);
+      return db.bank.filter((q) => normalizeOriginName(q.origin || 'Material Importado') === origin)
+        .filter((q) => !bankExplorerTopic || (q.topico || 'Geral') === bankExplorerTopic)
+        .filter((q) => !bankExplorerDifficulty || (q.dificuldade || 'Intermediária') === bankExplorerDifficulty)
+        .filter((q) => !needle || normalizeKey([q.enunciado, q.topico, q.pegadinha_fgv, q.comentario, ...Object.values(q.alternativas || {})].join(' ')).includes(needle));
+    }
+
     function renderBankOriginQuestions(origin) {
       const panel = $('bankOriginQuestionsPanel');
       const host = $('bankOriginQuestionsList');
       if (!panel || !host) return;
-      const questions = db.bank.filter((q) => normalizeOriginName(q.origin || 'Material Importado') === origin);
-      selectedBankOrigin = questions.length ? origin : null;
-      if (!questions.length) {
+      const allQuestions = db.bank.filter((q) => normalizeOriginName(q.origin || 'Material Importado') === origin);
+      selectedBankOrigin = allQuestions.length ? origin : null;
+      if (!allQuestions.length) {
         panel.classList.add('hidden');
         showToast('Não há questões associadas a este material.');
         return;
       }
-      $('bankOriginQuestionsTitle').textContent = `${origin} · ${questions.length} questões`;
-      host.innerHTML = `<div class="bank-origin-detail-list">${questions.map((q, index) => `
-        <div class="bank-origin-question">
-          <div class="bank-origin-question-main">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <span class="badge badge-topic">Questão ${index + 1}</span>
-              <span class="badge diff-${escapeHtml(q.dificuldade)}">${escapeHtml(q.dificuldade)}</span>
-              <span class="badge badge-topic">${escapeHtml(q.topico || 'Geral')}</span>
-              <span class="badge badge-topic">Gabarito ${escapeHtml(q.gabarito || '—')}</span>
-            </div>
-            <div class="bank-origin-question-title">${escapeHtml(q.enunciado || '').slice(0, 420)}${(q.enunciado || '').length > 420 ? '…' : ''}</div>
-            <div class="bank-origin-question-meta">${escapeHtml(q.pegadinha_fgv || 'Sem observação adicional registrada.')}</div>
-          </div>
-          ${isAdmin ? `<div class="bank-origin-question-actions"><button class="btn btn-sm btn-soft-primary" data-edit-bank="${escapeHtml(q.bankId || '')}">Editar questão</button></div>` : ''}
-        </div>`).join('')}</div>`;
+      const topics = [...new Set(allQuestions.map(q => q.topico || 'Geral'))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+      const filtered = getBankExplorerQuestions(origin);
+      const totalPages = Math.max(1, Math.ceil(filtered.length / BANK_EXPLORER_PAGE_SIZE));
+      bankExplorerPage = Math.min(Math.max(1, bankExplorerPage), totalPages);
+      const start = (bankExplorerPage - 1) * BANK_EXPLORER_PAGE_SIZE;
+      const visible = filtered.slice(start, start + BANK_EXPLORER_PAGE_SIZE);
+      $('bankOriginQuestionsTitle').textContent = `${origin} · ${allQuestions.length} questões`;
+      const difficultyOptions = ['Intermediária','Difícil','Cirúrgica','Fácil'];
+      host.innerHTML = `
+        <div class="bank-explorer-toolbar">
+          <div class="form-group"><label class="form-label" for="bankExplorerSearch">Pesquisar no material</label><input class="input" id="bankExplorerSearch" type="search" value="${escapeHtml(bankExplorerSearch)}" placeholder="Enunciado, alternativa ou comentário..."></div>
+          <div class="form-group"><label class="form-label" for="bankExplorerTopic">Tópico</label><select class="select" id="bankExplorerTopic"><option value="">Todos os tópicos</option>${topics.map(t=>`<option value="${escapeHtml(t)}" ${bankExplorerTopic===t?'selected':''}>${escapeHtml(t)}</option>`).join('')}</select></div>
+          <div class="form-group"><label class="form-label" for="bankExplorerDifficulty">Dificuldade</label><select class="select" id="bankExplorerDifficulty"><option value="">Todas</option>${difficultyOptions.map(d=>`<option value="${d}" ${bankExplorerDifficulty===d?'selected':''}>${d}</option>`).join('')}</select></div>
+        </div>
+        <div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">${filtered.length} de ${allQuestions.length} questões · ${filtered.length ? `Exibindo ${start+1}–${Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length)}` : 'Nenhum resultado'}</span><label class="text-muted" style="font-size:11px;">${BANK_EXPLORER_PAGE_SIZE} por página</label></div>
+        <div class="bank-origin-detail-list" style="margin-top:10px;">
+          ${visible.map((q, index) => {
+            const id = String(q.bankId || q.id || `${origin}-${start+index}`);
+            const expanded = bankExplorerExpanded.has(id);
+            const revealed = bankExplorerRevealed.has(id);
+            const letters = ['A','B','C','D','E'];
+            return `<article class="bank-explorer-question">
+              <div class="bank-explorer-question-head" role="button" tabindex="0" data-explorer-toggle="${escapeHtml(id)}">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><span class="badge badge-topic">Questão ${start+index+1}</span><span class="badge diff-${escapeHtml(q.dificuldade || 'Intermediária')}">${escapeHtml(q.dificuldade || 'Intermediária')}</span><span class="badge badge-topic">${escapeHtml(q.topico || 'Geral')}</span></div>
+                  <div class="bank-explorer-statement" style="margin-bottom:0;">${escapeHtml(q.enunciado || '').slice(0,320)}${(q.enunciado||'').length>320?'…':''}</div>
+                </div><span class="text-muted" aria-hidden="true">${expanded?'−':'+'}</span>
+              </div>
+              ${expanded ? `<div class="bank-explorer-question-body">
+                <div class="bank-explorer-statement">${escapeHtml(q.enunciado || '')}</div>
+                ${letters.map(L=>`<div class="bank-explorer-option"><span class="bank-explorer-option-letter">${L})</span><span>${escapeHtml((q.alternativas||{})[L] || 'Alternativa não cadastrada')}</span></div>`).join('')}
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                  <button class="btn btn-sm btn-primary" type="button" data-explorer-reveal="${escapeHtml(id)}">${revealed?'Ocultar gabarito e comentário':'Revelar gabarito e comentário'}</button>
+                  ${isAdmin?`<button class="btn btn-sm" type="button" data-edit-bank="${escapeHtml(q.bankId || '')}">Editar questão</button>`:''}
+                </div>
+                ${revealed ? `<div class="bank-explorer-feedback"><strong>Gabarito: ${escapeHtml(q.gabarito || '—')}</strong>${q.comentario?`<div style="margin-top:8px;"><strong>Comentário</strong><br>${escapeHtml(q.comentario)}</div>`:''}${q.pegadinha_fgv?`<div style="margin-top:8px;"><strong>Pegadinha / atenção</strong><br>${escapeHtml(q.pegadinha_fgv)}</div>`:''}${q.refs?`<div style="margin-top:8px;"><strong>Referência</strong><br>${escapeHtml(Array.isArray(q.refs)?q.refs.join(' · '):q.refs)}</div>`:''}</div>`:''}
+              </div>` : ''}
+            </article>`;
+          }).join('') || '<p class="text-muted" style="font-size:12px;padding:12px;">Nenhuma questão corresponde aos filtros selecionados.</p>'}
+        </div>
+        <div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">Página ${bankExplorerPage} de ${totalPages}</span><div class="bank-explorer-pagination-controls"><button class="btn btn-sm" type="button" data-explorer-page="prev" ${bankExplorerPage<=1?'disabled':''}>Anterior</button><button class="btn btn-sm" type="button" data-explorer-page="next" ${bankExplorerPage>=totalPages?'disabled':''}>Próxima</button></div></div>`;
       panel.classList.remove('hidden');
-      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
 
     // ==================== BANCO: BUSCA E EDIÇÃO INDIVIDUAL ====================
@@ -5247,10 +5301,20 @@
       $('bankOriginQuestionsPanel').addEventListener('click', (e) => {
         const editBtn = e.target.closest('[data-edit-bank]');
         if (editBtn) { openEditQuestion(editBtn.dataset.editBank); return; }
-        if (e.target.closest('[data-close-origin-questions]')) {
-          selectedBankOrigin = null;
-          $('bankOriginQuestionsPanel').classList.add('hidden');
-        }
+        const toggle = e.target.closest('[data-explorer-toggle]');
+        if (toggle) { const id=toggle.dataset.explorerToggle; bankExplorerExpanded.has(id)?bankExplorerExpanded.delete(id):bankExplorerExpanded.add(id); renderBankOriginQuestions(selectedBankOrigin); return; }
+        const reveal = e.target.closest('[data-explorer-reveal]');
+        if (reveal) { const id=reveal.dataset.explorerReveal; bankExplorerRevealed.has(id)?bankExplorerRevealed.delete(id):bankExplorerRevealed.add(id); renderBankOriginQuestions(selectedBankOrigin); return; }
+        const page = e.target.closest('[data-explorer-page]');
+        if (page) { bankExplorerPage += page.dataset.explorerPage==='next'?1:-1; renderBankOriginQuestions(selectedBankOrigin); return; }
+        if (e.target.closest('[data-close-origin-questions]')) { selectedBankOrigin = null; $('bankOriginQuestionsPanel').classList.add('hidden'); }
+      });
+      $('bankOriginQuestionsPanel').addEventListener('input', (e) => {
+        if (e.target.id === 'bankExplorerSearch') { bankExplorerSearch=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); const el=$('bankExplorerSearch'); if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);} }
+      });
+      $('bankOriginQuestionsPanel').addEventListener('change', (e) => {
+        if (e.target.id === 'bankExplorerTopic') { bankExplorerTopic=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
+        if (e.target.id === 'bankExplorerDifficulty') { bankExplorerDifficulty=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
       });
       const closeEdit = () => closeEditQuestion();
       $('btnCloseEditQuestion').addEventListener('click', closeEdit);
@@ -5402,6 +5466,7 @@
       $('bankOriginsManager').addEventListener('click', async (e) => {
         const viewBtn = e.target.closest('[data-view-origin]');
         if (viewBtn) {
+          if (selectedBankOrigin !== viewBtn.dataset.viewOrigin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
           renderBankOriginQuestions(viewBtn.dataset.viewOrigin);
           return;
         }
