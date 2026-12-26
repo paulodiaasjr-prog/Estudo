@@ -5993,13 +5993,13 @@
       const byQuestion = new Map();
       records.forEach((record) => {
         const questions = Array.isArray(record.questions) ? record.questions : [];
-        const answers = Array.isArray(record.answers) ? record.answers : [];
-        const causes = Array.isArray(record.errorCauses) ? record.errorCauses : [];
-        const notes = Array.isArray(record.notes) ? record.notes : [];
+        const answers = record.answers && typeof record.answers === 'object' ? record.answers : {};
+        const causes = record.errorCauses && typeof record.errorCauses === 'object' ? record.errorCauses : {};
+        const notes = record.notes && typeof record.notes === 'object' ? record.notes : {};
         const when = record.finishedAt || record.startedAt || '';
         questions.forEach((question, index) => {
           if (!question || !question.enunciado) return;
-          const key = normalizeKey(question.enunciado);
+          const key = bankStudyQuestionKey(question);
           const answer = answers[index] || '';
           const isCorrect = Boolean(answer) && answer === question.gabarito;
           let item = byQuestion.get(key);
@@ -6020,7 +6020,7 @@
           item.material = resolveMaterialOrigin(question, record.title, bankLookup);
           item.lastAttemptAt = when;
           item.lastAttemptCorrect = isCorrect;
-          item.sessions.add(record.title || 'Sessão sem título');
+          item.sessions.add(String(record.id || when || record.title || 'Sessão sem título'));
           if (!isCorrect) {
             item.errorCount++;
             if (!item.firstErrorAt) {
