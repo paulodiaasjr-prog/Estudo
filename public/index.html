@@ -2938,11 +2938,15 @@
       const qs = questions || db.bank.filter((question) => normalizeOriginName(question.origin || 'Material Importado') === origin);
       let favorites = 0, review = 0, consulted = 0;
       const textToKey = new Map();
+      const seenKeys = new Set();
       qs.forEach((question) => {
         const key = bankStudyQuestionKey(question);
-        if (db.bankStudy.favorites[key]) favorites++;
-        if (db.bankStudy.review[key]) review++;
-        if (db.bankStudy.consulted[key]) consulted++;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          if (db.bankStudy.favorites[key]) favorites++;
+          if (db.bankStudy.review[key]) review++;
+          if (db.bankStudy.consulted[key]) consulted++;
+        }
         textToKey.set(normalizeKey(question.enunciado), key);
       });
       const answered = new Set();
@@ -4749,7 +4753,11 @@
     function renderBankView() {
       const total = db.bank.length;
       const counts = { intermediate: 0, difficult: 0, surgical: 0, answers: { A: 0, B: 0, C: 0, D: 0, E: 0 } };
+      const originsMap = Object.create(null);
       db.bank.forEach((question) => {
+        const origin = normalizeOriginName(question.origin || 'Material Importado');
+        if (question.origin !== origin) question.origin = origin;
+        originsMap[origin] = (originsMap[origin] || 0) + 1;
         if (question.dificuldade === 'Intermediária') counts.intermediate++;
         else if (question.dificuldade === 'Difícil') counts.difficult++;
         else if (question.dificuldade === 'Cirúrgica') counts.surgical++;
@@ -4765,13 +4773,6 @@
       `;
 
       renderGabaritoDist(counts.answers);
-      const originsMap = {};
-      db.bank.forEach((q) => {
-        const orig = normalizeOriginName(q.origin || 'Material Importado');
-        q.origin = orig;
-        originsMap[orig] = (originsMap[orig] || 0) + 1;
-      });
-
       $('bankOriginsChips').innerHTML = Object.entries(originsMap).sort((a, b) => a[0].localeCompare(b[0])).map(([orig, n]) => `
         <label class="chip-check"><input type="checkbox" class="bank-origin-cb" value="${escapeHtml(orig)}" checked /> ${escapeHtml(orig)} <span>(${n})</span></label>
       `).join('') || `<span style="font-size:0.82rem;color:var(--text-muted);">Nenhum material salvo ainda.</span>`;
@@ -6055,8 +6056,11 @@
         const dayExams = examsByDate.get(key) || [];
         const dayEvents = eventsByDate.get(key) || [];
         const examCount = dayExams.length;
-        const goals = dayEvents.filter((ev) => ev.type !== 'exam').length;
-        const exams = dayEvents.filter((ev) => ev.type === 'exam').length;
+        let goals = 0, exams = 0;
+        dayEvents.forEach((event) => {
+          if (event.type === 'exam') exams++;
+          else goals++;
+        });
         const cls = ['calendar-day', inMonth ? '' : 'other-month', key === todayKey ? 'today' : '', key === selectedKey ? 'selected' : ''].filter(Boolean).join(' ');
         cells.push(`<button type="button" class="${cls}" data-calendar-day="${key}" aria-label="${key}">
           <span class="calendar-day-num">${date.getDate()}</span>
