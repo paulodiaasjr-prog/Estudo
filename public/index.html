@@ -1690,6 +1690,14 @@
   [data-theme="light"] .calendar-detail { color: var(--text); background: var(--surface); border-color: var(--border); }
   [data-theme="light"] .app-sidebar { background: #202724; border-right-color: #303a35; }
   [data-theme="light"] .app-sidebar .nav-btn.active { background: #334139; color: #edf1ed; }
+  [data-theme="light"] .app-sidebar .nav-btn:hover:not(.active) {
+    background: #334139;
+    color: #edf1ed;
+    border-color: #43564a;
+  }
+  [data-theme="light"] .app-sidebar .nav-btn:hover:not(.active) .nav-icon {
+    color: #c8d7ca;
+  }
 
   /* Ajustes específicos identificados na validação visual do tema claro. */
   [data-theme="light"] .solve-setup-intro {
