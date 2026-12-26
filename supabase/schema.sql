@@ -328,7 +328,7 @@ begin
   if v_user_id is null then
     raise exception 'Autenticação obrigatória.' using errcode = '42501';
   end if;
-  if p_choice not in ('device', 'cloud', 'merged') then
+  if p_choice is null or p_choice not in ('device', 'cloud', 'merged') then
     raise exception 'Escolha de versão inválida.' using errcode = '22023';
   end if;
   if p_local_data is null or jsonb_typeof(p_local_data) <> 'object'
