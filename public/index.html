@@ -5969,6 +5969,7 @@
         try {
           const parsed = JSON.parse(await file.text());
           if (!parsed || typeof parsed !== 'object') throw new Error('Arquivo de backup inválido.');
+          let omittedSavedSessions = 0;
 
           if (backupImportMode === 'replace') {
             applyLoadedDb(parsed);
@@ -5985,7 +5986,6 @@
               if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
             });
             // Mescla sessões salvas sem substituir a sessão ativa local.
-            let omittedSavedSessions = 0;
             db.activeExams = Array.isArray(db.activeExams) ? db.activeExams : [];
             const savedIds = new Set(db.activeExams.map((item) => item && item.id).filter(Boolean));
             (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
