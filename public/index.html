@@ -3111,6 +3111,11 @@
     }
 
     function resetStudentStateInMemory() {
+      clearTimeout(retryTimer);
+      clearTimeout(cloudLoadRetryTimer);
+      clearTimeout(saveDebounceTimer);
+      clearTimeout(localDebounceTimer);
+      stopTimer();
       const sharedBank = Array.isArray(db.bank) ? db.bank : [];
       db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
@@ -3194,7 +3199,13 @@
       }
       const user = session.user;
       if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && cloudReady) return true;
-      if (!activeUser || activeUser.id !== user.id) resetStudentStateInMemory();
+      if (!activeUser || activeUser.id !== user.id) {
+        const previousCacheKey = userStorageKey;
+        if (previousCacheKey && !hasPendingCloudSync && !cloudStale) {
+          try { localStorage.removeItem(previousCacheKey); } catch (_) {}
+        }
+        resetStudentStateInMemory();
+      }
       activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
       stateRevision = 0; cloudStale = false; cloudReady = false; hasPendingCloudSync = false;
       $('profileEmail').textContent = user.email || 'Conta conectada';
