@@ -3167,9 +3167,23 @@
         merged.bankStudy[category] = itemMap.value;
       });
 
+      const defaultSrsConfig = { preset: 'default', batchLimit: 15, includeUncertain: true };
+      const normalizeSrsConfig = (value) => ({
+        preset: value && SRS_PRESETS[value.preset] ? value.preset : 'default',
+        batchLimit: Math.min(100, Math.max(1, Number(value && value.batchLimit) || 15)),
+        includeUncertain: !value || value.includeUncertain !== false
+      });
+      const localPreferences = {
+        theme: local.theme === 'light' ? 'light' : 'dark',
+        srsConfig: normalizeSrsConfig(local.srsConfig || defaultSrsConfig)
+      };
+      const cloudPreferences = {
+        theme: cloud.theme === 'light' ? 'light' : 'dark',
+        srsConfig: normalizeSrsConfig(cloud.srsConfig || defaultSrsConfig)
+      };
       ['theme', 'srsConfig'].forEach((key) => {
-        const localValue = local[key] === undefined ? null : local[key];
-        const cloudValue = cloud[key] === undefined ? null : cloud[key];
+        const localValue = localPreferences[key];
+        const cloudValue = cloudPreferences[key];
         if (stableStudentValue(localValue) !== stableStudentValue(cloudValue)) conflicts.push(`the ${key} preference changed`);
         else merged[key] = cloudValue;
       });
