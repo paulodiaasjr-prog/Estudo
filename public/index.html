@@ -1780,6 +1780,7 @@
         <div><div class="home-card-eyebrow">SESSÃO EM ANDAMENTO</div><h2 id="solveActiveTitle">Simulado em andamento</h2><p id="solveActiveMeta" class="home-card-copy"></p></div>
         <div class="home-card-actions"><button class="btn btn-primary" id="btnSolveResume">Continuar sessão →</button><button class="btn btn-soft-danger" id="btnSolveDiscard">Descartar sessão</button></div>
       </div>
+      <div class="card" style="margin-bottom:1rem;"><div class="card-title"><span>Sessões interrompidas</span><span class="badge badge-topic">Até 30 sessões salvas</span></div><div id="savedExamList" class="saved-exam-list"></div></div>
       <div class="solve-setup-intro">
         <div>
           <h2>Biblioteca oficial de questões</h2>
@@ -1932,6 +1933,7 @@
           <div class="timer-box" id="examTimer">00:00</div>
           <button class="btn btn-sm icon-btn" id="btnPauseTimer" title="Pausar/Retomar" aria-label="Pausar/Retomar"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
           <button class="btn btn-sm" id="btnToggleMap">Mapa de navegação (M)</button>
+          <button class="btn btn-sm" id="btnInterruptExam">Interromper e salvar</button>
           <button class="btn btn-danger btn-sm" id="btnFinishExam">Finalizar sessão</button>
         </div>
       </div>
@@ -2303,6 +2305,7 @@
       history: [],
       bank: [],
       activeExam: null,
+      activeExams: [], // sessões interrompidas e salvas (máximo de 30)
       theme: 'dark',
       uiThemeVersion: 2,
       updatedAt: 0,
@@ -2644,6 +2647,8 @@
       // Backups pessoais antigos podem conter `bank`, mas não podem sobrescrever a biblioteca central.
       db.bank = sharedBank;
       db.activeExam = parsed.activeExam ? ensureRecordSchema(parsed.activeExam) : null;
+      // Compatibilidade: migra a sessão única antiga e carrega sessões interrompidas.
+      db.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map(ensureRecordSchema).filter((x) => x && x.id !== (db.activeExam && db.activeExam.id)).slice(0, 30);
       db.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
       db.uiThemeVersion = 2;
       db.updatedAt = Number(parsed.updatedAt) || 0;
@@ -2675,6 +2680,7 @@
         schemaVersion: 1,
         history: db.history,
         activeExam: db.activeExam,
+        activeExams: db.activeExams,
         theme: db.theme,
         uiThemeVersion: 2,
         updatedAt: db.updatedAt,
@@ -2700,7 +2706,7 @@
 
     function hasStudentData(value) {
       return Boolean(value && (
-        (Array.isArray(value.history) && value.history.length) || value.activeExam ||
+        (Array.isArray(value.history) && value.history.length) || value.activeExam || (Array.isArray(value.activeExams) && value.activeExams.length) ||
         (db.srs && Object.keys(db.srs).length) || (Array.isArray(db.studyEvents) && db.studyEvents.length) ||
         (value.bankStudy && Object.values(value.bankStudy).some(map => map && Object.keys(map).length))
       ));
@@ -3895,7 +3901,38 @@
           $('solveActiveMeta').textContent = `${answeredNow} de ${ex.questions.length} questões respondidas · ${ex.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · ${formatTime(ex.elapsedSec || 0)}`;
         }
       }
+      const host = $('savedExamList');
+      if (host) {
+        host.innerHTML = db.activeExams.length ? db.activeExams.map((item) => {
+          const answered = Object.keys(item.answers || {}).length;
+          return `<article class="card saved-exam-item"><div><div class="home-card-eyebrow">SESSÃO INTERROMPIDA</div><h3>${escapeHtml(item.title || 'Simulado')}</h3><p class="home-card-copy">${answered} de ${(item.questions || []).length} respondidas · ${item.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · Tempo acumulado: ${formatTime(item.elapsedSec || 0)}</p></div><div class="home-card-actions"><button class="btn btn-primary" data-resume-saved-exam="${escapeHtml(item.id)}" ${ex ? 'disabled title="Interrompa a sessão atual antes de retomar outra."' : ''}>Retomar</button><button class="btn btn-soft-danger" data-delete-saved-exam="${escapeHtml(item.id)}">Excluir</button></div></article>`;
+        }).join('') : '<p class="text-muted">Nenhuma sessão interrompida.</p>';
+      }
       renderSolveLibraryPreview();
+    }
+
+    function interruptActiveExam() {
+      if (!db.activeExam) return;
+      if (db.activeExams.length >= 30) { showToast('Limite de 30 sessões interrompidas atingido. Exclua uma sessão salva antes de interromper outra.'); return; }
+      stopTimer();
+      db.activeExams.unshift(db.activeExam);
+      db.activeExams = db.activeExams.slice(0, 30);
+      db.activeExam = null;
+      timerPaused = false;
+      persistDb(true);
+      showView('solve');
+      showToast('Sessão interrompida e salva. Você pode retomá-la quando quiser.');
+    }
+
+    function resumeSavedExam(id) {
+      if (db.activeExam) { showToast('Interrompa a sessão atual antes de retomar outra.'); return; }
+      const index = db.activeExams.findIndex((item) => item.id === id);
+      if (index < 0) return;
+      db.activeExam = db.activeExams.splice(index, 1)[0];
+      timerPaused = false;
+      persistDb(true);
+      showView('exam');
+      startTimer();
     }
 
     function renderSolveLibraryPreview() {
@@ -5475,6 +5512,16 @@
         timerPaused = false;
         startTimer();
       });
+      $('savedExamList').addEventListener('click', async (e) => {
+        const resume = e.target.closest('[data-resume-saved-exam]');
+        if (resume) { resumeSavedExam(resume.dataset.resumeSavedExam); return; }
+        const del = e.target.closest('[data-delete-saved-exam]');
+        if (del && await showConfirmModal('Excluir sessão salva', 'Excluir permanentemente esta sessão interrompida?', 'Excluir', true)) {
+          db.activeExams = db.activeExams.filter((item) => item.id !== del.dataset.deleteSavedExam);
+          persistDb(true); renderSolveView(); renderResumeBanner();
+        }
+      });
+      $('btnInterruptExam').addEventListener('click', interruptActiveExam);
       $('btnSolveDiscard').addEventListener('click', async () => {
         if (!(await showConfirmModal('Descartar sessão', 'Descartar a sessão que está em andamento?', 'Descartar', true))) return;
         stopTimer();
