@@ -1476,7 +1476,7 @@
   .material-performance-fill.mid { background:#a99772; }
   .material-performance-fill.low { background:#9b7470; }
   .material-performance-meta { margin-top:4px; color:var(--muted-2); font-size:9px; }
-  .bank-explorer-toolbar { display:grid; grid-template-columns:minmax(220px,2fr) repeat(2,minmax(145px,1fr)); gap:8px; margin:12px 0; }
+  .bank-explorer-toolbar { display:grid; grid-template-columns:minmax(220px,2fr) repeat(3,minmax(145px,1fr)); gap:8px; margin:12px 0; }
   .bank-explorer-toolbar .form-group { margin:0; }
   .bank-explorer-question { border:1px solid var(--border-soft); border-radius:10px; background:#1b2021; overflow:hidden; }
   .bank-explorer-question + .bank-explorer-question { margin-top:9px; }
@@ -1489,7 +1489,19 @@
   .bank-explorer-feedback { margin-top:12px; padding:12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border-soft); font-size:12px; line-height:1.6; }
   .bank-explorer-pagination { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:12px; }
   .bank-explorer-pagination-controls { display:flex; align-items:center; gap:5px; }
-  @media(max-width:680px) { .bank-explorer-toolbar { grid-template-columns:1fr; } .bank-explorer-question-head { align-items:flex-start; } }
+  .bank-explorer-progress { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:10px 0 12px; }
+  .bank-explorer-progress-item { padding:10px 12px; border:1px solid var(--border-soft); border-radius:9px; background:var(--surface-2); min-width:0; }
+  .bank-explorer-progress-item strong { display:block; font-size:17px; line-height:1.2; color:var(--text); }
+  .bank-explorer-progress-item span { display:block; margin-top:4px; font-size:10px; color:var(--muted-2); }
+  .bank-explorer-progress-track { height:5px; margin-top:8px; border-radius:99px; background:var(--border-soft); overflow:hidden; }
+  .bank-explorer-progress-fill { display:block; height:100%; border-radius:99px; background:#879e8b; }
+  .bank-explorer-material-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:10px 0 14px; padding:10px; border:1px solid var(--border-soft); border-radius:9px; background:var(--surface-2); }
+  .bank-explorer-material-actions select { max-width:150px; }
+  .bank-explorer-personal-actions { display:flex; gap:7px; flex-wrap:wrap; margin-top:10px; }
+  .bank-explorer-question-badges { display:flex; gap:5px; flex-wrap:wrap; align-items:center; margin-top:6px; }
+  .bank-explorer-personal-badge { font-size:9px; border:1px solid var(--border-soft); border-radius:99px; padding:3px 7px; color:var(--muted-2); }
+  .bank-explorer-personal-badge.active { color:#c5d3c7; border-color:rgba(135,158,139,.45); background:rgba(135,158,139,.12); }
+  @media(max-width:680px) { .bank-explorer-toolbar { grid-template-columns:1fr; } .bank-explorer-question-head { align-items:flex-start; } .bank-explorer-progress { grid-template-columns:repeat(2,minmax(0,1fr)); } .bank-explorer-material-actions select { max-width:none; flex:1 1 120px; } }
   .bank-origin-detail { margin-top:14px; border-top:1px solid var(--border-soft); padding-top:14px; }
   .bank-origin-detail-list { display:flex; flex-direction:column; gap:8px; }
   .bank-origin-question { display:flex; justify-content:space-between; gap:14px; align-items:flex-start; padding:12px 13px; border:1px solid var(--border-soft); border-radius:9px; background:#1b2021; }
@@ -2296,7 +2308,8 @@
       updatedAt: 0,
       srs: {},
       srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
-      studyEvents: []
+      studyEvents: [],
+      bankStudy: { favorites: {}, review: {}, consulted: {} }
     };
 
     let currentView = 'home';
@@ -2327,6 +2340,7 @@
     let bankExplorerSearch = '';
     let bankExplorerTopic = '';
     let bankExplorerDifficulty = '';
+    let bankExplorerPersonalFilter = '';
     let bankExplorerExpanded = new Set();
     let bankExplorerRevealed = new Set();
     const BANK_EXPLORER_PAGE_SIZE = 10;
@@ -2558,6 +2572,68 @@
       };
     }
 
+    function normalizeBankStudyState(value) {
+      const source = value && typeof value === 'object' ? value : {};
+      const cleanMap = (map, kind) => {
+        const out = {};
+        if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
+        Object.entries(map).forEach(([key, item]) => {
+          if (!key || key.length > 240) return;
+          if (kind === 'consulted') {
+            const count = Math.max(1, Math.min(100000, Number(item && item.count) || 1));
+            out[key] = { count, lastConsultedAt: Number(item && item.lastConsultedAt) || Date.now() };
+          } else if (item) {
+            out[key] = { updatedAt: Number(item && item.updatedAt) || Date.now() };
+          }
+        });
+        return out;
+      };
+      return {
+        favorites: cleanMap(source.favorites, 'flag'),
+        review: cleanMap(source.review, 'flag'),
+        consulted: cleanMap(source.consulted, 'consulted')
+      };
+    }
+
+    function bankStudyQuestionKey(q) {
+      if (q && q.bankId) return String(q.bankId);
+      const raw = `${normalizeOriginName(q && (q.origin || q.material))}::${normalizeKey(q && q.enunciado)}`;
+      let hash = 2166136261;
+      for (let i = 0; i < raw.length; i++) { hash ^= raw.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+      return 'q_' + (hash >>> 0).toString(36);
+    }
+
+    function getBankStudyProgress(origin, questions) {
+      const qs = questions || db.bank.filter(q => normalizeOriginName(q.origin || 'Material Importado') === origin);
+      const keys = new Set(qs.map(bankStudyQuestionKey));
+      const favorites = Object.keys(db.bankStudy.favorites).filter(k => keys.has(k)).length;
+      const review = Object.keys(db.bankStudy.review).filter(k => keys.has(k)).length;
+      const consulted = Object.keys(db.bankStudy.consulted).filter(k => keys.has(k)).length;
+      const textToKey = new Map(qs.map(q => [normalizeKey(q.enunciado), bankStudyQuestionKey(q)]));
+      const answered = new Set();
+      (db.history || []).forEach(h => (h.questions || []).forEach(q => {
+        const key = textToKey.get(normalizeKey(q.enunciado));
+        if (key) answered.add(key);
+      }));
+      return { total: qs.length, favorites, review, consulted, answered: answered.size, percent: qs.length ? Math.round(consulted / qs.length * 100) : 0 };
+    }
+
+    function toggleBankStudyFlag(kind, q) {
+      const map = db.bankStudy[kind];
+      const key = bankStudyQuestionKey(q);
+      if (map[key]) delete map[key];
+      else map[key] = { updatedAt: Date.now() };
+      persistDb();
+      return Boolean(map[key]);
+    }
+
+    function recordBankQuestionConsulted(q) {
+      const key = bankStudyQuestionKey(q);
+      const previous = db.bankStudy.consulted[key] || { count: 0 };
+      db.bankStudy.consulted[key] = { count: Math.min(100000, (Number(previous.count) || 0) + 1), lastConsultedAt: Date.now() };
+      persistDb();
+    }
+
     function applyLoadedDb(parsed) {
       if (!parsed || typeof parsed !== 'object') return;
       const sharedBank = Array.isArray(db.bank) ? db.bank : [];
@@ -2572,6 +2648,7 @@
       db.uiThemeVersion = 2;
       db.updatedAt = Number(parsed.updatedAt) || 0;
       db.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
+      db.bankStudy = normalizeBankStudyState(parsed.bankStudy);
       db.studyEvents = Array.isArray(parsed.studyEvents)
         ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev) => ({
             id: String(ev.id || ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
@@ -2603,7 +2680,8 @@
         updatedAt: db.updatedAt,
         srs: db.srs,
         srsConfig: db.srsConfig,
-        studyEvents: db.studyEvents
+        studyEvents: db.studyEvents,
+        bankStudy: db.bankStudy
       };
     }
 
@@ -2623,7 +2701,8 @@
     function hasStudentData(value) {
       return Boolean(value && (
         (Array.isArray(value.history) && value.history.length) || value.activeExam ||
-        (value.srs && Object.keys(value.srs).length) || (Array.isArray(value.studyEvents) && value.studyEvents.length)
+        (db.srs && Object.keys(db.srs).length) || (Array.isArray(db.studyEvents) && db.studyEvents.length) ||
+        (value.bankStudy && Object.values(value.bankStudy).some(map => map && Object.keys(map).length))
       ));
     }
 
@@ -3964,7 +4043,15 @@
       return db.bank.filter((q) => normalizeOriginName(q.origin || 'Material Importado') === origin)
         .filter((q) => !bankExplorerTopic || (q.topico || 'Geral') === bankExplorerTopic)
         .filter((q) => !bankExplorerDifficulty || (q.dificuldade || 'Intermediária') === bankExplorerDifficulty)
-        .filter((q) => !needle || normalizeKey([q.enunciado, q.topico, q.pegadinha_fgv, q.comentario, ...Object.values(q.alternativas || {})].join(' ')).includes(needle));
+        .filter((q) => {
+          const key = bankStudyQuestionKey(q);
+          if (bankExplorerPersonalFilter === 'favorites') return Boolean(db.bankStudy.favorites[key]);
+          if (bankExplorerPersonalFilter === 'review') return Boolean(db.bankStudy.review[key]);
+          if (bankExplorerPersonalFilter === 'consulted') return Boolean(db.bankStudy.consulted[key]);
+          if (bankExplorerPersonalFilter === 'unseen') return !db.bankStudy.consulted[key];
+          return true;
+        })
+        .filter((q) => !needle || normalizeKey([q.enunciado, q.topico, q.pegadinha_fgv, q.comentario, q.refs, ...Object.values(q.alternativas || {})].join(' ')).includes(needle));
     }
 
     function renderBankOriginQuestions(origin) {
@@ -3984,18 +4071,32 @@
       bankExplorerPage = Math.min(Math.max(1, bankExplorerPage), totalPages);
       const start = (bankExplorerPage - 1) * BANK_EXPLORER_PAGE_SIZE;
       const visible = filtered.slice(start, start + BANK_EXPLORER_PAGE_SIZE);
+      const progress = getBankStudyProgress(origin, allQuestions);
       $('bankOriginQuestionsTitle').textContent = `${origin} · ${allQuestions.length} questões`;
       const difficultyOptions = ['Intermediária','Difícil','Cirúrgica','Fácil'];
       host.innerHTML = `
+        <div class="bank-explorer-progress" aria-label="Seu progresso neste material">
+          <div class="bank-explorer-progress-item"><strong>${progress.consulted}/${progress.total}</strong><span>Consultadas · ${progress.percent}%</span><div class="bank-explorer-progress-track"><i class="bank-explorer-progress-fill" style="width:${progress.percent}%"></i></div></div>
+          <div class="bank-explorer-progress-item"><strong>${progress.answered}</strong><span>Já respondidas em simulados</span></div>
+          <div class="bank-explorer-progress-item"><strong>${progress.favorites}</strong><span>Favoritas</span></div>
+          <div class="bank-explorer-progress-item"><strong>${progress.review}</strong><span>Marcadas para revisar</span></div>
+        </div>
+        <div class="bank-explorer-material-actions">
+          <label class="text-muted" style="font-size:11px;">Iniciar sessão</label>
+          <select class="select" id="bankExplorerSessionQty" aria-label="Quantidade de questões"><option value="10">10 questões</option><option value="20" selected>20 questões</option><option value="30">30 questões</option><option value="all">Todas (${allQuestions.length})</option></select>
+          <select class="select" id="bankExplorerSessionMode" aria-label="Modo da sessão"><option value="estudo">Modo estudo</option><option value="prova">Modo prova</option></select>
+          <button class="btn btn-sm btn-primary" type="button" data-explorer-start-material="${escapeHtml(origin)}">Iniciar com este material →</button>
+        </div>
         <div class="bank-explorer-toolbar">
           <div class="form-group"><label class="form-label" for="bankExplorerSearch">Pesquisar no material</label><input class="input" id="bankExplorerSearch" type="search" value="${escapeHtml(bankExplorerSearch)}" placeholder="Enunciado, alternativa ou comentário..."></div>
           <div class="form-group"><label class="form-label" for="bankExplorerTopic">Tópico</label><select class="select" id="bankExplorerTopic"><option value="">Todos os tópicos</option>${topics.map(t=>`<option value="${escapeHtml(t)}" ${bankExplorerTopic===t?'selected':''}>${escapeHtml(t)}</option>`).join('')}</select></div>
           <div class="form-group"><label class="form-label" for="bankExplorerDifficulty">Dificuldade</label><select class="select" id="bankExplorerDifficulty"><option value="">Todas</option>${difficultyOptions.map(d=>`<option value="${d}" ${bankExplorerDifficulty===d?'selected':''}>${d}</option>`).join('')}</select></div>
+          <div class="form-group"><label class="form-label" for="bankExplorerPersonalFilter">Meu estudo</label><select class="select" id="bankExplorerPersonalFilter"><option value="">Todas as questões</option><option value="favorites" ${bankExplorerPersonalFilter==='favorites'?'selected':''}>Favoritas</option><option value="review" ${bankExplorerPersonalFilter==='review'?'selected':''}>Para revisar</option><option value="consulted" ${bankExplorerPersonalFilter==='consulted'?'selected':''}>Já consultadas</option><option value="unseen" ${bankExplorerPersonalFilter==='unseen'?'selected':''}>Ainda não consultadas</option></select></div>
         </div>
         <div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">${filtered.length} de ${allQuestions.length} questões · ${filtered.length ? `Exibindo ${start+1}–${Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length)}` : 'Nenhum resultado'}</span><label class="text-muted" style="font-size:11px;">${BANK_EXPLORER_PAGE_SIZE} por página</label></div>
         <div class="bank-origin-detail-list" style="margin-top:10px;">
           ${visible.map((q, index) => {
-            const id = String(q.bankId || q.id || `${origin}-${start+index}`);
+            const id = bankStudyQuestionKey(q);
             const expanded = bankExplorerExpanded.has(id);
             const revealed = bankExplorerRevealed.has(id);
             const letters = ['A','B','C','D','E'];
@@ -4004,6 +4105,7 @@
                 <div style="min-width:0;flex:1;">
                   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><span class="badge badge-topic">Questão ${start+index+1}</span><span class="badge diff-${escapeHtml(q.dificuldade || 'Intermediária')}">${escapeHtml(q.dificuldade || 'Intermediária')}</span><span class="badge badge-topic">${escapeHtml(q.topico || 'Geral')}</span></div>
                   <div class="bank-explorer-statement" style="margin-bottom:0;">${escapeHtml(q.enunciado || '').slice(0,320)}${(q.enunciado||'').length>320?'…':''}</div>
+                  <div class="bank-explorer-question-badges">${db.bankStudy.consulted[bankStudyQuestionKey(q)]?'<span class="bank-explorer-personal-badge active">Consultada</span>':''}${db.bankStudy.favorites[bankStudyQuestionKey(q)]?'<span class="bank-explorer-personal-badge active">Favorita</span>':''}${db.bankStudy.review[bankStudyQuestionKey(q)]?'<span class="bank-explorer-personal-badge active">Para revisar</span>':''}</div>
                 </div><span class="text-muted" aria-hidden="true">${expanded?'−':'+'}</span>
               </div>
               ${expanded ? `<div class="bank-explorer-question-body">
@@ -4011,6 +4113,8 @@
                 ${letters.map(L=>`<div class="bank-explorer-option"><span class="bank-explorer-option-letter">${L})</span><span>${escapeHtml((q.alternativas||{})[L] || 'Alternativa não cadastrada')}</span></div>`).join('')}
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
                   <button class="btn btn-sm btn-primary" type="button" data-explorer-reveal="${escapeHtml(id)}">${revealed?'Ocultar gabarito e comentário':'Revelar gabarito e comentário'}</button>
+                  <button class="btn btn-sm" type="button" data-explorer-favorite="${escapeHtml(id)}">${db.bankStudy.favorites[bankStudyQuestionKey(q)]?'Remover dos favoritos':'Favoritar questão'}</button>
+                  <button class="btn btn-sm" type="button" data-explorer-review="${escapeHtml(id)}">${db.bankStudy.review[bankStudyQuestionKey(q)]?'Remover marcação de revisão':'Marcar para revisar'}</button>
                   ${isAdmin?`<button class="btn btn-sm" type="button" data-edit-bank="${escapeHtml(q.bankId || '')}">Editar questão</button>`:''}
                 </div>
                 ${revealed ? `<div class="bank-explorer-feedback"><strong>Gabarito: ${escapeHtml(q.gabarito || '—')}</strong>${q.comentario?`<div style="margin-top:8px;"><strong>Comentário</strong><br>${escapeHtml(q.comentario)}</div>`:''}${q.pegadinha_fgv?`<div style="margin-top:8px;"><strong>Pegadinha / atenção</strong><br>${escapeHtml(q.pegadinha_fgv)}</div>`:''}${q.refs?`<div style="margin-top:8px;"><strong>Referência</strong><br>${escapeHtml(Array.isArray(q.refs)?q.refs.join(' · '):q.refs)}</div>`:''}</div>`:''}
@@ -5298,11 +5402,40 @@
         const btn = e.target.closest('[data-edit-bank]');
         if (btn) openEditQuestion(btn.dataset.editBank);
       });
+      $('bankOriginQuestionsPanel').addEventListener('keydown', (e) => {
+        const head = e.target.closest('[data-explorer-toggle]');
+        if (head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); head.click(); }
+      });
       $('bankOriginQuestionsPanel').addEventListener('click', (e) => {
         const editBtn = e.target.closest('[data-edit-bank]');
         if (editBtn) { openEditQuestion(editBtn.dataset.editBank); return; }
         const toggle = e.target.closest('[data-explorer-toggle]');
-        if (toggle) { const id=toggle.dataset.explorerToggle; bankExplorerExpanded.has(id)?bankExplorerExpanded.delete(id):bankExplorerExpanded.add(id); renderBankOriginQuestions(selectedBankOrigin); return; }
+        if (toggle) {
+          const id=toggle.dataset.explorerToggle;
+          if (bankExplorerExpanded.has(id)) bankExplorerExpanded.delete(id);
+          else {
+            bankExplorerExpanded.add(id);
+            const q = db.bank.find(item => String(item.bankId || item.id || '') === id) || db.bank.find(item => bankStudyQuestionKey(item) === id);
+            if (q) recordBankQuestionConsulted(q);
+          }
+          renderBankOriginQuestions(selectedBankOrigin); return;
+        }
+        const favorite = e.target.closest('[data-explorer-favorite]');
+        if (favorite) { const id=favorite.dataset.explorerFavorite; const q=db.bank.find(item=>String(item.bankId || item.id || '')===id)||db.bank.find(item=>bankStudyQuestionKey(item)===id); if(q){toggleBankStudyFlag('favorites',q);renderBankOriginQuestions(selectedBankOrigin);} return; }
+        const review = e.target.closest('[data-explorer-review]');
+        if (review) { const id=review.dataset.explorerReview; const q=db.bank.find(item=>String(item.bankId || item.id || '')===id)||db.bank.find(item=>bankStudyQuestionKey(item)===id); if(q){toggleBankStudyFlag('review',q);renderBankOriginQuestions(selectedBankOrigin);} return; }
+        const startMaterial = e.target.closest('[data-explorer-start-material]');
+        if (startMaterial) {
+          const origin = startMaterial.dataset.explorerStartMaterial;
+          const materialQuestions = db.bank.filter(q => normalizeOriginName(q.origin || 'Material Importado') === origin);
+          const qtyValue = $('bankExplorerSessionQty') ? $('bankExplorerSessionQty').value : '20';
+          const qty = qtyValue === 'all' ? materialQuestions.length : Math.max(1, Number(qtyValue) || 20);
+          const selected = shuffleArray(materialQuestions).slice(0, qty);
+          if (!selected.length) { showToast('Este material não possui questões disponíveis.'); return; }
+          const mode = $('bankExplorerSessionMode') ? $('bankExplorerSessionMode').value : 'estudo';
+          startExam(`${origin} (${selected.length} questões)`, selected, { mode, timerType:'up', hideDifficulty:mode==='prova', shuffle:false, shuffleAlts:false });
+          return;
+        }
         const reveal = e.target.closest('[data-explorer-reveal]');
         if (reveal) { const id=reveal.dataset.explorerReveal; bankExplorerRevealed.has(id)?bankExplorerRevealed.delete(id):bankExplorerRevealed.add(id); renderBankOriginQuestions(selectedBankOrigin); return; }
         const page = e.target.closest('[data-explorer-page]');
@@ -5315,6 +5448,7 @@
       $('bankOriginQuestionsPanel').addEventListener('change', (e) => {
         if (e.target.id === 'bankExplorerTopic') { bankExplorerTopic=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
         if (e.target.id === 'bankExplorerDifficulty') { bankExplorerDifficulty=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
+        if (e.target.id === 'bankExplorerPersonalFilter') { bankExplorerPersonalFilter=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
       });
       const closeEdit = () => closeEditQuestion();
       $('btnCloseEditQuestion').addEventListener('click', closeEdit);
@@ -5383,6 +5517,7 @@
         const materialBtn = e.target.closest('[data-open-solve-origin]');
         if (!materialBtn) return;
         const origin = materialBtn.dataset.openSolveOrigin;
+        if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
         showView('bank');
         renderBankOriginQuestions(origin);
       });
@@ -5466,7 +5601,7 @@
       $('bankOriginsManager').addEventListener('click', async (e) => {
         const viewBtn = e.target.closest('[data-view-origin]');
         if (viewBtn) {
-          if (selectedBankOrigin !== viewBtn.dataset.viewOrigin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
+          if (selectedBankOrigin !== viewBtn.dataset.viewOrigin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
           renderBankOriginQuestions(viewBtn.dataset.viewOrigin);
           return;
         }
@@ -5691,6 +5826,8 @@
             (parsed.history || []).forEach((h) => {
               if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
             });
+            const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
+            ['favorites','review','consulted'].forEach(kind => { db.bankStudy[kind] = { ...db.bankStudy[kind], ...importedBankStudy[kind] }; });
             // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
             db.history.sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')));
           }
@@ -5704,7 +5841,7 @@
 
       $('btnWipeAll').addEventListener('click', async () => {
         if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, a sessão ativa, o SRS, o calendário e as preferências desta conta? A biblioteca compartilhada será preservada.', 'Apagar tudo', true))) return;
-        db = { history: [], bank: db.bank, activeExam: null, theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [] };
+        db = { history: [], bank: db.bank, activeExam: null, theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
         persistDb(true);
         showView('home');
         showToast('Os dados pessoais desta conta foram apagados. A biblioteca compartilhada foi preservada.');
