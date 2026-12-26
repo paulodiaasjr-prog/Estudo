@@ -3107,7 +3107,7 @@
 
     async function resolveSyncConflict(choice) {
       if (!pendingSyncConflict || !activeUser) return;
-      if (!navigator.onLine || !cloudReady && !cloudStale && cloudSyncFailed) {
+      if (!navigator.onLine || !cloudStale) {
         showToast('A conexão é necessária para resolver o conflito com segurança.');
         return;
       }
@@ -3141,10 +3141,24 @@
             showToast('Sua versão foi preservada neste dispositivo. A sincronização ainda está pendente; mantenha o navegador aberto.');
           }
         } else if (choice === 'cloud') {
+          // Confirma que a versão exibida ainda é a mais recente antes de aplicá-la.
+          const { data: latest, error: latestError } = await supabaseClient
+            .from('estudo_student_states')
+            .select('data, revision, updated_at')
+            .eq('user_id', ownerId)
+            .maybeSingle();
+          if (latestError) throw latestError;
+          if (!activeUser || activeUser.id !== ownerId) return;
+          const latestRevision = Number(latest?.revision) || 0;
+          if (latestRevision !== cloudRevision) {
+            registerSyncConflict(latest?.data || {}, latestRevision, latest?.updated_at || null, stateRevision, true);
+            showToast('Chegou outra atualização enquanto você escolhia. Revise as versões atualizadas antes de decidir.');
+            return;
+          }
           // Preserva a cópia local antes de substituí-la pela revisão remota.
           downloadConflictSnapshot(localSnapshot, 'dispositivo');
-          applyLoadedDb(cloudSnapshot);
-          stateRevision = cloudRevision;
+          applyLoadedDb(latest?.data || cloudSnapshot);
+          stateRevision = latestRevision;
           pendingSyncConflict = null;
           hasPendingCloudSync = false;
           cloudStale = false;
