@@ -4265,6 +4265,12 @@
 
     // ==================== EXAM ENGINE ====================
     function startExam(title, questions, opts = {}) {
+      // Nunca sobrescreve uma sessão ainda ativa ao iniciar outra.
+      if (db.activeExam) {
+        if (db.activeExams.length >= 30) { showToast('Limite de 30 sessões interrompidas atingido. Exclua uma sessão salva antes de iniciar outra.'); return; }
+        stopTimer();
+        db.activeExams.unshift(db.activeExam);
+      }
       let qs = opts.shuffle ? shuffleArray(questions) : questions.slice();
       if (opts.shuffleAlts) qs = qs.map((q) => cloneQuestion(q, true));
       db.activeExam = ensureRecordSchema({
