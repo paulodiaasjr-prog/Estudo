@@ -1,6 +1,6 @@
-# ESTUDO — Cloudflare Pages + Supabase
+# ESTUDO — Cloudflare Workers Static Assets + Supabase
 
-Esta versão adapta a aplicação ESTUDO existente para uso multiusuário. O Cloudflare Pages entrega a interface estática; o Supabase fornece autenticação, armazenamento compartilhado da biblioteca e sincronização dos dados pessoais.
+Esta versão adapta a aplicação ESTUDO existente para uso multiusuário. O Cloudflare Workers Static Assets entrega a interface estática; o Supabase fornece autenticação, armazenamento compartilhado da biblioteca e sincronização dos dados pessoais.
 
 ## Estrutura do projeto
 
@@ -13,6 +13,7 @@ ESTUDO_Cloudflare/
 │   └── _headers            # cabeçalhos HTTP do site
 ├── supabase/
 │   └── schema.sql          # tabelas, políticas RLS e funções RPC
+├── wrangler.jsonc         # configuração de publicação dos arquivos estáticos
 ├── README.md
 └── .gitignore
 ```
@@ -61,25 +62,34 @@ Referências: [Supabase Auth](https://supabase.com/docs/guides/auth), [Row Level
 
 No Supabase, em Authentication → URL Configuration:
 
-- Configure Site URL para o endereço de produção do Cloudflare Pages.
+- Configure Site URL para o endereço de produção do Cloudflare Workers (`workers.dev`).
 - Inclua o endereço de produção e os domínios de preview utilizados em Redirect URLs.
 - Configure o provedor de e-mail e a confirmação de cadastro, conforme a política desejada.
 
 A tela de entrada permite criar conta, entrar e pedir redefinição de senha. Quando a confirmação de e-mail estiver habilitada, o usuário precisará confirmar o cadastro antes de entrar.
 
-## 3. Publicar no Cloudflare Pages
+## 3. Publicar no Cloudflare Workers (Static Assets) com GitHub
 
-1. Crie um repositório GitHub e envie o conteúdo desta pasta, mantendo a estrutura acima.
-2. No Cloudflare, abra Workers & Pages → Create → Pages → Import an existing Git repository.
-3. Selecione o repositório e configure:
-   - Production branch: `main`
-   - Framework preset: `None`
-   - Build command: `exit 0`
-   - Build output directory: `public`
-4. Publique e copie o endereço `https://SEU-PROJETO.pages.dev`.
-5. Cadastre esse endereço no Site URL e Redirect URLs do Supabase.
+Esta versão usa o fluxo atual de Workers Builds para publicar um site HTML estático. O arquivo `wrangler.jsonc` na raiz do repositório instrui o Wrangler a servir a pasta `public/` como ativos estáticos; não há código de Worker nem etapa de compilação.
 
-Documentação: [Cloudflare Pages — Git integration](https://developers.cloudflare.com/pages/configuration/git-integration/) e [Configuração de builds](https://developers.cloudflare.com/pages/configuration/build-configuration/).
+1. Antes de publicar, edite `public/config.js` com a URL-base e a chave `sb_publishable_...` do Supabase. Não use a Secret key.
+2. Envie o conteúdo desta pasta para a raiz do repositório GitHub `Estudo`, mantendo `wrangler.jsonc` na raiz e `public/` como subpasta.
+3. No Cloudflare, em Workers & Pages, escolha **Create application → From Git repository** e selecione o repositório `paulodiasjr-prog/Estudo`.
+4. Na tela **Set up your application**, use:
+   - Project name: `estudo` (deve corresponder a `name` em `wrangler.jsonc`).
+   - Build command: deixe em branco (não há compilação).
+   - Deploy command: `npx wrangler deploy`.
+   - Preview command: `npx wrangler preview` (padrão do Cloudflare).
+   - Advanced settings → Path: `/`.
+   - API token: selecione **Create new token** e dê um nome, por exemplo `estudo-workers-builds`. O Cloudflare cria automaticamente o token de build com as permissões necessárias.
+   - Variable name / Variable value: deixe em branco; o ESTUDO não precisa de variáveis de build.
+5. Clique em **Deploy**. O Cloudflare executará o Wrangler e publicará os arquivos de `public/`.
+6. Após a implantação, copie o endereço `https://estudo.<seu-subdominio>.workers.dev` exibido no painel.
+7. No Supabase, em Authentication → URL Configuration, defina esse endereço como Site URL e adicione-o também às Redirect URLs.
+
+O arquivo `wrangler.jsonc` define `assets.directory` como `./public` e usa fallback de SPA para `index.html`. Para este projeto, o frontend é servido como arquivos estáticos; autenticação, dados e permissões permanecem no Supabase.
+
+Documentação: [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/), [configuração de builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/) e [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/).
 
 ## 4. Criar a primeira conta administradora
 
