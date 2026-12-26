@@ -1865,6 +1865,20 @@
     .sync-conflict-modal { max-height: calc(100dvh - 24px); overflow-y: auto; }
   }
 
+
+  .saved-version-list { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+  .saved-version-item { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 14px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); }
+  .saved-version-main { min-width:0; display:flex; flex-direction:column; gap:5px; }
+  .saved-version-main strong { color:var(--text); font-size:.88rem; }
+  .saved-version-main span,.saved-version-main p { color:var(--text-muted); font-size:.78rem; margin:0; line-height:1.45; overflow-wrap:anywhere; }
+  .saved-version-meta { display:flex; gap:7px; align-items:center; flex-wrap:wrap; }
+  .saved-version-source { display:inline-flex; border-radius:20px; padding:3px 8px; font-size:.68rem; font-weight:700; background:var(--primary-soft); color:var(--primary); }
+  [data-theme="light"] .saved-version-item { background:#f8faf7; border-color:#d9e1da; }
+  @media (max-width:560px) {
+    .saved-version-item { align-items:stretch; flex-direction:column; }
+    .saved-version-item > .btn { width:100%; min-height:42px; }
+  }
+
 </style>
 </head>
 <body>
@@ -2424,6 +2438,16 @@
         </div>
       </div>
 
+      <div class="card" id="versionHistoryCard">
+        <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+          <span>Histórico de versões</span>
+          <button class="btn btn-sm" id="btnRefreshVersionHistory" type="button">Atualizar</button>
+        </div>
+        <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">O ESTUDO mantém versões anteriores do seu progresso quando há conflitos entre dispositivos e antes de uma restauração. Você pode recuperar qualquer uma das últimas 60 versões, armazenadas por até 30 dias.</p>
+        <div id="versionHistoryStatus" class="text-muted" role="status" aria-live="polite">Carregue o histórico para consultar versões anteriores.</div>
+        <div id="savedVersionList" class="saved-version-list"></div>
+      </div>
+
       <div class="card">
         <div class="card-title"><span>Zona de perigo</span></div>
         <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Apaga o histórico, a sessão em andamento, as revisões, o calendário e as preferências desta conta. A biblioteca compartilhada não será alterada.</p>
@@ -2544,7 +2568,7 @@
   <div id="syncConflictModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="syncConflictTitle" aria-describedby="syncConflictDescription">
     <div class="modal sync-conflict-modal">
       <div class="card-title"><span id="syncConflictTitle">Conflito entre dispositivos</span></div>
-      <p id="syncConflictDescription">A mesma conta foi modificada em mais de um dispositivo. Escolha qual versão deverá permanecer na sua conta. A outra versão será baixada automaticamente como backup antes da substituição.</p>
+      <p id="syncConflictDescription">A mesma conta foi modificada em mais de um dispositivo. O ESTUDO preservará as duas versões no histórico e combinará automaticamente as alterações independentes. Se houver alterações incompatíveis, escolha qual versão deseja continuar utilizando.</p>
       <div class="sync-conflict-grid">
         <section class="sync-conflict-version">
           <strong>Versão deste dispositivo</strong>
@@ -2558,7 +2582,7 @@
         </section>
       </div>
       <p id="syncConflictOfflineNotice" class="sync-conflict-offline hidden" role="status">Reconecte à Internet para consultar a versão atual e resolver o conflito com segurança.</p>
-      <p class="sync-conflict-footnote">As versões não serão mescladas automaticamente. A cópia que não for mantida será exportada como arquivo JSON para que você possa recuperá-la, se necessário.</p>
+      <p class="sync-conflict-footnote">As duas versões ficarão disponíveis em Backup e dados → Histórico de versões por até 30 dias. Nenhum arquivo precisa ser baixado.</p>
     </div>
   </div>
 
@@ -3056,9 +3080,106 @@
         : 'Nenhuma sessão em andamento';
       const savedCount = Array.isArray(state.activeExams) ? state.activeExams.length : 0;
       const historyCount = Array.isArray(state.history) ? state.history.length : 0;
-      const updatedAt = Number(state.updatedAt) || 0;
-      const dateSummary = updatedAt ? new Date(updatedAt).toLocaleString('pt-BR') : 'sem registro de alteração';
-      return [activeSummary, `${savedCount} sessão(ões) interrompida(s)`, `${historyCount} simulado(s) concluído(s)`, `Alteração local: ${dateSummary}`].join(' · ');
+      const eventCount = Array.isArray(state.studyEvents) ? state.studyEvents.length : 0;
+      const dateValue = Number(state.updatedAt) || 0;
+      const dateSummary = dateValue ? new Date(dateValue).toLocaleString('pt-BR') : 'sem registro de alteração';
+      return [activeSummary, `${savedCount} sessão(ões) interrompida(s)`, `${historyCount} simulado(s) concluído(s)`,
+        `${eventCount} compromisso(s)`, `Alteração: ${dateSummary}`].join(' · ');
+    }
+
+    function stableStudentValue(value) {
+      if (Array.isArray(value)) return `[${value.map(stableStudentValue).join(',')}]`;
+      if (value && typeof value === 'object') {
+        return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStudentValue(value[key])}`).join(',')}}`;
+      }
+      return JSON.stringify(value);
+    }
+
+    function mergeStudentRecords(localItems, cloudItems, keyName, label) {
+      const merged = new Map();
+      const conflicts = [];
+      (Array.isArray(cloudItems) ? cloudItems : []).forEach((item, index) => {
+        const key = item && item[keyName] != null ? String(item[keyName]) : `cloud-${index}-${stableStudentValue(item)}`;
+        merged.set(key, item);
+      });
+      (Array.isArray(localItems) ? localItems : []).forEach((item, index) => {
+        const key = item && item[keyName] != null ? String(item[keyName]) : `local-${index}-${stableStudentValue(item)}`;
+        if (!merged.has(key)) merged.set(key, item);
+        else if (stableStudentValue(merged.get(key)) !== stableStudentValue(item)) conflicts.push(label);
+      });
+      return { value: Array.from(merged.values()), conflicts };
+    }
+
+    function mergeStudentMap(localMap, cloudMap, label, latestReview = false) {
+      const merged = { ...(cloudMap && typeof cloudMap === 'object' ? cloudMap : {}) };
+      const conflicts = [];
+      Object.entries(localMap && typeof localMap === 'object' ? localMap : {}).forEach(([key, value]) => {
+        if (!(key in merged)) {
+          merged[key] = value;
+          return;
+        }
+        if (stableStudentValue(merged[key]) === stableStudentValue(value)) return;
+        if (latestReview) {
+          const localAt = Number(value && value.lastReviewedAt) || 0;
+          const cloudAt = Number(merged[key] && merged[key].lastReviewedAt) || 0;
+          if (localAt > cloudAt) merged[key] = value;
+          else if (localAt === cloudAt) conflicts.push(label);
+        } else {
+          conflicts.push(label);
+        }
+      });
+      return { value: merged, conflicts };
+    }
+
+    function mergeIndependentStudentVersions(localState, cloudState) {
+      const local = localState && typeof localState === 'object' ? localState : {};
+      const cloud = cloudState && typeof cloudState === 'object' ? cloudState : {};
+      const merged = { ...cloud };
+      const conflicts = [];
+
+      const history = mergeStudentRecords(local.history, cloud.history, 'id', 'the same completed simulation changed on both devices');
+      const saved = mergeStudentRecords(local.activeExams, cloud.activeExams, 'id', 'the same saved session changed on both devices');
+      const events = mergeStudentRecords(local.studyEvents, cloud.studyEvents, 'id', 'the same calendar item changed on both devices');
+      conflicts.push(...history.conflicts, ...saved.conflicts, ...events.conflicts);
+      merged.history = history.value;
+      merged.activeExams = saved.value;
+      merged.studyEvents = events.value;
+
+      const localActive = local.activeExam || null;
+      const cloudActive = cloud.activeExam || null;
+      if (stableStudentValue(localActive) !== stableStudentValue(cloudActive)) {
+        conflicts.push('an active simulation changed on both devices');
+      } else {
+        merged.activeExam = cloudActive;
+      }
+
+      const srs = mergeStudentMap(local.srs, cloud.srs, 'the same SRS entry changed with equal review timestamps', true);
+      conflicts.push(...srs.conflicts);
+      merged.srs = srs.value;
+
+      const localBankStudy = local.bankStudy && typeof local.bankStudy === 'object' ? local.bankStudy : {};
+      const cloudBankStudy = cloud.bankStudy && typeof cloud.bankStudy === 'object' ? cloud.bankStudy : {};
+      merged.bankStudy = {};
+      ['favorites', 'review', 'consulted'].forEach((category) => {
+        const itemMap = mergeStudentMap(localBankStudy[category], cloudBankStudy[category], `the same ${category} marker changed on both devices`);
+        conflicts.push(...itemMap.conflicts);
+        merged.bankStudy[category] = itemMap.value;
+      });
+
+      ['theme', 'srsConfig'].forEach((key) => {
+        const localValue = local[key] === undefined ? null : local[key];
+        const cloudValue = cloud[key] === undefined ? null : cloud[key];
+        if (stableStudentValue(localValue) !== stableStudentValue(cloudValue)) conflicts.push(`the ${key} preference changed`);
+        else merged[key] = cloudValue;
+      });
+
+      merged.schemaVersion = Math.max(Number(local.schemaVersion) || 1, Number(cloud.schemaVersion) || 1);
+      merged.uiThemeVersion = 2;
+      merged.updatedAt = Math.max(Date.now(), Number(local.updatedAt) || 0, Number(cloud.updatedAt) || 0) + 1;
+
+      return conflicts.length
+        ? { ok: false, conflicts: Array.from(new Set(conflicts)), data: null }
+        : { ok: true, conflicts: [], data: merged };
     }
 
     function showSyncConflictModal(canResolve = true) {
@@ -3076,6 +3197,8 @@
       $('syncConflictModal').classList.add('hidden');
     }
 
+    let syncConflictMergeInFlight = false;
+
     function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true) {
       pendingSyncConflict = {
         remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
@@ -3089,97 +3212,173 @@
       cloudStale = true;
       cloudReady = false;
       cloudSyncFailed = !canResolve;
-      setSyncPill('error', canResolve ? 'Conflito — escolha uma versão' : 'Conflito — aguardando conexão');
+      setSyncPill('error', canResolve ? 'Conflito — comparando versões' : 'Conflito — aguardando conexão');
       writeLocalNow();
       showSyncConflictModal(canResolve && navigator.onLine);
+      if (canResolve && navigator.onLine) Promise.resolve().then(attemptAutomaticSyncMerge);
     }
 
-    function downloadConflictSnapshot(snapshot, label) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const payload = {
-        titulo: `ESTUDO — cópia preservada (${label})`,
-        exportadoEm: new Date().toISOString(),
-        ...((snapshot && typeof snapshot === 'object') ? snapshot : {})
-      };
-      downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
-        `estudo_conflito_${label}_${stamp}.json`);
+    async function attemptAutomaticSyncMerge() {
+      if (syncConflictMergeInFlight || !pendingSyncConflict || !activeUser || !navigator.onLine || !cloudStale) return;
+      const merge = mergeIndependentStudentVersions(serializeStudentState(), pendingSyncConflict.remoteData || {});
+      if (!merge.ok) {
+        $('syncConflictDescription').textContent = 'Encontramos alterações incompatíveis (' + merge.conflicts.join('; ') + '). As duas versões foram preservadas. Escolha qual deseja continuar utilizando; a outra ficará no Histórico de versões.';
+        showSyncConflictModal(true);
+        return;
+      }
+      syncConflictMergeInFlight = true;
+      $('syncConflictTitle').textContent = 'Combinando seu progresso';
+      $('syncConflictDescription').textContent = 'As alterações são independentes. O ESTUDO está combinando simulados, revisões e compromissos sem descartar nenhuma das duas versões.';
+      $('btnKeepLocalVersion').disabled = true;
+      $('btnUseCloudVersion').disabled = true;
+      try {
+        await resolveSyncConflict('merged', merge.data);
+      } finally {
+        syncConflictMergeInFlight = false;
+      }
     }
 
-    async function resolveSyncConflict(choice) {
+    async function resolveSyncConflict(choice, selectedData = null) {
       if (!pendingSyncConflict || !activeUser) return;
       if (!navigator.onLine || !cloudStale) {
         showToast('A conexão é necessária para resolver o conflito com segurança.');
         return;
       }
 
-      // Se o conflito surgiu dentro de uma gravação, aguarda o ciclo terminar
-      // antes de iniciar a gravação deliberada da versão escolhida.
       if (saveInFlightPromise) {
         try { await saveInFlightPromise; } catch (_) {}
       }
       if (!pendingSyncConflict || !activeUser || !cloudStale) return;
 
       const conflict = pendingSyncConflict;
-      const localSnapshot = serializeStudentState();
-      const cloudSnapshot = conflict.remoteData || {};
-      const cloudRevision = Number(conflict.remoteRevision) || 0;
       const ownerId = activeUser.id;
+      const localSnapshot = selectedData || serializeStudentState();
+      const remoteRevision = Number(conflict.remoteRevision) || 0;
+      const rpcChoice = choice === 'cloud' ? 'cloud' : choice === 'merged' ? 'merged' : 'device';
 
+      $('btnKeepLocalVersion').disabled = true;
+      $('btnUseCloudVersion').disabled = true;
       try {
-        if (choice === 'local') {
-          // Preserva a cópia da nuvem antes de substituí-la deliberadamente.
-          downloadConflictSnapshot(cloudSnapshot, 'nuvem');
-          pendingSyncConflict = null;
-          stateRevision = cloudRevision;
-          cloudStale = false;
-          cloudReady = true;
-          cloudSyncFailed = false;
-          hasPendingCloudSync = true;
-          db.updatedAt = Math.max(Date.now(), (Number(db.updatedAt) || 0) + 1);
-          hideSyncConflictModal();
-          writeLocalNow();
-          await pushStudentState();
-          if (!activeUser || activeUser.id !== ownerId) return;
-          if (pendingSyncConflict || cloudStale) {
-            showToast('Outra alteração chegou à nuvem durante a resolução. Compare as versões novamente.');
-          } else if (!hasPendingCloudSync && !cloudSyncFailed) {
-            showToast('Versão deste dispositivo mantida e sincronizada. A versão anterior da nuvem foi baixada como backup.');
+        const { data, error } = await supabaseClient.rpc('resolve_estudo_sync_conflict', {
+          p_choice: rpcChoice,
+          p_local_data: localSnapshot,
+          p_expected_remote_revision: remoteRevision,
+          p_local_revision: Number(conflict.localRevision) || 0
+        });
+        if (error) throw error;
+        if (!activeUser || activeUser.id !== ownerId) return;
+        const result = Array.isArray(data) ? data[0] : data;
+        if (!result || result.ok !== true) {
+          if (result && result.stale) {
+            registerSyncConflict(result.latest_data || {}, Number(result.revision) || 0, new Date().toISOString(), stateRevision, true);
+            showToast('A nuvem recebeu outra alteração. Atualizamos a comparação para você decidir novamente.');
           } else {
-            showToast('Sua versão foi preservada neste dispositivo. A sincronização ainda está pendente; mantenha o navegador aberto.');
+            throw new Error('O servidor não confirmou a resolução do conflito.');
           }
-        } else if (choice === 'cloud') {
-          // Confirma que a versão exibida ainda é a mais recente antes de aplicá-la.
-          const { data: latest, error: latestError } = await supabaseClient
-            .from('estudo_student_states')
-            .select('data, revision, updated_at')
-            .eq('user_id', ownerId)
-            .maybeSingle();
-          if (latestError) throw latestError;
-          if (!activeUser || activeUser.id !== ownerId) return;
-          const latestRevision = Number(latest?.revision) || 0;
-          if (latestRevision !== cloudRevision) {
-            registerSyncConflict(latest?.data || {}, latestRevision, latest?.updated_at || null, stateRevision, true);
-            showToast('Chegou outra atualização enquanto você escolhia. Revise as versões atualizadas antes de decidir.');
-            return;
-          }
-          // Preserva a cópia local antes de substituí-la pela revisão remota.
-          downloadConflictSnapshot(localSnapshot, 'dispositivo');
-          applyLoadedDb(latest?.data || cloudSnapshot);
-          stateRevision = latestRevision;
-          pendingSyncConflict = null;
-          hasPendingCloudSync = false;
-          cloudStale = false;
-          cloudReady = true;
-          cloudSyncFailed = false;
-          hideSyncConflictModal();
-          writeLocalNow();
-          refreshCurrentView();
-          showToast('Versão da nuvem mantida. A cópia deste dispositivo foi baixada como backup.');
-          setSyncPill('synced', 'Sincronizado');
+          return;
         }
+
+        const finalState = rpcChoice === 'cloud' ? (result.latest_data || conflict.remoteData || {}) : localSnapshot;
+        applyLoadedDb(finalState);
+        stateRevision = Number(result.revision) || remoteRevision;
+        pendingSyncConflict = null;
+        hasPendingCloudSync = false;
+        cloudStale = false;
+        cloudReady = true;
+        cloudSyncFailed = false;
+        hideSyncConflictModal();
+        writeLocalNow();
+        refreshCurrentView();
+        setSyncPill('synced', 'Sincronizado');
+        if (rpcChoice === 'merged') showToast('Progresso dos dispositivos combinado. As duas versões anteriores foram preservadas no histórico.');
+        else if (rpcChoice === 'cloud') showToast('Versão da nuvem mantida. A versão deste dispositivo está no Histórico de versões.');
+        else showToast('Versão deste dispositivo mantida. A versão da nuvem está no Histórico de versões.');
       } catch (err) {
         console.error('Falha ao resolver conflito entre dispositivos:', err);
         showToast('Não foi possível concluir a escolha: ' + (err.message || err));
+        showSyncConflictModal(true);
+      } finally {
+        if (pendingSyncConflict) {
+          $('btnKeepLocalVersion').disabled = false;
+          $('btnUseCloudVersion').disabled = false;
+        }
+      }
+    }
+
+    async function loadVersionHistory() {
+      const list = $('savedVersionList');
+      const status = $('versionHistoryStatus');
+      if (!activeUser || !supabaseClient) {
+        status.textContent = 'Entre na sua conta para consultar o histórico.';
+        return;
+      }
+      status.textContent = 'Carregando versões preservadas...';
+      list.innerHTML = '';
+      try {
+        const { data, error } = await supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 });
+        if (error) throw error;
+        const versions = Array.isArray(data) ? data : [];
+        if (!versions.length) {
+          status.textContent = 'Nenhuma versão anterior foi preservada ainda. Quando houver um conflito entre dispositivos ou uma restauração, as versões aparecerão aqui.';
+          return;
+        }
+        status.textContent = `${versions.length} versão(ões) disponíveis. O histórico é privado e mantido por até 30 dias, com limite de 60 versões.`;
+        list.innerHTML = versions.map((version) => {
+          const sourceLabels = { device: 'Dispositivo', cloud: 'Nuvem', before_restore: 'Antes de restaurar' };
+          const source = sourceLabels[version.source] || 'Versão preservada';
+          const when = version.created_at ? new Date(version.created_at).toLocaleString('pt-BR') : 'Data não disponível';
+          const summary = summarizeStudentVersion(version.data || {});
+          const disabled = !cloudReady || cloudStale || hasPendingCloudSync;
+          return `<div class="saved-version-item">
+            <div class="saved-version-main">
+              <div class="saved-version-meta"><span class="saved-version-source">${escapeHtml(source)}</span><span>Conflito ${escapeHtml(String(version.conflict_id || '').slice(0, 8))}</span></div>
+              <strong>${escapeHtml(when)}</strong>
+              <p>${escapeHtml(summary)}</p>
+            </div>
+            <button class="btn btn-sm" type="button" data-restore-version="${escapeHtml(version.id)}" ${disabled ? 'disabled' : ''}>Restaurar esta versão</button>
+          </div>`;
+        }).join('');
+      } catch (err) {
+        status.textContent = 'Não foi possível carregar o histórico: ' + (err.message || err);
+      }
+    }
+
+    async function restoreStudentVersion(versionId) {
+      if (!activeUser || !navigator.onLine || !cloudReady || cloudStale || hasPendingCloudSync) {
+        showToast('Sincronize suas alterações atuais antes de restaurar uma versão anterior.');
+        return;
+      }
+      if (!(await showConfirmModal('Restaurar versão anterior', 'O progresso atual será preservado no histórico antes da restauração. Deseja continuar?', 'Restaurar versão', true))) return;
+      const ownerId = activeUser.id;
+      try {
+        const { data, error } = await supabaseClient.rpc('restore_estudo_state_version', {
+          p_version_id: versionId,
+          p_expected_revision: stateRevision
+        });
+        if (error) throw error;
+        if (!activeUser || activeUser.id !== ownerId) return;
+        const result = Array.isArray(data) ? data[0] : data;
+        if (!result || result.ok !== true) {
+          if (result && result.stale) {
+            registerSyncConflict(result.state_data || {}, Number(result.revision) || 0, new Date().toISOString(), stateRevision, true);
+            showToast('Seu progresso mudou em outro dispositivo. Compare as versões antes de restaurar.');
+          } else throw new Error('O servidor não confirmou a restauração.');
+          return;
+        }
+        applyLoadedDb(result.state_data || {});
+        stateRevision = Number(result.revision) || stateRevision;
+        pendingSyncConflict = null;
+        hasPendingCloudSync = false;
+        cloudStale = false;
+        cloudReady = true;
+        cloudSyncFailed = false;
+        writeLocalNow();
+        refreshCurrentView();
+        setSyncPill('synced', 'Sincronizado');
+        showToast('Versão restaurada. O estado anterior também foi preservado no histórico.');
+        await loadVersionHistory();
+      } catch (err) {
+        showToast('Não foi possível restaurar a versão: ' + (err.message || err));
       }
     }
 
@@ -4124,6 +4323,7 @@
         stopTimer();
       }
       refreshCurrentView();
+      if (name === 'backup') loadVersionHistory();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -5901,8 +6101,13 @@
       $('authModeToggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
       $('authForgot').addEventListener('click', requestPasswordReset);
       $('btnSignOut').addEventListener('click', signOutUser);
-      $('btnKeepLocalVersion').addEventListener('click', () => resolveSyncConflict('local'));
+      $('btnKeepLocalVersion').addEventListener('click', () => resolveSyncConflict('device'));
       $('btnUseCloudVersion').addEventListener('click', () => resolveSyncConflict('cloud'));
+      $('btnRefreshVersionHistory').addEventListener('click', loadVersionHistory);
+      $('savedVersionList').addEventListener('click', (event) => {
+        const button = event.target.closest('[data-restore-version]');
+        if (button) restoreStudentVersion(button.dataset.restoreVersion);
+      });
       $('btnAdminPublish').addEventListener('click', adminPublishFromInputs);
       $('btnAdminExport').addEventListener('click', async () => {
         if (!isAdmin) { showToast('A exportação da biblioteca é restrita aos administradores.'); return; }
