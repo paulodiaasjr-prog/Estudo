@@ -1792,9 +1792,16 @@
           <span>Materiais disponíveis para resolução</span>
           <span class="badge badge-topic" id="solveLibraryCount">Carregando biblioteca</span>
         </div>
-        <p class="text-muted" style="font-size:.82rem;margin-top:0;">Selecione um material para consultar as questões publicadas ou acesse o banco para configurar uma sessão de estudo ou prova.</p>
+        <p class="text-muted" style="font-size:.82rem;margin-top:0;">Selecione um material para consultar as questões publicadas. A consulta, os favoritos e as marcações pessoais estão disponíveis para todos os estudantes; a publicação e a edição permanecem restritas à administração.</p>
         <div id="solveMaterialsPreview" class="solve-material-grid" aria-live="polite"></div>
         <div id="solveLibraryEmpty" class="solve-library-empty hidden" role="status"></div>
+      </div>
+      <div class="card hidden" id="bankOriginQuestionsPanel" aria-live="polite">
+        <div class="card-title">
+          <span id="bankOriginQuestionsTitle">Questões do material</span>
+          <button class="btn btn-sm" type="button" data-close-origin-questions>Fechar</button>
+        </div>
+        <div id="bankOriginQuestionsList"></div>
       </div>
     </section>
 
@@ -1903,13 +1910,6 @@
           <span style="font-size:0.8rem;color:var(--text-muted);">Abra um material para consultar suas questões.</span>
         </div>
         <div id="bankOriginsManager"></div>
-      </div>
-      <div class="card hidden" id="bankOriginQuestionsPanel" aria-live="polite">
-        <div class="card-title">
-          <span id="bankOriginQuestionsTitle">Questões do material</span>
-          <button class="btn btn-sm" type="button" data-close-origin-questions>Fechar</button>
-        </div>
-        <div id="bankOriginQuestionsList"></div>
       </div>
       <div class="card" id="bankQuestionSearchPanel">
         <div class="card-title"><span>Pesquisar questões publicadas</span><span class="badge badge-topic">Banco completo</span></div>
@@ -5518,8 +5518,9 @@
         if (!materialBtn) return;
         const origin = materialBtn.dataset.openSolveOrigin;
         if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
-        showView('bank');
+        // A consulta detalhada pertence à área Resolver questões e é igual para estudantes e administradores.
         renderBankOriginQuestions(origin);
+        $('bankOriginQuestionsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
       $('solveLibraryEmpty').addEventListener('click', (e) => {
         if (e.target.closest('[data-open-admin-from-solve]')) showView('admin');
@@ -5601,8 +5602,11 @@
       $('bankOriginsManager').addEventListener('click', async (e) => {
         const viewBtn = e.target.closest('[data-view-origin]');
         if (viewBtn) {
-          if (selectedBankOrigin !== viewBtn.dataset.viewOrigin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
-          renderBankOriginQuestions(viewBtn.dataset.viewOrigin);
+          const origin = viewBtn.dataset.viewOrigin;
+          if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
+          showView('solve');
+          renderBankOriginQuestions(origin);
+          $('bankOriginQuestionsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
           return;
         }
         const renameBtn = e.target.closest('[data-rename-origin]');
