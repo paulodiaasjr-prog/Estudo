@@ -1426,6 +1426,15 @@
   .bank-search-result { background:#202527; border-color:var(--border-soft); }
   .bank-search-result p { color:var(--muted-2); }
   #bankQuestionSearchPanel { margin-top:16px; }
+  .solve-library-card { margin-top:14px; }
+  .solve-material-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:10px; }
+  .solve-material-card { display:flex; flex-direction:column; justify-content:space-between; gap:13px; min-width:0; padding:14px; border:1px solid var(--border-soft); border-radius:10px; background:#1b2021; }
+  .solve-material-card h3 { margin:0; color:var(--text); font-size:.9rem; line-height:1.4; overflow-wrap:anywhere; }
+  .solve-material-card p { margin:5px 0 0; color:var(--muted-2); font-size:.75rem; }
+  .solve-material-card .btn { align-self:flex-start; }
+  .solve-library-empty { padding:18px; border:1px dashed var(--border-soft); border-radius:10px; color:var(--muted-2); font-size:.84rem; }
+  @media(max-width:600px) { .solve-material-grid { grid-template-columns:1fr; } }
+
   #studyCalendarPanel { padding:20px; }
   #studyCalendarPanel .calendar-toolbar { margin-bottom:15px; }
   .home-plan-icon { color:#a9b7ac; }
@@ -1739,96 +1748,27 @@
     <!-- ==================== VIEW: SOLVE SETUP ==================== -->
     <section id="view-solve" class="hidden">
       <div class="page-head app-page-head">
-        <div><div class="eyebrow">PRÁTICA DELIBERADA</div><h1>Resolver questões</h1><p class="page-description">Prepare uma sessão, escolha o modo de resolução e comece a praticar.</p></div>
+        <div><div class="eyebrow">PRÁTICA DELIBERADA</div><h1>Resolver questões</h1><p class="page-description">Acesse os materiais publicados e escolha as questões para sua próxima sessão.</p></div>
       </div>
       <div id="solveActiveCard" class="card solve-active-card hidden">
         <div><div class="home-card-eyebrow">SESSÃO EM ANDAMENTO</div><h2 id="solveActiveTitle">Simulado em andamento</h2><p id="solveActiveMeta" class="home-card-copy"></p></div>
         <div class="home-card-actions"><button class="btn btn-primary" id="btnSolveResume">Continuar sessão →</button><button class="btn btn-soft-danger" id="btnSolveDiscard">Descartar sessão</button></div>
       </div>
-      <div class="solve-setup-intro"><div><h2>Prepare sua sessão</h2><p>Importe um conjunto de questões em JSON ou selecione uma bateria no banco de questões.</p></div><button class="btn" id="btnOpenBankFromSolve">Usar o Banco de Questões →</button></div>
-      <div class="solve-config-grid-wrap">
-      <div class="grid-2">
-        <!-- Import Card -->
-        <div class="card">
-          <div class="card-title">
-            <span>Importar questões via JSON</span>
-            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-              <button class="btn btn-sm" id="btnLoadSample">Carregar exemplo de questões</button>
-              <button class="btn btn-sm" id="btnClearJson">Limpar</button>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label" for="simTitleInput">Título do Simulado / Material (opcional)</label>
-            <input id="simTitleInput" type="text" class="input" placeholder="Ex: Lei 5.766/71 — Lote 1" />
-          </div>
-
-          <div id="uploadZone" class="upload-zone">
-            <input id="jsonFileInput" type="file" accept=".json,application/json" multiple class="hidden" />
-            <div style="font-weight:600;font-size:0.88rem;">Clique ou arraste <strong>um ou vários</strong> arquivos <code>.json</code> aqui</div>
-            <div style="font-size:0.78rem;color:var(--text-muted);margin-top:0.2rem;">Aceita <code>{ titulo, questoes }</code> ou array <code>[...]</code> — arquivos são combinados para iniciar uma sessão; publicação compartilhada é feita na Administração</div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label" for="jsonTextarea">Ou cole o JSON diretamente:</label>
-            <textarea id="jsonTextarea" class="textarea" placeholder='{"titulo": "Meu Simulado", "questoes": [ ... ]}'></textarea>
-          </div>
-
-          <div id="importError" class="alert alert-danger hidden"></div>
-
-          <div class="admin-only" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <button class="btn btn-soft-primary" id="btnSaveOnlyBank">Publicar na biblioteca</button>
-          </div>
+      <div class="solve-setup-intro">
+        <div>
+          <h2>Biblioteca oficial de questões</h2>
+          <p>Consulte os materiais publicados pela administração. A biblioteca é compartilhada entre os estudantes e somente administradores podem adicionar ou alterar questões.</p>
         </div>
-
-        <!-- Config & Start Card -->
-        <div class="card">
-          <div class="card-title"><span>Configurar sessão</span></div>
-
-          <div class="grid-2" style="margin-bottom:0.9rem;">
-            <div class="mode-option selected" data-mode="estudo" id="optModeEstudo">
-              <div style="font-weight:700;margin-bottom:0.2rem;">Modo estudo</div>
-              <div style="font-size:0.8rem;color:var(--text-muted);">Feedback imediato com Pegadinha FGV, comentário, causa do erro e anotação pessoal. Cronômetro progressivo com pausa.</div>
-            </div>
-            <div class="mode-option" data-mode="prova" id="optModeProva">
-              <div style="font-weight:700;margin-bottom:0.2rem;">Modo prova</div>
-              <div style="font-size:0.8rem;color:var(--text-muted);">Sem feedback imediato. Navegação livre, cronômetro configurável e resultado apenas ao finalizar.</div>
-            </div>
-          </div>
-
-          <div id="provaOptions" class="hidden" style="background:var(--surface-2);padding:0.85rem;border-radius:9px;border:1px solid var(--border);margin-bottom:0.9rem;">
-            <div class="form-group" style="margin-bottom:0.65rem;">
-              <label class="form-label" for="timerTypeSelect">Tipo de Cronômetro</label>
-              <select id="timerTypeSelect" class="select">
-                <option value="up">Progressivo (conta o tempo gasto)</option>
-                <option value="down">Regressivo (alerta visual nos últimos 10 min)</option>
-              </select>
-            </div>
-            <div class="form-group hidden" id="countdownMinutesWrap" style="margin-bottom:0.65rem;">
-              <label class="form-label" for="countdownMinutes">Tempo total da prova (minutos)</label>
-              <input id="countdownMinutes" type="number" min="5" max="480" value="60" class="input" />
-            </div>
-            <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.85rem;cursor:pointer;">
-              <input type="checkbox" id="hideDifficultyCheck" checked />
-              Ocultar tag de dificuldade durante a prova (evita viés)
-            </label>
-          </div>
-
-          <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.85rem;cursor:pointer;margin-bottom:1rem;">
-            <input type="checkbox" id="shuffleOnStartCheck" />
-            Embaralhar a ordem das questões ao iniciar
-          </label>
-
-          <button class="btn btn-primary" id="btnStartExam" style="width:100%;padding:0.75rem;font-size:0.96rem;">
-            Iniciar sessão
-          </button>
-
-          <div style="margin-top:1.15rem;padding-top:1rem;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-            <span style="font-size:0.8rem;color:var(--text-muted);">Quer testar os gráficos e o comparador?</span>
-            <button class="btn btn-sm" id="btnSeedDemo">Inserir histórico demonstrativo (3 sessões)</button>
-          </div>
-        </div>
+        <button class="btn btn-primary" id="btnOpenBankFromSolve">Explorar biblioteca e montar sessão →</button>
       </div>
+      <div class="card solve-library-card">
+        <div class="card-title">
+          <span>Materiais disponíveis para resolução</span>
+          <span class="badge badge-topic" id="solveLibraryCount">Carregando biblioteca</span>
+        </div>
+        <p class="text-muted" style="font-size:.82rem;margin-top:0;">Selecione um material para consultar as questões publicadas ou acesse o banco para configurar uma sessão de estudo ou prova.</p>
+        <div id="solveMaterialsPreview" class="solve-material-grid" aria-live="polite"></div>
+        <div id="solveLibraryEmpty" class="solve-library-empty hidden" role="status"></div>
       </div>
     </section>
 
@@ -1946,7 +1886,7 @@
         <div id="bankOriginQuestionsList"></div>
       </div>
       <div class="card" id="bankQuestionSearchPanel">
-        <div class="card-title"><span>Pesquisa e edição individual de questões</span><span class="badge badge-topic">Banco completo</span></div>
+        <div class="card-title"><span>Pesquisar questões publicadas</span><span class="badge badge-topic">Banco completo</span></div>
         <div class="form-group">
           <label class="form-label" for="bankQuestionSearch">Buscar em enunciado, tópico, pegadinha e comentário</label>
           <input id="bankQuestionSearch" class="input" type="search" placeholder="Digite pelo menos 2 caracteres..." autocomplete="off" />
@@ -2346,7 +2286,6 @@
     };
 
     let currentView = 'home';
-    let selectedMode = 'estudo';
     let currentResultId = null;
     let timerInterval = null;
     let timerPaused = false;
@@ -3362,10 +3301,8 @@
 
     function injectShuffleAltsControls() {
       const mk = (id, checked) => `<label style="display:flex;align-items:center;gap:0.4rem;font-size:0.88rem;margin-top:0.4rem;"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} /> Embaralhar alternativas (A–E)</label>`;
-      const l = $('shuffleOnStartCheck').closest('label');
-      if (l) l.insertAdjacentHTML('afterend', mk('shuffleAltsStart', false));
-      const g = $('bankExecMode').closest('.form-group');
-      if (g) g.insertAdjacentHTML('afterend', `<div class="form-group">${mk('bankShuffleAlts', false)}</div>`);
+      const g = $('bankExecMode') && $('bankExecMode').closest('.form-group');
+      if (g && !$('bankShuffleAlts')) g.insertAdjacentHTML('afterend', `<div class="form-group">${mk('bankShuffleAlts', false)}</div>`);
     }
 
     function renderGabaritoDist() {
@@ -3849,13 +3786,56 @@
 
     function renderSolveView() {
       const card = $('solveActiveCard');
-      if (!card) return;
       const ex = db.activeExam;
-      card.classList.toggle('hidden', !ex);
-      if (!ex) return;
-      const answeredNow = Object.keys(ex.answers || {}).length;
-      $('solveActiveTitle').textContent = ex.title || 'Simulado em andamento';
-      $('solveActiveMeta').textContent = `${answeredNow} de ${ex.questions.length} questões respondidas · ${ex.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · ${formatTime(ex.elapsedSec || 0)}`;
+      if (card) {
+        card.classList.toggle('hidden', !ex);
+        if (ex) {
+          const answeredNow = Object.keys(ex.answers || {}).length;
+          $('solveActiveTitle').textContent = ex.title || 'Simulado em andamento';
+          $('solveActiveMeta').textContent = `${answeredNow} de ${ex.questions.length} questões respondidas · ${ex.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · ${formatTime(ex.elapsedSec || 0)}`;
+        }
+      }
+      renderSolveLibraryPreview();
+    }
+
+    function renderSolveLibraryPreview() {
+      const host = $('solveMaterialsPreview');
+      const empty = $('solveLibraryEmpty');
+      const countLabel = $('solveLibraryCount');
+      if (!host || !empty || !countLabel) return;
+
+      const materials = new Map();
+      (Array.isArray(db.bank) ? db.bank : []).forEach((q) => {
+        const origin = normalizeOriginName(q.origin || 'Material Importado');
+        materials.set(origin, (materials.get(origin) || 0) + 1);
+      });
+
+      const totalQuestions = Array.from(materials.values()).reduce((sum, n) => sum + n, 0);
+      countLabel.textContent = `${materials.size} material(is) · ${totalQuestions} questão(ões)`;
+      host.innerHTML = '';
+      empty.classList.toggle('hidden', materials.size > 0);
+
+      if (!materials.size) {
+        empty.textContent = isAdmin
+          ? 'A biblioteca ainda está vazia. Acesse Administração para publicar os primeiros materiais; eles aparecerão aqui para todos os estudantes.'
+          : 'Ainda não há materiais publicados. Os conteúdos aparecerão aqui assim que a administração do ESTUDO disponibilizar as questões.';
+        if (isAdmin) {
+          empty.innerHTML = `${escapeHtml(empty.textContent)} <button class="btn btn-sm btn-primary" type="button" data-open-admin-from-solve style="margin-left:8px;">Abrir Administração</button>`;
+        }
+        return;
+      }
+
+      host.innerHTML = Array.from(materials.entries())
+        .sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'))
+        .map(([origin, quantity]) => `
+          <article class="solve-material-card">
+            <div>
+              <h3>${escapeHtml(origin)}</h3>
+              <p>${quantity.toLocaleString('pt-BR')} questão(ões) publicadas</p>
+            </div>
+            <button class="btn btn-sm" type="button" data-open-solve-origin="${escapeHtml(origin)}">Ver questões →</button>
+          </article>
+        `).join('');
     }
 
     // ==================== BANK & GENERATOR VIEW ====================
@@ -3931,7 +3911,7 @@
       `).join('') || `<span style="font-size:0.82rem;color:var(--text-muted);">Nenhum material salvo ainda.</span>`;
 
       $('bankOriginsManager').innerHTML = Object.entries(originsMap).length === 0
-        ? `<p style="color:var(--text-muted);font-size:0.86rem;margin:0;">Importe arquivos JSON na área Resolver questões para alimentar seu Banco.</p>`
+        ? `<p style="color:var(--text-muted);font-size:0.86rem;margin:0;">A biblioteca ainda não possui questões publicadas. ${isAdmin ? 'Acesse Administração para adicionar os primeiros materiais.' : 'Os materiais serão disponibilizados aqui pela administração do ESTUDO.'}</p>`
         : `<div class="table-wrap"><table><thead><tr><th>Material / origem</th><th>Questões</th><th style="text-align:right;">Ações</th></tr></thead><tbody>${
             Object.entries(originsMap).sort((a, b) => a[0].localeCompare(b[0])).map(([orig, n]) => `
               <tr>
@@ -5223,37 +5203,6 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    // ==================== MULTI-FILE UPLOAD ====================
-    async function handleJsonFiles(fileList) {
-      const files = Array.from(fileList || []);
-      if (files.length === 0) return;
-      const errEl = $('importError');
-      errEl.classList.add('hidden');
-      const combinedQuestions = [];
-      const errors = [];
-      let singleTitle = '';
-      for (const file of files) {
-        try {
-          const text = await file.text();
-          const defaultName = file.name.replace(/\.json$/i, '');
-          const { title, questions } = parseAndValidateJson(text, '');
-          const finalOrigin = title !== 'Simulado FGV' ? title : defaultName;
-          singleTitle = finalOrigin;
-          combinedQuestions.push(...questions.map((q) => ({ ...q, origin: normalizeOriginName(finalOrigin) })));
-        } catch (err) { errors.push(`${file.name}: ${err.message}`); }
-      }
-      if (combinedQuestions.length > 0) {
-        const finalTitle = files.length === 1 ? singleTitle : `Simulado Combinado (${files.length} arquivos — ${combinedQuestions.length}q)`;
-        $('simTitleInput').value = finalTitle;
-        $('jsonTextarea').value = JSON.stringify({ titulo: finalTitle, questoes: combinedQuestions }, null, 2);
-        showToast(`${files.length} arquivo(s) lido(s): ${combinedQuestions.length} questões preparadas para a sessão. A biblioteca compartilhada não foi alterada.`);
-      }
-      if (errors.length > 0) {
-        errEl.textContent = 'Erros ao ler arquivo(s): ' + errors.join(' | ');
-        errEl.classList.remove('hidden');
-      }
-    }
-
     // ==================== EVENT BINDINGS ====================
     function bindEvents() {
       $('authForm').addEventListener('submit', submitAuthForm);
@@ -5364,76 +5313,18 @@
         renderHomeDashboard();
       });
 
-      // Home: Sample & Clear
-      $('btnLoadSample').addEventListener('click', () => {
-        $('simTitleInput').value = SAMPLE_FGV.titulo;
-        $('jsonTextarea').value = JSON.stringify(SAMPLE_FGV, null, 2);
-        $('importError').classList.add('hidden');
-        showToast('Exemplo de questões carregado.');
+      // A aba Resolver questões é alimentada somente pela biblioteca compartilhada.
+      // A importação e a publicação de JSON existem exclusivamente em Administração.
+      $('solveMaterialsPreview').addEventListener('click', (e) => {
+        const materialBtn = e.target.closest('[data-open-solve-origin]');
+        if (!materialBtn) return;
+        const origin = materialBtn.dataset.openSolveOrigin;
+        showView('bank');
+        renderBankOriginQuestions(origin);
       });
-      $('btnClearJson').addEventListener('click', () => {
-        $('simTitleInput').value = '';
-        $('jsonTextarea').value = '';
-        $('importError').classList.add('hidden');
+      $('solveLibraryEmpty').addEventListener('click', (e) => {
+        if (e.target.closest('[data-open-admin-from-solve]')) showView('admin');
       });
-
-      // Home: Upload Zone (single & multiple files)
-      const uz = $('uploadZone');
-      const fi = $('jsonFileInput');
-      uz.addEventListener('click', () => fi.click());
-      fi.addEventListener('change', (e) => {
-        handleJsonFiles(e.target.files);
-        fi.value = '';
-      });
-      uz.addEventListener('dragover', (e) => { e.preventDefault(); uz.classList.add('dragover'); });
-      uz.addEventListener('dragleave', () => uz.classList.remove('dragover'));
-      uz.addEventListener('drop', (e) => {
-        e.preventDefault();
-        uz.classList.remove('dragover');
-        handleJsonFiles(e.dataTransfer.files);
-      });
-
-      // Home: Save only to bank
-      $('btnSaveOnlyBank').addEventListener('click', async () => {
-        if (!isAdmin) { showToast('Somente administradores podem publicar na biblioteca compartilhada.'); return; }
-        $('adminJsonTextarea').value = $('jsonTextarea').value;
-        $('adminOriginInput').value = $('simTitleInput').value.trim();
-        await adminPublishFromInputs();
-      });
-
-      // Home: Mode selector
-      document.querySelectorAll('.mode-option').forEach((opt) => {
-        opt.addEventListener('click', () => {
-          selectedMode = opt.dataset.mode;
-          document.querySelectorAll('.mode-option').forEach((o) => o.classList.toggle('selected', o === opt));
-          $('provaOptions').classList.toggle('hidden', selectedMode !== 'prova');
-        });
-      });
-      $('timerTypeSelect').addEventListener('change', () => {
-        $('countdownMinutesWrap').classList.toggle('hidden', $('timerTypeSelect').value !== 'down');
-      });
-
-      // Home: Start Exam
-      $('btnStartExam').addEventListener('click', () => {
-        const errEl = $('importError');
-        errEl.classList.add('hidden');
-        try {
-          const { title, questions } = parseAndValidateJson($('jsonTextarea').value, $('simTitleInput').value.trim());
-          startExam(title, questions, {
-            mode: selectedMode,
-            timerType: $('timerTypeSelect').value,
-            countdownMin: Number($('countdownMinutes').value) || 60,
-            hideDifficulty: $('hideDifficultyCheck').checked,
-            shuffle: $('shuffleOnStartCheck').checked,
-            shuffleAlts: Boolean($('shuffleAltsStart') && $('shuffleAltsStart').checked)
-          });
-        } catch (err) {
-          errEl.textContent = err.message;
-          errEl.classList.remove('hidden');
-        }
-      });
-
-      $('btnSeedDemo').addEventListener('click', seedDemoHistory);
 
       // Home: History actions
       $('homeHistoryList').addEventListener('click', async (e) => {
