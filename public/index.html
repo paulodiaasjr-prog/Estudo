@@ -1743,6 +1743,59 @@
   .elim-btn { display: grid; place-items: center; line-height: 1; }
   .elim-btn span { display: block; font-size: 18px; line-height: 1; }
 
+  
+  /* Complemento do tema claro: mapa do simulado e células do calendário. */
+  [data-theme="light"] .map-cell {
+    background: #ffffff;
+    color: #344139;
+    border-color: #d9e1da;
+  }
+  [data-theme="light"] .map-cell:hover {
+    background: #f1f5f1;
+    border-color: #9aaa9d;
+  }
+  [data-theme="light"] .map-cell.current {
+    outline-color: #667f6d;
+    background: #edf3ed;
+  }
+  [data-theme="light"] .map-cell.answered {
+    background: #e7eee8;
+    color: #49634f;
+    border-color: #9db2a1;
+  }
+  [data-theme="light"] .map-cell.correct {
+    background: #e3eee5;
+    color: #456e51;
+    border-color: #8eaf95;
+  }
+  [data-theme="light"] .map-cell.wrong {
+    background: #f3e7e5;
+    color: #89544f;
+    border-color: #d4a6a1;
+  }
+  [data-theme="light"] .calendar-day {
+    background: #ffffff;
+    color: #27332b;
+    border-color: #d9e1da;
+  }
+  [data-theme="light"] .calendar-day:hover {
+    background: #f7f9f6;
+    border-color: #9aaa9d;
+  }
+  [data-theme="light"] .calendar-day.selected {
+    background: #edf3ed;
+    outline-color: #667f6d;
+    border-color: #667f6d;
+  }
+  [data-theme="light"] .calendar-day.today .calendar-day-num {
+    color: #536b5a;
+  }
+  [data-theme="light"] .calendar-day.other-month {
+    background: #f1f3f0;
+    color: #89948b;
+    opacity: 1;
+  }
+
   </style>
 </head>
 <body>
