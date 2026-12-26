@@ -1596,7 +1596,290 @@
     .admin-material-row span:last-child { color:var(--text-muted); white-space:nowrap; }
     @media(max-width:760px) { .admin-panel-grid { grid-template-columns:1fr; } .auth-card { padding:24px; } }
 
-  </style>
+  
+  /* Tema claro final: corrige cores escuras herdadas da camada visual mais recente. */
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f2f5f1; --surface: #ffffff; --surface-2: #f7f9f6; --surface-3: #edf1ed;
+    --border: #d9e1da; --border-soft: #e5ebe5; --text: #222b25; --text-muted: #66736a;
+    --muted-2: #7b887f; --muted: #66736a; --primary: #667f6d; --primary-hover: #536b5a;
+    --primary-soft: #e7eee8; --success: #527d60; --success-soft: #e3eee5;
+    --warning: #8b754e; --warning-soft: #f1ecdf; --danger: #9a625e; --danger-soft: #f3e7e5;
+    --purple: #776a91; --purple-soft: #eeeaf3; --shadow: 0 8px 24px rgba(30,40,34,.06);
+  }
+  :root { --muted: var(--text-muted); }
+  [data-theme="light"] body, [data-theme="light"] html { background: var(--bg); color: var(--text); }
+  [data-theme="light"] .app-topbar { background: rgba(250,252,249,.94); border-bottom-color: var(--border); }
+  [data-theme="light"] .breadcrumb b { color: var(--text); }
+  [data-theme="light"] .search-shortcut,
+  [data-theme="light"] .sync-pill,
+  [data-theme="light"] .icon-btn { background: var(--surface); color: var(--text-muted); border-color: var(--border); }
+  [data-theme="light"] .key { color: var(--text-muted); border-color: var(--border); }
+  [data-theme="light"] .home-start-card { background: linear-gradient(110deg,#edf3ed 0%,#f6f8f5 62%,#f8faf7 100%); border-color: var(--border); }
+  [data-theme="light"] .home-start-card h2,
+  [data-theme="light"] .solve-active-card h2 { color: var(--text); }
+  [data-theme="light"] .home-card-copy,
+  [data-theme="light"] .home-activity-row,
+  [data-theme="light"] .home-activity-main strong,
+  [data-theme="light"] .home-srs-row { color: var(--text-muted); }
+  [data-theme="light"] .home-srs-row strong,
+  [data-theme="light"] .home-activity-main span { color: var(--text); }
+  [data-theme="light"] .home-activity-mark { background: var(--surface-2); color: var(--primary); }
+  [data-theme="light"] .home-week-bar { background: #9eafa2; }
+  [data-theme="light"] .home-week-bar.current { background: var(--primary); }
+  [data-theme="light"] .btn { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .btn:hover { background: var(--surface-2); border-color: #bcc9be; }
+  [data-theme="light"] .btn-primary,
+  [data-theme="light"] .btn-success { color: #fff; background: var(--primary); border-color: var(--primary); }
+  [data-theme="light"] .btn-primary:hover,
+  [data-theme="light"] .btn-success:hover { color: #fff; background: var(--primary-hover); border-color: var(--primary-hover); }
+  [data-theme="light"] .btn-danger { color: #fff; background: #9a625e; border-color: #9a625e; }
+  [data-theme="light"] .btn-soft-primary { color: #49634f; background: #e7eee8; border-color: #d4e0d5; }
+  [data-theme="light"] .btn-soft-danger { color: #89544f; background: #f3e7e5; border-color: #ead5d2; }
+  [data-theme="light"] .form-label { color: var(--text); }
+  [data-theme="light"] .input,
+  [data-theme="light"] .textarea,
+  [data-theme="light"] .select { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .input:focus,
+  [data-theme="light"] .textarea:focus,
+  [data-theme="light"] .select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(102,127,109,.13); }
+  [data-theme="light"] .upload-zone { color: var(--text-muted); background: var(--surface-2); border-color: #bcc9be; }
+  [data-theme="light"] .upload-zone:hover,
+  [data-theme="light"] .upload-zone.dragover { background: var(--primary-soft); }
+  [data-theme="light"] .badge-topic,
+  [data-theme="light"] .tag.neutral { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .diff-Intermediária { color: #536e5a; background: #e7eee8; }
+  [data-theme="light"] .diff-Difícil { color: #806a43; background: #f1ecdf; }
+  [data-theme="light"] .diff-Cirúrgica { color: #6d5e87; background: #eeeaf3; }
+  [data-theme="light"] .badge-success { color: #456e51; background: #e3eee5; }
+  [data-theme="light"] .badge-danger { color: #89544f; background: #f3e7e5; }
+  [data-theme="light"] .badge-warning,
+  [data-theme="light"] .tag.warn { color: #806a43; background: #f1ecdf; }
+  [data-theme="light"] .alert-info { color: #405a48; background: #edf3ed; border-color: #d9e5da; }
+  [data-theme="light"] .alert-success { color: #456e51; background: #e3eee5; border-color: #d0e2d3; }
+  [data-theme="light"] .alert-warning { color: #806a43; background: #f1ecdf; border-color: #e8dfc9; }
+  [data-theme="light"] .alert-danger { color: #89544f; background: #f3e7e5; border-color: #ead5d2; }
+  [data-theme="light"] .mode-option { color: var(--text); background: var(--surface-2); }
+  [data-theme="light"] .mode-option.selected { background: var(--primary-soft); border-color: var(--primary); }
+  [data-theme="light"] .timer-box { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .timer-box.urgent { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+  [data-theme="light"] .question-text { color: var(--text); }
+  [data-theme="light"] .alt-btn { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .alt-btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--primary); }
+  [data-theme="light"] .alt-btn.selected { background: var(--primary-soft); border-color: var(--primary); }
+  [data-theme="light"] .alt-btn.correct { background: var(--success-soft); border-color: var(--success); }
+  [data-theme="light"] .alt-btn.wrong { background: var(--danger-soft); border-color: var(--danger); }
+  [data-theme="light"] .alt-letter { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .elim-btn { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .elim-btn.active { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+  [data-theme="light"] .comment-box { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+  [data-theme="light"] .pegadinha-box { color: #6f5c38; background: #f1ecdf; border-left-color: var(--warning); }
+  [data-theme="light"] .bank-explorer-question,
+  [data-theme="light"] .bank-origin-question { background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .bank-explorer-question-head:hover { background: rgba(30,45,34,.035); }
+  [data-theme="light"] .bank-explorer-option { border-color: var(--border); }
+  [data-theme="light"] .bank-explorer-option-letter { color: var(--primary); }
+  [data-theme="light"] .material-performance-material-head span:first-child { color: var(--text); }
+  [data-theme="light"] .material-performance-material-head strong { color: var(--primary); }
+  [data-theme="light"] .material-performance-track { background: var(--border); }
+  [data-theme="light"] .weekly-performance-bar.wrong,
+  [data-theme="light"] .weekly-performance-legend .wrong-dot { background: #c2cbc4; }
+  [data-theme="light"] .weekly-performance-bar.correct { background: #7d9a83; }
+  [data-theme="light"] .bank-explorer-personal-badge.active { color: #49634f; }
+  [data-theme="light"] .calendar-event-row,
+  [data-theme="light"] .calendar-detail { color: var(--text); background: var(--surface); border-color: var(--border); }
+  [data-theme="light"] .app-sidebar { background: #202724; border-right-color: #303a35; }
+  [data-theme="light"] .app-sidebar .nav-btn.active { background: #334139; color: #edf1ed; }
+  [data-theme="light"] .app-sidebar .nav-btn:hover:not(.active) {
+    background: #334139;
+    color: #edf1ed;
+    border-color: #43564a;
+  }
+  [data-theme="light"] .app-sidebar .nav-btn:hover:not(.active) .nav-icon {
+    color: #c8d7ca;
+  }
+
+  /* Ajustes específicos identificados na validação visual do tema claro. */
+  [data-theme="light"] .solve-setup-intro {
+    background: var(--surface);
+    border-color: var(--border);
+  }
+  [data-theme="light"] .solve-setup-intro h2 { color: var(--text); }
+  [data-theme="light"] .solve-setup-intro p { color: var(--text-muted); }
+
+  [data-theme="light"] .solve-material-card {
+    background: var(--surface-2);
+    border-color: var(--border);
+  }
+  [data-theme="light"] .solve-material-card h3 { color: var(--text); }
+  [data-theme="light"] .solve-material-card p { color: var(--text-muted); }
+
+  [data-theme="light"] .chip-list {
+    background: var(--surface-2);
+    border-color: var(--border);
+  }
+  [data-theme="light"] .chip-check {
+    color: var(--text);
+    background: var(--surface);
+    border-color: var(--border);
+  }
+  [data-theme="light"] .chip-check:hover {
+    background: var(--primary-soft);
+    border-color: var(--primary);
+  }
+  [data-theme="light"] .chip-check input { accent-color: var(--primary); }
+
+  [data-theme="light"] table th {
+    color: var(--text-muted);
+    background: var(--surface-2);
+  }
+  [data-theme="light"] table td {
+    color: var(--text);
+    border-bottom-color: var(--border);
+  }
+  [data-theme="light"] .table-wrap {
+    border-color: var(--border);
+    background: var(--surface);
+  }
+
+  [data-theme="light"] .period-label {
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border-color: var(--border);
+  }
+
+  .elim-btn { display: grid; place-items: center; line-height: 1; }
+  .elim-btn span { display: block; font-size: 18px; line-height: 1; }
+
+  
+  /* Complemento do tema claro: mapa do simulado e células do calendário. */
+  [data-theme="light"] .map-cell {
+    background: #ffffff;
+    color: #344139;
+    border-color: #d9e1da;
+  }
+  [data-theme="light"] .map-cell:hover {
+    background: #f1f5f1;
+    border-color: #9aaa9d;
+  }
+  [data-theme="light"] .map-cell.current {
+    outline-color: #667f6d;
+    background: #edf3ed;
+  }
+  [data-theme="light"] .map-cell.answered {
+    background: #e7eee8;
+    color: #49634f;
+    border-color: #9db2a1;
+  }
+  [data-theme="light"] .map-cell.correct {
+    background: #e3eee5;
+    color: #456e51;
+    border-color: #8eaf95;
+  }
+  [data-theme="light"] .map-cell.wrong {
+    background: #f3e7e5;
+    color: #89544f;
+    border-color: #d4a6a1;
+  }
+  [data-theme="light"] .calendar-day {
+    background: #ffffff;
+    color: #27332b;
+    border-color: #d9e1da;
+  }
+  [data-theme="light"] .calendar-day:hover {
+    background: #f7f9f6;
+    border-color: #9aaa9d;
+  }
+  [data-theme="light"] .calendar-day.selected {
+    background: #edf3ed;
+    outline-color: #667f6d;
+    border-color: #667f6d;
+  }
+  [data-theme="light"] .calendar-day.today .calendar-day-num {
+    color: #536b5a;
+  }
+  [data-theme="light"] .calendar-day.other-month {
+    background: #f1f3f0;
+    color: #89948b;
+    opacity: 1;
+  }
+
+  
+  /* Termômetro de certeza: estados base e selecionados distintos em telas pequenas. */
+  [data-theme="light"] .certainty-bar .cert-btn {
+    min-height: 42px;
+    padding: 9px 13px;
+    border: 1.5px solid #bcc9be;
+    background: #f8faf7;
+    color: #48564c;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    box-shadow: none;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn:focus-visible {
+    outline: 3px solid rgba(83, 107, 90, .35);
+    outline-offset: 2px;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn.active-Certeza {
+    color: #1f5730;
+    background: #dcefe0;
+    border: 2px solid #4f805a;
+    box-shadow: 0 0 0 2px rgba(79, 128, 90, .18);
+    font-weight: 800;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn.active-Dúvida {
+    color: #684b0d;
+    background: #f8edcf;
+    border: 2px solid #ae8736;
+    box-shadow: 0 0 0 2px rgba(174, 135, 54, .18);
+    font-weight: 800;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn.active-Chute {
+    color: #7a332e;
+    background: #f5e0dd;
+    border: 2px solid #b36b63;
+    box-shadow: 0 0 0 2px rgba(179, 107, 99, .18);
+    font-weight: 800;
+  }
+  [data-theme="light"] .certainty-bar .cert-btn[class*="active-"]::before {
+    content: "✓";
+    display: inline-block;
+    margin-right: 6px;
+    font-weight: 900;
+  }
+
+  .sync-conflict-modal { width: min(680px, calc(100vw - 28px)); }
+  .sync-conflict-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 12px; }
+  .sync-conflict-version { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); min-width: 0; }
+  .sync-conflict-version strong { color: var(--text); }
+  .sync-conflict-version p { color: var(--text-muted); font-size: .82rem; line-height: 1.5; margin: 0; flex: 1; overflow-wrap: anywhere; }
+  .sync-conflict-version .btn { width: 100%; min-height: 42px; white-space: normal; }
+  .sync-conflict-offline { color: var(--warning); background: var(--warning-soft); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: .84rem; }
+  .sync-conflict-footnote { color: var(--text-muted); font-size: .78rem; line-height: 1.5; margin-bottom: 0; }
+  @media (max-width: 560px) {
+    .certainty-bar { gap: 8px; }
+    .certainty-bar .cert-btn { min-height: 44px; flex: 1 1 28%; padding: 9px 10px; font-size: 12px; }
+    [data-theme="light"] .certainty-bar .cert-btn { flex: 1 1 28%; }
+    .sync-conflict-grid { grid-template-columns: 1fr; }
+    .sync-conflict-modal { max-height: calc(100dvh - 24px); overflow-y: auto; }
+  }
+
+
+  .saved-version-list { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+  .saved-version-item { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 14px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); }
+  .saved-version-main { min-width:0; display:flex; flex-direction:column; gap:5px; }
+  .saved-version-main strong { color:var(--text); font-size:.88rem; }
+  .saved-version-main span,.saved-version-main p { color:var(--text-muted); font-size:.78rem; margin:0; line-height:1.45; overflow-wrap:anywhere; }
+  .saved-version-meta { display:flex; gap:7px; align-items:center; flex-wrap:wrap; }
+  .saved-version-source { display:inline-flex; border-radius:20px; padding:3px 8px; font-size:.68rem; font-weight:700; background:var(--primary-soft); color:var(--primary); }
+  [data-theme="light"] .saved-version-item { background:#f8faf7; border-color:#d9e1da; }
+  @media (max-width:560px) {
+    .saved-version-item { align-items:stretch; flex-direction:column; }
+    .saved-version-item > .btn { width:100%; min-height:42px; }
+  }
+
+</style>
 </head>
 <body>
   <section id="authGate" class="auth-gate no-print" aria-label="Acesso ao ESTUDO">
@@ -2155,6 +2438,16 @@
         </div>
       </div>
 
+      <div class="card" id="versionHistoryCard">
+        <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+          <span>Histórico de versões</span>
+          <button class="btn btn-sm" id="btnRefreshVersionHistory" type="button">Atualizar</button>
+        </div>
+        <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">O ESTUDO mantém versões anteriores do seu progresso quando há conflitos entre dispositivos e antes de uma restauração. Você pode recuperar qualquer uma das últimas 60 versões, armazenadas por até 30 dias.</p>
+        <div id="versionHistoryStatus" class="text-muted" role="status" aria-live="polite">Carregue o histórico para consultar versões anteriores.</div>
+        <div id="savedVersionList" class="saved-version-list"></div>
+      </div>
+
       <div class="card">
         <div class="card-title"><span>Zona de perigo</span></div>
         <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Apaga o histórico, a sessão em andamento, as revisões, o calendário e as preferências desta conta. A biblioteca compartilhada não será alterada.</p>
@@ -2234,7 +2527,7 @@
           <input type="checkbox" id="redoGuess" checked /> Respondidas com Chute ou Dúvida
         </label>
         <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;">
-          <input type="checkbox" id="redoFlagged" /> Marcadas para revisão ()
+          <input type="checkbox" id="redoFlagged" /> Marcadas para revisão
         </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
@@ -2246,7 +2539,7 @@
 
   <div id="editQuestionModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="editQuestionTitle">
     <div class="modal" style="max-width:760px;">
-      <div class="card-title"><span id="editQuestionTitle">Editar questão do banco</span><button class="btn btn-sm" type="button" id="btnCloseEditQuestion"></button></div>
+      <div class="card-title"><span id="editQuestionTitle">Editar questão do banco</span><button class="btn btn-sm icon-btn" type="button" id="btnCloseEditQuestion" aria-label="Fechar janela de edição" title="Fechar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
       <form id="editQuestionForm">
         <input type="hidden" id="editBankId" />
         <div class="grid-2">
@@ -2255,8 +2548,12 @@
         </div>
         <div class="form-group"><label class="form-label" for="editQStatement">Enunciado</label><textarea class="textarea" id="editQStatement" required></textarea></div>
         <div class="grid-2">
-          ${''.join([f'<div class="form-group"><label class="form-label" for="editQAlt{L}">Alternativa {L}</label><textarea class="textarea edit-q-alt" id="editQAlt{L}" style="min-height:76px;"></textarea></div>' for L in 'ABCDE'])}
-          <div class="form-group"><label class="form-label" for="editQAnswer">Gabarito</label><select class="select" id="editQAnswer">${''.join([f'<option value="{L}">{L}</option>' for L in 'ABCDE'])}</select></div>
+          <div class="form-group"><label class="form-label" for="editQAltA">Alternativa A</label><textarea class="textarea edit-q-alt" id="editQAltA" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltB">Alternativa B</label><textarea class="textarea edit-q-alt" id="editQAltB" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltC">Alternativa C</label><textarea class="textarea edit-q-alt" id="editQAltC" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltD">Alternativa D</label><textarea class="textarea edit-q-alt" id="editQAltD" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAltE">Alternativa E</label><textarea class="textarea edit-q-alt" id="editQAltE" style="min-height:76px;"></textarea></div>
+          <div class="form-group"><label class="form-label" for="editQAnswer">Gabarito</label><select class="select" id="editQAnswer"><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option><option value="E">E</option></select></div>
         </div>
         <div class="form-group"><label class="form-label" for="editQTrap">Pegadinha FGV</label><textarea class="textarea" id="editQTrap" style="min-height:90px;"></textarea></div>
         <div class="form-group"><label class="form-label" for="editQComment">Comentário explicativo</label><textarea class="textarea" id="editQComment" style="min-height:120px;"></textarea></div>
@@ -2265,6 +2562,27 @@
           <div style="display:flex;gap:0.5rem;"><button class="btn" type="button" id="btnCancelEditQuestion">Cancelar</button><button class="btn btn-primary" type="submit">Salvar alterações</button></div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="syncConflictModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="syncConflictTitle" aria-describedby="syncConflictDescription">
+    <div class="modal sync-conflict-modal">
+      <div class="card-title"><span id="syncConflictTitle">Conflito entre dispositivos</span></div>
+      <p id="syncConflictDescription">A mesma conta foi modificada em mais de um dispositivo. O ESTUDO preservará as duas versões no histórico e combinará automaticamente as alterações independentes. Se houver alterações incompatíveis, escolha qual versão deseja continuar utilizando.</p>
+      <div class="sync-conflict-grid">
+        <section class="sync-conflict-version">
+          <strong>Versão deste dispositivo</strong>
+          <p id="syncConflictLocalSummary">Carregando resumo...</p>
+          <button class="btn btn-primary" id="btnKeepLocalVersion" type="button">Manter esta versão</button>
+        </section>
+        <section class="sync-conflict-version">
+          <strong>Versão mais recente na nuvem</strong>
+          <p id="syncConflictCloudSummary">Carregando resumo...</p>
+          <button class="btn" id="btnUseCloudVersion" type="button">Manter versão da nuvem</button>
+        </section>
+      </div>
+      <p id="syncConflictOfflineNotice" class="sync-conflict-offline hidden" role="status">Reconecte à Internet para consultar a versão atual e resolver o conflito com segurança.</p>
+      <p class="sync-conflict-footnote">As duas versões ficarão disponíveis em Backup e dados → Histórico de versões por até 30 dias. Nenhum arquivo precisa ser baixado.</p>
     </div>
   </div>
 
@@ -2294,8 +2612,9 @@
     let isAdmin = false;
     let stateRevision = 0;
     let authMode = 'login';
-    let authHandling = false;
     let authGeneration = 0;
+    let authQueue = Promise.resolve();
+    let hydratedUserId = null;
     let libraryCacheKey = 'estudo_library_cache_v1';
 
     const $ = (id) => document.getElementById(id);
@@ -2326,7 +2645,9 @@
     let hasPendingCloudSync = false;
     let cloudReady = false;        // só salva depois de carregar o estado da conta
     let cloudStale = false;        // existe uma revisão remota concorrente
+    let pendingSyncConflict = null; // preserva o snapshot remoto e a revisão para escolha explícita
     let saveInFlight = false;
+    let saveInFlightPromise = null;
     let saveQueued = false;
     let cloudSyncFailed = false;
     let retryTimer = null;
@@ -2706,9 +3027,11 @@
 
     function hasStudentData(value) {
       return Boolean(value && (
-        (Array.isArray(value.history) && value.history.length) || value.activeExam || (Array.isArray(value.activeExams) && value.activeExams.length) ||
-        (db.srs && Object.keys(db.srs).length) || (Array.isArray(db.studyEvents) && db.studyEvents.length) ||
-        (value.bankStudy && Object.values(value.bankStudy).some(map => map && Object.keys(map).length))
+        (Array.isArray(value.history) && value.history.length) || value.activeExam ||
+        (Array.isArray(value.activeExams) && value.activeExams.length) ||
+        (value.srs && typeof value.srs === 'object' && Object.keys(value.srs).length) ||
+        (Array.isArray(value.studyEvents) && value.studyEvents.length) ||
+        (value.bankStudy && Object.values(value.bankStudy).some(map => map && typeof map === 'object' && Object.keys(map).length))
       ));
     }
 
@@ -2721,6 +3044,12 @@
           revision: stateRevision,
           pending: Boolean(hasPendingCloudSync),
           data: serializeStudentState(),
+          syncConflict: pendingSyncConflict ? {
+            remoteData: pendingSyncConflict.remoteData || {},
+            remoteRevision: Number(pendingSyncConflict.remoteRevision) || 0,
+            remoteUpdatedAt: pendingSyncConflict.remoteUpdatedAt || null,
+            detectedAt: pendingSyncConflict.detectedAt || new Date().toISOString()
+          } : null,
           savedAt: new Date().toISOString()
         }));
       } catch (e) {
@@ -2741,149 +3070,483 @@
       cloudLoadRetryTimer = setTimeout(() => loadFromCloud().catch((e) => console.warn('Nova tentativa de sincronização falhou:', e)), 12000);
     }
 
+    function summarizeStudentVersion(snapshot) {
+      const state = snapshot && typeof snapshot === 'object' ? snapshot : {};
+      const active = state.activeExam && typeof state.activeExam === 'object' ? state.activeExam : null;
+      const activeAnswers = active && active.answers && typeof active.answers === 'object'
+        ? Object.values(active.answers).filter(Boolean).length : 0;
+      const activeSummary = active
+        ? `Sessão em andamento: ${active.title || 'Simulado'} — ${activeAnswers}/${(active.questions || []).length} respondidas`
+        : 'Nenhuma sessão em andamento';
+      const savedCount = Array.isArray(state.activeExams) ? state.activeExams.length : 0;
+      const historyCount = Array.isArray(state.history) ? state.history.length : 0;
+      const eventCount = Array.isArray(state.studyEvents) ? state.studyEvents.length : 0;
+      const dateValue = Number(state.updatedAt) || 0;
+      const dateSummary = dateValue ? new Date(dateValue).toLocaleString('pt-BR') : 'sem registro de alteração';
+      return [activeSummary, `${savedCount} sessão(ões) interrompida(s)`, `${historyCount} simulado(s) concluído(s)`,
+        `${eventCount} compromisso(s)`, `Alteração: ${dateSummary}`].join(' · ');
+    }
+
+    function stableStudentValue(value) {
+      if (Array.isArray(value)) return `[${value.map(stableStudentValue).join(',')}]`;
+      if (value && typeof value === 'object') {
+        return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStudentValue(value[key])}`).join(',')}}`;
+      }
+      return JSON.stringify(value);
+    }
+
+    function mergeStudentRecords(localItems, cloudItems, keyName, label) {
+      const merged = new Map();
+      const conflicts = [];
+      (Array.isArray(cloudItems) ? cloudItems : []).forEach((item, index) => {
+        const key = item && item[keyName] != null ? String(item[keyName]) : `cloud-${index}-${stableStudentValue(item)}`;
+        merged.set(key, item);
+      });
+      (Array.isArray(localItems) ? localItems : []).forEach((item, index) => {
+        const key = item && item[keyName] != null ? String(item[keyName]) : `local-${index}-${stableStudentValue(item)}`;
+        if (!merged.has(key)) merged.set(key, item);
+        else if (stableStudentValue(merged.get(key)) !== stableStudentValue(item)) conflicts.push(label);
+      });
+      return { value: Array.from(merged.values()), conflicts };
+    }
+
+    function mergeStudentMap(localMap, cloudMap, label, latestReview = false) {
+      const merged = { ...(cloudMap && typeof cloudMap === 'object' ? cloudMap : {}) };
+      const conflicts = [];
+      Object.entries(localMap && typeof localMap === 'object' ? localMap : {}).forEach(([key, value]) => {
+        if (!(key in merged)) {
+          merged[key] = value;
+          return;
+        }
+        if (stableStudentValue(merged[key]) === stableStudentValue(value)) return;
+        if (latestReview) {
+          const localAt = Number(value && value.lastReviewedAt) || 0;
+          const cloudAt = Number(merged[key] && merged[key].lastReviewedAt) || 0;
+          if (localAt > cloudAt) merged[key] = value;
+          else if (localAt === cloudAt) conflicts.push(label);
+        } else {
+          conflicts.push(label);
+        }
+      });
+      return { value: merged, conflicts };
+    }
+
+    function mergeIndependentStudentVersions(localState, cloudState) {
+      const local = localState && typeof localState === 'object' ? localState : {};
+      const cloud = cloudState && typeof cloudState === 'object' ? cloudState : {};
+      const merged = { ...cloud };
+      const conflicts = [];
+
+      const history = mergeStudentRecords(local.history, cloud.history, 'id', 'the same completed simulation changed on both devices');
+      const saved = mergeStudentRecords(local.activeExams, cloud.activeExams, 'id', 'the same saved session changed on both devices');
+      const events = mergeStudentRecords(local.studyEvents, cloud.studyEvents, 'id', 'the same calendar item changed on both devices');
+      conflicts.push(...history.conflicts, ...saved.conflicts, ...events.conflicts);
+      merged.history = history.value;
+      merged.activeExams = saved.value;
+      merged.studyEvents = events.value;
+      if (merged.activeExams.length > 30) conflicts.push('the combined saved sessions exceed the limit of 30');
+
+      const localActive = local.activeExam || null;
+      const cloudActive = cloud.activeExam || null;
+      if (stableStudentValue(localActive) !== stableStudentValue(cloudActive)) {
+        conflicts.push('an active simulation changed on both devices');
+      } else {
+        merged.activeExam = cloudActive;
+      }
+
+      const srs = mergeStudentMap(local.srs, cloud.srs, 'the same SRS entry changed with equal review timestamps', true);
+      conflicts.push(...srs.conflicts);
+      merged.srs = srs.value;
+
+      const localBankStudy = local.bankStudy && typeof local.bankStudy === 'object' ? local.bankStudy : {};
+      const cloudBankStudy = cloud.bankStudy && typeof cloud.bankStudy === 'object' ? cloud.bankStudy : {};
+      merged.bankStudy = {};
+      ['favorites', 'review', 'consulted'].forEach((category) => {
+        const itemMap = mergeStudentMap(localBankStudy[category], cloudBankStudy[category], `the same ${category} marker changed on both devices`);
+        conflicts.push(...itemMap.conflicts);
+        merged.bankStudy[category] = itemMap.value;
+      });
+
+      const defaultSrsConfig = { preset: 'default', batchLimit: 15, includeUncertain: true };
+      const normalizeSrsConfig = (value) => ({
+        preset: value && SRS_PRESETS[value.preset] ? value.preset : 'default',
+        batchLimit: Math.min(100, Math.max(1, Number(value && value.batchLimit) || 15)),
+        includeUncertain: !value || value.includeUncertain !== false
+      });
+      const localPreferences = {
+        theme: local.theme === 'light' ? 'light' : 'dark',
+        srsConfig: normalizeSrsConfig(local.srsConfig || defaultSrsConfig)
+      };
+      const cloudPreferences = {
+        theme: cloud.theme === 'light' ? 'light' : 'dark',
+        srsConfig: normalizeSrsConfig(cloud.srsConfig || defaultSrsConfig)
+      };
+      ['theme', 'srsConfig'].forEach((key) => {
+        const localValue = localPreferences[key];
+        const cloudValue = cloudPreferences[key];
+        if (stableStudentValue(localValue) !== stableStudentValue(cloudValue)) conflicts.push(`the ${key} preference changed`);
+        else merged[key] = cloudValue;
+      });
+
+      merged.schemaVersion = Math.max(Number(local.schemaVersion) || 1, Number(cloud.schemaVersion) || 1);
+      merged.uiThemeVersion = 2;
+      merged.updatedAt = Math.max(Date.now(), Number(local.updatedAt) || 0, Number(cloud.updatedAt) || 0) + 1;
+
+      return conflicts.length
+        ? { ok: false, conflicts: Array.from(new Set(conflicts)), data: null }
+        : { ok: true, conflicts: [], data: merged };
+    }
+
+    function showSyncConflictModal(canResolve = true) {
+      if (!pendingSyncConflict || !activeUser) return;
+      $('syncConflictLocalSummary').textContent = summarizeStudentVersion(serializeStudentState());
+      $('syncConflictCloudSummary').textContent = summarizeStudentVersion(pendingSyncConflict.remoteData || {});
+      $('btnKeepLocalVersion').disabled = !canResolve;
+      $('btnUseCloudVersion').disabled = !canResolve;
+      $('syncConflictOfflineNotice').classList.toggle('hidden', canResolve);
+      $('syncConflictModal').classList.remove('hidden');
+      if (canResolve) $('btnKeepLocalVersion').focus();
+    }
+
+    function hideSyncConflictModal() {
+      $('syncConflictModal').classList.add('hidden');
+    }
+
+    let syncConflictMergeInFlight = false;
+
+    function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true) {
+      pendingSyncConflict = {
+        remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
+        remoteRevision: Number(remoteRevision) || 0,
+        remoteUpdatedAt: remoteUpdatedAt || null,
+        localRevision: Number(localRevision) || 0,
+        detectedAt: new Date().toISOString()
+      };
+      stateRevision = Number(localRevision) || 0;
+      hasPendingCloudSync = true;
+      cloudStale = true;
+      cloudReady = false;
+      cloudSyncFailed = !canResolve;
+      setSyncPill('error', canResolve ? 'Conflito — comparando versões' : 'Conflito — aguardando conexão');
+      writeLocalNow();
+      showSyncConflictModal(canResolve && navigator.onLine);
+      if (canResolve && navigator.onLine) Promise.resolve().then(attemptAutomaticSyncMerge);
+    }
+
+    async function attemptAutomaticSyncMerge() {
+      if (syncConflictMergeInFlight || !pendingSyncConflict || !activeUser || !navigator.onLine || !cloudStale) return;
+      const merge = mergeIndependentStudentVersions(serializeStudentState(), pendingSyncConflict.remoteData || {});
+      if (!merge.ok) {
+        $('syncConflictDescription').textContent = 'Encontramos alterações incompatíveis (' + merge.conflicts.join('; ') + '). As duas versões foram preservadas. Escolha qual deseja continuar utilizando; a outra ficará no Histórico de versões.';
+        showSyncConflictModal(true);
+        return;
+      }
+      syncConflictMergeInFlight = true;
+      $('syncConflictTitle').textContent = 'Combinando seu progresso';
+      $('syncConflictDescription').textContent = 'As alterações são independentes. O ESTUDO está combinando simulados, revisões e compromissos sem descartar nenhuma das duas versões.';
+      $('btnKeepLocalVersion').disabled = true;
+      $('btnUseCloudVersion').disabled = true;
+      try {
+        await resolveSyncConflict('merged', merge.data);
+      } finally {
+        syncConflictMergeInFlight = false;
+      }
+    }
+
+    async function resolveSyncConflict(choice, selectedData = null) {
+      if (!pendingSyncConflict || !activeUser) return;
+      if (!navigator.onLine || !cloudStale) {
+        showToast('A conexão é necessária para resolver o conflito com segurança.');
+        return;
+      }
+
+      if (saveInFlightPromise) {
+        try { await saveInFlightPromise; } catch (_) {}
+      }
+      if (!pendingSyncConflict || !activeUser || !cloudStale) return;
+
+      const conflict = pendingSyncConflict;
+      const ownerId = activeUser.id;
+      const localSnapshot = selectedData || serializeStudentState();
+      const remoteRevision = Number(conflict.remoteRevision) || 0;
+      const rpcChoice = choice === 'cloud' ? 'cloud' : choice === 'merged' ? 'merged' : 'device';
+
+      $('btnKeepLocalVersion').disabled = true;
+      $('btnUseCloudVersion').disabled = true;
+      try {
+        const { data, error } = await supabaseClient.rpc('resolve_estudo_sync_conflict', {
+          p_choice: rpcChoice,
+          p_local_data: localSnapshot,
+          p_expected_remote_revision: remoteRevision,
+          p_local_revision: Number(conflict.localRevision) || 0
+        });
+        if (error) throw error;
+        if (!activeUser || activeUser.id !== ownerId) return;
+        const result = Array.isArray(data) ? data[0] : data;
+        if (!result || result.ok !== true) {
+          if (result && result.stale) {
+            registerSyncConflict(result.latest_data || {}, Number(result.revision) || 0, new Date().toISOString(), stateRevision, true);
+            showToast('A nuvem recebeu outra alteração. Atualizamos a comparação para você decidir novamente.');
+          } else {
+            throw new Error('O servidor não confirmou a resolução do conflito.');
+          }
+          return;
+        }
+
+        const finalState = rpcChoice === 'cloud' ? (result.latest_data || conflict.remoteData || {}) : localSnapshot;
+        applyLoadedDb(finalState);
+        stateRevision = Number(result.revision) || remoteRevision;
+        pendingSyncConflict = null;
+        hasPendingCloudSync = false;
+        cloudStale = false;
+        cloudReady = true;
+        cloudSyncFailed = false;
+        hideSyncConflictModal();
+        writeLocalNow();
+        refreshCurrentView();
+        setSyncPill('synced', 'Sincronizado');
+        if (rpcChoice === 'merged') showToast('Progresso dos dispositivos combinado. As duas versões anteriores foram preservadas no histórico.');
+        else if (rpcChoice === 'cloud') showToast('Versão da nuvem mantida. A versão deste dispositivo está no Histórico de versões.');
+        else showToast('Versão deste dispositivo mantida. A versão da nuvem está no Histórico de versões.');
+      } catch (err) {
+        console.error('Falha ao resolver conflito entre dispositivos:', err);
+        showToast('Não foi possível concluir a escolha: ' + (err.message || err));
+        showSyncConflictModal(true);
+      } finally {
+        if (pendingSyncConflict) {
+          $('btnKeepLocalVersion').disabled = false;
+          $('btnUseCloudVersion').disabled = false;
+        }
+      }
+    }
+
+    async function loadVersionHistory() {
+      const list = $('savedVersionList');
+      const status = $('versionHistoryStatus');
+      if (!activeUser || !supabaseClient) {
+        status.textContent = 'Entre na sua conta para consultar o histórico.';
+        return;
+      }
+      status.textContent = 'Carregando versões preservadas...';
+      list.innerHTML = '';
+      try {
+        const { data, error } = await supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 });
+        if (error) throw error;
+        const versions = Array.isArray(data) ? data : [];
+        if (!versions.length) {
+          status.textContent = 'Nenhuma versão anterior foi preservada ainda. Quando houver um conflito entre dispositivos ou uma restauração, as versões aparecerão aqui.';
+          return;
+        }
+        status.textContent = `${versions.length} versão(ões) disponíveis. O histórico é privado e mantido por até 30 dias, com limite de 60 versões.`;
+        list.innerHTML = versions.map((version) => {
+          const sourceLabels = { device: 'Dispositivo', cloud: 'Nuvem', before_restore: 'Antes de restaurar' };
+          const source = sourceLabels[version.source] || 'Versão preservada';
+          const when = version.created_at ? new Date(version.created_at).toLocaleString('pt-BR') : 'Data não disponível';
+          const summary = summarizeStudentVersion(version.data || {});
+          const disabled = !cloudReady || cloudStale || hasPendingCloudSync;
+          return `<div class="saved-version-item">
+            <div class="saved-version-main">
+              <div class="saved-version-meta"><span class="saved-version-source">${escapeHtml(source)}</span><span>Conflito ${escapeHtml(String(version.conflict_id || '').slice(0, 8))}</span></div>
+              <strong>${escapeHtml(when)}</strong>
+              <p>${escapeHtml(summary)}</p>
+            </div>
+            <button class="btn btn-sm" type="button" data-restore-version="${escapeHtml(version.id)}" ${disabled ? 'disabled' : ''}>Restaurar esta versão</button>
+          </div>`;
+        }).join('');
+      } catch (err) {
+        status.textContent = 'Não foi possível carregar o histórico: ' + (err.message || err);
+      }
+    }
+
+    async function restoreStudentVersion(versionId) {
+      if (!activeUser || !navigator.onLine || !cloudReady || cloudStale || hasPendingCloudSync) {
+        showToast('Sincronize suas alterações atuais antes de restaurar uma versão anterior.');
+        return;
+      }
+      if (!(await showConfirmModal('Restaurar versão anterior', 'O progresso atual será preservado no histórico antes da restauração. Deseja continuar?', 'Restaurar versão', true))) return;
+      const ownerId = activeUser.id;
+      try {
+        const { data, error } = await supabaseClient.rpc('restore_estudo_state_version', {
+          p_version_id: versionId,
+          p_expected_revision: stateRevision
+        });
+        if (error) throw error;
+        if (!activeUser || activeUser.id !== ownerId) return;
+        const result = Array.isArray(data) ? data[0] : data;
+        if (!result || result.ok !== true) {
+          if (result && result.stale) {
+            registerSyncConflict(result.state_data || {}, Number(result.revision) || 0, new Date().toISOString(), stateRevision, true);
+            showToast('Seu progresso mudou em outro dispositivo. Compare as versões antes de restaurar.');
+          } else throw new Error('O servidor não confirmou a restauração.');
+          return;
+        }
+        applyLoadedDb(result.state_data || {});
+        stateRevision = Number(result.revision) || stateRevision;
+        pendingSyncConflict = null;
+        hasPendingCloudSync = false;
+        cloudStale = false;
+        cloudReady = true;
+        cloudSyncFailed = false;
+        writeLocalNow();
+        refreshCurrentView();
+        setSyncPill('synced', 'Sincronizado');
+        showToast('Versão restaurada. O estado anterior também foi preservado no histórico.');
+        await loadVersionHistory();
+      } catch (err) {
+        showToast('Não foi possível restaurar a versão: ' + (err.message || err));
+      }
+    }
+
     async function loadFromCloud(options = {}) {
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser) return false;
       clearTimeout(cloudLoadRetryTimer);
+      const requestUserId = activeUser.id;
+      const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const isCurrentRequest = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
       cloudReady = false;
       setSyncPill('saving', 'Carregando sua conta...');
       const cached = options.forceRemote ? null : readUserCache();
       try {
-        const { data: remote, error } = await supabaseClient
-          .from('estudo_student_states')
-          .select('data, revision, updated_at')
-          .eq('user_id', activeUser.id)
-          .maybeSingle();
+        const { data: remote, error } = await supabaseClient.from('estudo_student_states')
+          .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle();
+        if (!isCurrentRequest()) return false;
         if (error) throw error;
-
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
-          if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
+          if (cached && cached.pending && (cached.syncConflict || Number(cached.revision) !== remoteRevision)) {
             applyLoadedDb(cached.data);
-            stateRevision = remoteRevision;
-            hasPendingCloudSync = true;
-            cloudStale = false;
-            cloudReady = true;
-            writeLocalNow();
-            pushStudentState();
-          } else if (cached && cached.pending && Number(cached.revision) !== remoteRevision) {
-            // Não sobrescreve silenciosamente dados de outra sessão/dispositivo.
-            applyLoadedDb(cached.data);
-            stateRevision = Number(cached.revision) || 0;
-            hasPendingCloudSync = true;
-            cloudStale = true;
-            cloudReady = false;
-            setSyncPill('error', 'Conflito entre dispositivos');
-            showToast('Há alterações locais e uma revisão mais recente na nuvem. Exporte um backup antes de recarregar os dados da conta.');
+            const localRevision = Number(cached.revision) || 0;
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true);
+          } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
+            applyLoadedDb(cached.data); stateRevision = remoteRevision;
+            hasPendingCloudSync = true; cloudStale = false; cloudReady = true;
+            pendingSyncConflict = null;
+            writeLocalNow(); await pushStudentState();
           } else {
-            applyLoadedDb(remote.data || {});
-            stateRevision = remoteRevision;
-            hasPendingCloudSync = false;
-            cloudStale = false;
-            cloudReady = true;
-            writeLocalNow();
-            setSyncPill('synced', 'Sincronizado');
+            applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
+            hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
+            writeLocalNow(); setSyncPill('synced', 'Sincronizado');
           }
         } else {
-          // Nunca importa automaticamente o cache global da versão antiga: ele pode pertencer a outra pessoa neste navegador.
           const initial = cached && cached.data ? cached.data : null;
-          if (initial) applyLoadedDb(initial);
-          else applyLoadedDb({});
-          stateRevision = 0;
-          cloudStale = false;
-          cloudReady = true;
+          if (initial) applyLoadedDb(initial); else applyLoadedDb({});
+          stateRevision = 0; cloudStale = false; cloudReady = true;
           if (hasStudentData(initial)) {
-            hasPendingCloudSync = true;
-            writeLocalNow();
-            pushStudentState();
+            hasPendingCloudSync = true; writeLocalNow(); await pushStudentState();
           } else {
-            hasPendingCloudSync = false;
-            writeLocalNow();
-            setSyncPill('synced', 'Conta sincronizada');
+            hasPendingCloudSync = false; writeLocalNow(); setSyncPill('synced', 'Conta sincronizada');
           }
         }
+        if (!isCurrentRequest()) return false;
         refreshCurrentView();
         return true;
       } catch (err) {
+        if (!isCurrentRequest()) return false;
         console.warn('Falha ao carregar dados da conta:', err);
         if (cached && cached.data) {
-          applyLoadedDb(cached.data);
-          stateRevision = Number(cached.revision) || 0;
-          hasPendingCloudSync = Boolean(cached.pending);
-          cloudReady = false;
-          cloudSyncFailed = true;
-          setSyncPill('error', 'Offline — cache deste dispositivo');
-          scheduleCloudLoadRetry();
-          return false;
+          applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
+          hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
+          if (cached.syncConflict) {
+            pendingSyncConflict = {
+              remoteData: cached.syncConflict.remoteData || {},
+              remoteRevision: Number(cached.syncConflict.remoteRevision) || 0,
+              remoteUpdatedAt: cached.syncConflict.remoteUpdatedAt || null,
+              localRevision: Number(cached.revision) || 0,
+              detectedAt: cached.syncConflict.detectedAt || new Date().toISOString()
+            };
+            cloudStale = true;
+            setSyncPill('error', 'Conflito — aguardando conexão');
+            showSyncConflictModal(false);
+          } else {
+            setSyncPill('error', 'Offline — cache deste dispositivo');
+          }
+          scheduleCloudLoadRetry(); return false;
         }
-        cloudReady = false;
-        cloudSyncFailed = true;
-        setSyncPill('error', 'Falha ao carregar a conta');
-        scheduleCloudLoadRetry();
-        return false;
+        cloudReady = false; cloudSyncFailed = true;
+        setSyncPill('error', 'Falha ao carregar a conta'); scheduleCloudLoadRetry(); return false;
       }
     }
 
     // Grava apenas os dados pessoais. A biblioteca compartilhada usa outra tabela e permissões próprias.
-    async function pushStudentState() {
-      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale) return;
+    function pushStudentState() {
+      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale) return Promise.resolve();
       clearTimeout(saveDebounceTimer);
       clearTimeout(retryTimer);
-      if (saveInFlight) { saveQueued = true; return; }
+      if (saveInFlight) { saveQueued = true; return saveInFlightPromise || Promise.resolve(); }
 
+      const ownerId = activeUser.id;
       saveInFlight = true;
       saveQueued = false;
       hasPendingCloudSync = true;
       setSyncPill('saving', 'Sincronizando...');
-      const sentVersion = db.updatedAt;
-      const expectedRevision = stateRevision;
-      const payload = serializeStudentState();
 
-      const finish = (ok, msg, newRevision) => {
-        saveInFlight = false;
-        if (ok) {
-          stateRevision = Number(newRevision) || stateRevision;
-          cloudSyncFailed = false;
-          hasPendingCloudSync = false;
-          writeLocalNow();
-          if (saveQueued || db.updatedAt !== sentVersion) {
+      const drain = async () => {
+        let lastSentVersion = -1;
+        try {
+          do {
+            saveQueued = false;
+            if (!activeUser || activeUser.id !== ownerId || !cloudReady || cloudStale) return;
+            const sentVersion = db.updatedAt;
+            const expectedRevision = stateRevision;
+            const payload = serializeStudentState();
+            const { data, error } = await supabaseClient.rpc('save_estudo_state', {
+              p_data: payload, p_expected_revision: expectedRevision
+            });
+            if (!activeUser || activeUser.id !== ownerId) return;
+            if (error) throw new Error(error.message || 'Falha ao salvar os dados.');
+
+            const result = Array.isArray(data) ? data[0] : data;
+            if (result && result.stale) {
+              saveQueued = false;
+              hasPendingCloudSync = true;
+              cloudStale = true;
+              cloudReady = false;
+              const localRevision = stateRevision;
+              const { data: remote, error: remoteError } = await supabaseClient
+                .from('estudo_student_states')
+                .select('data, revision, updated_at')
+                .eq('user_id', ownerId)
+                .maybeSingle();
+              if (!activeUser || activeUser.id !== ownerId) return;
+              if (remoteError) {
+                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false);
+                console.warn('Não foi possível consultar a versão concorrente:', remoteError);
+              } else {
+                registerSyncConflict(remote?.data || {}, Number(remote?.revision ?? result.revision) || 0,
+                  remote?.updated_at || null, localRevision, true);
+              }
+              return;
+            }
+            if (!result || result.ok !== true) throw new Error('Resposta inesperada ao salvar os dados.');
+            stateRevision = Number(result.revision) || stateRevision;
+            cloudSyncFailed = false;
+            lastSentVersion = sentVersion;
+            if (saveQueued || db.updatedAt !== sentVersion) {
+              hasPendingCloudSync = true;
+              writeLocalNow();
+            } else {
+              hasPendingCloudSync = false;
+              writeLocalNow();
+              setSyncPill('synced', 'Sincronizado');
+            }
+          } while (activeUser && activeUser.id === ownerId && !cloudStale &&
+            (saveQueued || (lastSentVersion >= 0 && db.updatedAt !== lastSentVersion)));
+        } catch (err) {
+          if (activeUser && activeUser.id === ownerId) {
             hasPendingCloudSync = true;
+            cloudSyncFailed = true;
+            console.warn('Falha ao sincronizar a conta:', err);
             writeLocalNow();
-            pushStudentState();
-            return;
+            setSyncPill('error', 'Falha ao sincronizar — nova tentativa');
+            retryTimer = setTimeout(pushStudentState, 20000);
           }
-          setSyncPill('synced', 'Sincronizado');
-          return;
-        }
-        hasPendingCloudSync = true;
-        cloudSyncFailed = true;
-        console.warn('Falha ao sincronizar a conta:', msg);
-        setSyncPill('error', 'Falha ao sincronizar — nova tentativa');
-        retryTimer = setTimeout(pushStudentState, 20000);
-      };
-
-      try {
-        const { data, error } = await supabaseClient.rpc('save_estudo_state', {
-          p_data: payload,
-          p_expected_revision: expectedRevision
-        });
-        if (error) { finish(false, error.message); return; }
-        const result = Array.isArray(data) ? data[0] : data;
-        if (result && result.stale) {
+        } finally {
           saveInFlight = false;
-          saveQueued = false;
-          hasPendingCloudSync = true;
-          cloudStale = true;
-          cloudReady = false;
-          writeLocalNow();
-          setSyncPill('error', 'Conflito entre dispositivos');
-          showToast('Outra sessão atualizou seus dados primeiro. A sincronização foi pausada para evitar sobrescrita; exporte um backup e recarregue a versão remota.');
-          return;
+          saveInFlightPromise = null;
         }
-        if (!result || result.ok !== true) { finish(false, 'Resposta inesperada ao salvar os dados.'); return; }
-        finish(true, null, result.revision);
-      } catch (err) {
-        finish(false, err && err.message ? err.message : String(err));
-      }
+      };
+      saveInFlightPromise = drain();
+      return saveInFlightPromise;
     }
 
     function persistDb(immediate = false) {
@@ -2906,12 +3569,15 @@
     }
 
     async function flushPendingPersistence() {
+      clearTimeout(localDebounceTimer);
       writeLocalNow();
+      if (saveInFlightPromise) await saveInFlightPromise;
       if (HAS_SUPABASE_SYNC && activeUser && hasPendingCloudSync && !cloudStale) {
         clearTimeout(saveDebounceTimer);
         if (cloudReady) await pushStudentState();
-        else await loadFromCloud();
+        else await loadFromCloud({ authGeneration });
       }
+      if (saveInFlightPromise) await saveInFlightPromise;
     }
 
     window.addEventListener('beforeunload', (e) => {
@@ -2926,7 +3592,13 @@
     window.addEventListener('pagehide', flushPendingPersistence);
     window.addEventListener('online', async () => {
       if (cloudStale) return;
-      if (!cloudReady) { await loadFromCloud(); try { await loadLibrary(); } catch (e) { console.warn(e); } refreshCurrentView(); }
+      if (!cloudReady) {
+        const generation = authGeneration;
+        await loadFromCloud({ authGeneration: generation });
+        if (generation !== authGeneration) return;
+        try { await loadLibrary({ authGeneration: generation }); } catch (e) { console.warn(e); }
+        if (generation === authGeneration) refreshCurrentView();
+      }
       else if (cloudSyncFailed || hasPendingCloudSync) pushStudentState();
     });
 
@@ -2964,12 +3636,29 @@
       setAuthFeedback('');
     }
 
+    function resetStudentStateInMemory() {
+      clearTimeout(retryTimer);
+      clearTimeout(cloudLoadRetryTimer);
+      clearTimeout(saveDebounceTimer);
+      clearTimeout(localDebounceTimer);
+      stopTimer();
+      const sharedBank = Array.isArray(db.bank) ? db.bank : [];
+      db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
+        updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
+        studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
+      currentResultId = null; stateRevision = 0; hydratedUserId = null;
+      pendingSyncConflict = null;
+      $('syncConflictModal')?.classList.add('hidden');
+      cloudReady = false; cloudStale = false; hasPendingCloudSync = false; cloudSyncFailed = false; saveQueued = false;
+      applyTheme(); updateBankBadge();
+    }
+
     function showAuthGate(message = '') {
-      activeUser = null;
-      userStorageKey = null;
-      isAdmin = false;
-      cloudReady = false;
-      hasPendingCloudSync = false;
+      activeUser = null; userStorageKey = null; isAdmin = false; hydratedUserId = null;
+      clearTimeout(retryTimer); clearTimeout(cloudLoadRetryTimer); clearTimeout(saveDebounceTimer); clearTimeout(localDebounceTimer);
+      stopTimer();
+      resetStudentStateInMemory();
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
       $('authGate').classList.remove('hidden');
       document.querySelector('.app-shell').classList.add('hidden');
       $('navAdmin').classList.add('hidden');
@@ -3006,59 +3695,70 @@
       }
     }
 
-    async function handleAuthSession(session, eventName = '') {
-      if (authHandling) return;
+    function handleAuthSession(session, eventName = '') {
+      const generation = ++authGeneration;
+      authQueue = authQueue.catch((err) => console.warn('Falha anterior na fila de autenticação:', err)).then(() => {
+        if (generation !== authGeneration) return false;
+        return processAuthSession(session, eventName, generation);
+      });
+      return authQueue;
+    }
+
+    async function processAuthSession(session, eventName, generation) {
+      const incomingUserId = session && session.user ? session.user.id : null;
+      if (activeUser && activeUser.id !== incomingUserId && saveInFlightPromise) {
+        try { await saveInFlightPromise; } catch (_) {}
+        if (generation !== authGeneration) return false;
+      }
       if (eventName === 'PASSWORD_RECOVERY' && session && session.user) {
-        activeUser = session.user;
-        $('authGate').classList.remove('hidden');
-        document.querySelector('.app-shell').classList.add('hidden');
-        setAuthMode('recovery');
-        setAuthFeedback('Defina uma nova senha e confirme para concluir a recuperação.');
-        return;
+        if (!activeUser || activeUser.id !== session.user.id) resetStudentStateInMemory();
+        activeUser = session.user; userStorageKey = STORAGE_KEY + ':' + session.user.id;
+        $('authGate').classList.remove('hidden'); document.querySelector('.app-shell').classList.add('hidden');
+        setAuthMode('recovery'); setAuthFeedback('Defina uma nova senha e confirme para concluir a recuperação.');
+        return true;
       }
       if (!session || !session.user) {
-        activeUser = null;
-        userStorageKey = null;
-        cloudReady = false;
-        isAdmin = false;
+        const oldStorageKey = userStorageKey;
+        if (oldStorageKey && !hasPendingCloudSync && !cloudStale) {
+          try { localStorage.removeItem(oldStorageKey); } catch (_) {}
+        }
         showAuthGate(eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
-        return;
+        return true;
       }
       const user = session.user;
-      if (activeUser && activeUser.id === user.id && cloudReady) return;
-      authHandling = true;
-      const generation = ++authGeneration;
-      activeUser = user;
-      userStorageKey = STORAGE_KEY + ':' + user.id;
-      stateRevision = 0;
-      cloudStale = false;
-      cloudReady = false;
-      hasPendingCloudSync = false;
+      if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && cloudReady) return true;
+      if (!activeUser || activeUser.id !== user.id) {
+        const previousCacheKey = userStorageKey;
+        if (previousCacheKey && !hasPendingCloudSync && !cloudStale) {
+          try { localStorage.removeItem(previousCacheKey); } catch (_) {}
+        }
+        resetStudentStateInMemory();
+      }
+      activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
+      stateRevision = 0; cloudStale = false; cloudReady = false; hasPendingCloudSync = false;
       $('profileEmail').textContent = user.email || 'Conta conectada';
       $('profileRole').textContent = 'Carregando permissões...';
       $('authTitle').textContent = 'Carregando seu espaço';
       setAuthFeedback('Buscando seus dados e a biblioteca compartilhada...');
       try {
-        const stateLoaded = await loadFromCloud();
-        if (generation !== authGeneration) return;
-        await loadLibrary();
-        if (generation !== authGeneration) return;
-        await loadAdminStatus();
-        if (generation !== authGeneration) return;
+        const stateLoaded = await loadFromCloud({ authGeneration: generation });
+        if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
+        await loadLibrary({ authGeneration: generation });
+        if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
+        await loadAdminStatus({ authGeneration: generation });
+        if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
         $('profileEmail').textContent = user.email || 'Conta conectada';
         $('profileRole').textContent = isAdmin ? 'Administrador' : 'Estudante';
-        document.querySelector('.app-shell').classList.remove('hidden');
-        $('authGate').classList.add('hidden');
-        applyTheme();
-        updateBankBadge();
-        refreshCurrentView();
-        showView('home');
+        document.querySelector('.app-shell').classList.remove('hidden'); $('authGate').classList.add('hidden');
+        applyTheme(); updateBankBadge(); refreshCurrentView(); showView('home');
+        hydratedUserId = user.id;
+        try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
         if (!stateLoaded && cloudSyncFailed) showToast('Os dados locais deste dispositivo foram preservados; a sincronização será retomada quando houver conexão.');
+        return true;
       } catch (err) {
         console.error('Falha ao abrir o espaço do usuário:', err);
-        showAuthGate('Não foi possível carregar a biblioteca ou os dados desta conta: ' + (err.message || err));
-      } finally {
-        authHandling = false;
+        if (generation === authGeneration) showAuthGate('Não foi possível carregar a biblioteca ou os dados desta conta: ' + (err.message || err));
+        return false;
       }
     }
 
@@ -3111,39 +3811,41 @@
 
     async function signOutUser() {
       if (!supabaseClient) return;
+      const cacheKeyToClear = userStorageKey;
       try {
         await flushPendingPersistence();
         if (hasPendingCloudSync || cloudStale) {
-          const proceed = await showConfirmModal(
-            'Sair com alterações pendentes?',
-            'Há dados pessoais que ainda não foram confirmados na nuvem. A cópia deste dispositivo será mantida, mas não estará sincronizada. Exporte um backup antes de sair, se necessário.',
-            'Sair mesmo assim', true
-          );
+          const proceed = await showConfirmModal('Sair com alterações pendentes?',
+            'Há dados pessoais que ainda não foram confirmados na nuvem. O cache local deste navegador será apagado após a saída. Exporte um backup antes de continuar para não perder alterações que ainda não foram sincronizadas.',
+            'Sair e apagar cache local', true);
           if (!proceed) return;
         }
         const { error } = await supabaseClient.auth.signOut();
         if (error) throw error;
-        showAuthGate('Você saiu da sua conta.');
-      } catch (err) { showToast('Não foi possível sair da conta: ' + (err.message || err)); }
+        try { if (cacheKeyToClear) localStorage.removeItem(cacheKeyToClear); localStorage.removeItem(STORAGE_KEY); }
+        catch (storageError) { console.warn('Não foi possível limpar o cache local após sair:', storageError); }
+        showAuthGate('Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.');
+      } catch (err) {
+        showToast('Não foi possível sair da conta: ' + (err.message || err));
+      }
     }
 
-    async function loadLibrary() {
+    async function loadLibrary(options = {}) {
       if (!supabaseClient || !activeUser) throw new Error('A conta ainda não está conectada.');
-      const pageSize = 1000;
-      let offset = 0;
-      const rows = [];
+      const requestUserId = activeUser.id;
+      const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const current = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
+      const pageSize = 1000; let offset = 0; const rows = [];
       try {
         while (true) {
-          const { data, error } = await supabaseClient
-            .from('estudo_bank_questions')
-            .select('id, origin, question, updated_at')
-            .order('updated_at', { ascending: true })
-            .range(offset, offset + pageSize - 1);
+          const { data, error } = await supabaseClient.rpc('get_estudo_questions', { p_limit: pageSize, p_offset: offset });
+          if (!current()) return db.bank;
           if (error) throw error;
-          rows.push(...(data || []));
+          rows.push(...(Array.isArray(data) ? data : []));
           if (!data || data.length < pageSize) break;
           offset += pageSize;
         }
+        if (!current()) return db.bank;
         const bank = rows.map((row) => {
           const q = sanitizeQuestion(row.question || {});
           if (!q) return null;
@@ -3151,25 +3853,25 @@
         }).filter(Boolean);
         db.bank = bank;
         try { localStorage.setItem(libraryCacheKey, JSON.stringify({ savedAt: Date.now(), bank })); } catch (_) {}
-        updateBankBadge();
-        return bank;
+        updateBankBadge(); return bank;
       } catch (err) {
+        if (!current()) return db.bank;
         try {
           const cached = JSON.parse(localStorage.getItem(libraryCacheKey) || 'null');
           if (cached && Array.isArray(cached.bank)) {
-            db.bank = cached.bank;
-            updateBankBadge();
-            setSyncPill('error', 'Biblioteca em cache — sem conexão');
-            return db.bank;
+            db.bank = cached.bank; updateBankBadge(); setSyncPill('error', 'Biblioteca em cache — sem conexão'); return db.bank;
           }
         } catch (_) {}
         throw err;
       }
     }
 
-    async function loadAdminStatus() {
+    async function loadAdminStatus(options = {}) {
       if (!supabaseClient || !activeUser) return false;
+      const requestUserId = activeUser.id;
+      const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
       const { data, error } = await supabaseClient.rpc('is_estudo_admin');
+      if (activeUser?.id !== requestUserId || authGeneration !== requestGeneration) return false;
       if (error) throw error;
       isAdmin = data === true;
       $('navAdmin').classList.toggle('hidden', !isAdmin);
@@ -3636,6 +4338,7 @@
         stopTimer();
       }
       refreshCurrentView();
+      if (name === 'backup') loadVersionHistory();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -4414,14 +5117,17 @@
               <span class="alt-letter">${L}</span>
               <span>${escapeHtml(q.alternativas[L])}</span>
             </button>
-            <button class="elim-btn ${elimMap[L] ? 'active' : ''}" data-elim="${L}" title="Riscar alternativa (Shift+${L})" ${isConfirmed ? 'disabled' : ''}></button>
+            <button class="elim-btn ${elimMap[L] ? 'active' : ''}" data-elim="${L}" title="Riscar alternativa (Shift+${L})" aria-label="Riscar alternativa ${L}" ${isConfirmed ? 'disabled' : ''}><span aria-hidden="true">×</span></button>
           </div>
         `;
       }).join('');
 
       document.querySelectorAll('.cert-btn').forEach((b) => {
         const c = b.dataset.cert;
-        b.className = 'cert-btn' + (cert === c ? ' active-' + c : '');
+        const selected = cert === c;
+        b.className = 'cert-btn' + (selected ? ' active-' + c : '');
+        b.setAttribute('aria-pressed', String(selected));
+        b.setAttribute('aria-label', `${c} (${b.textContent.match(/\((.)\)/)?.[1] || ''}) — ${selected ? 'selecionado' : 'não selecionado'}`);
       });
 
       const confirmBtn = $('btnConfirmStudy');
@@ -5410,6 +6116,13 @@
       $('authModeToggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
       $('authForgot').addEventListener('click', requestPasswordReset);
       $('btnSignOut').addEventListener('click', signOutUser);
+      $('btnKeepLocalVersion').addEventListener('click', () => resolveSyncConflict('device'));
+      $('btnUseCloudVersion').addEventListener('click', () => resolveSyncConflict('cloud'));
+      $('btnRefreshVersionHistory').addEventListener('click', loadVersionHistory);
+      $('savedVersionList').addEventListener('click', (event) => {
+        const button = event.target.closest('[data-restore-version]');
+        if (button) restoreStudentVersion(button.dataset.restoreVersion);
+      });
       $('btnAdminPublish').addEventListener('click', adminPublishFromInputs);
       $('btnAdminExport').addEventListener('click', async () => {
         if (!isAdmin) { showToast('A exportação da biblioteca é restrita aos administradores.'); return; }
@@ -5868,6 +6581,7 @@
         try {
           const parsed = JSON.parse(await file.text());
           if (!parsed || typeof parsed !== 'object') throw new Error('Arquivo de backup inválido.');
+          let omittedSavedSessions = 0;
 
           if (backupImportMode === 'replace') {
             applyLoadedDb(parsed);
@@ -5883,14 +6597,58 @@
             (parsed.history || []).forEach((h) => {
               if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
             });
-            const savedIds = new Set((db.activeExams || []).map((item) => item.id));
+            // Mescla sessões salvas sem substituir a sessão ativa local.
+            db.activeExams = Array.isArray(db.activeExams) ? db.activeExams : [];
+            const savedIds = new Set(db.activeExams.map((item) => item && item.id).filter(Boolean));
             (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
-              if (item && typeof item === 'object' && item.id && !savedIds.has(item.id) && !((db.activeExam || {}).id === item.id)) {
-                savedIds.add(item.id);
-                db.activeExams.push(ensureRecordSchema(item));
-              }
+              if (!item || typeof item !== 'object' || !item.id || savedIds.has(item.id) || item.id === (db.activeExam || {}).id) return;
+              if (db.activeExams.length >= 30) { omittedSavedSessions++; return; }
+              savedIds.add(item.id);
+              db.activeExams.push(ensureRecordSchema(item));
             });
-            db.activeExams = db.activeExams.slice(0, 30);
+
+            // Restaura a sessão ativa do backup sem perder uma sessão ativa local.
+            if (parsed.activeExam && typeof parsed.activeExam === 'object') {
+              const importedActiveExam = ensureRecordSchema(parsed.activeExam);
+              const importedId = importedActiveExam && importedActiveExam.id;
+              const alreadyPresent = importedId && (savedIds.has(importedId) || importedId === (db.activeExam || {}).id);
+              if (importedActiveExam && importedId && !alreadyPresent) {
+                if (!db.activeExam) {
+                  db.activeExam = importedActiveExam;
+                } else if (db.activeExams.length < 30) {
+                  savedIds.add(importedId);
+                  db.activeExams.push(importedActiveExam);
+                } else {
+                  omittedSavedSessions++;
+                }
+              }
+            }
+
+            // Mescla cada entrada SRS, dando preferência à revisão mais recente.
+            const importedSrs = parsed.srs && typeof parsed.srs === 'object' && !Array.isArray(parsed.srs) ? parsed.srs : {};
+            Object.entries(importedSrs).forEach(([key, incoming]) => {
+              if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
+              const current = db.srs && db.srs[key];
+              const incomingAt = Number(incoming.lastReviewedAt) || 0;
+              const currentAt = Number(current && current.lastReviewedAt) || 0;
+              if (!current || incomingAt > currentAt) db.srs[key] = { ...incoming };
+            });
+
+            // Restaura preferências SRS válidas que acompanham o backup.
+            if (parsed.srsConfig && typeof parsed.srsConfig === 'object' && !Array.isArray(parsed.srsConfig)) {
+              const importedConfig = parsed.srsConfig;
+              const requestedBatch = Number(importedConfig.batchLimit);
+              db.srsConfig = {
+                preset: SRS_PRESETS[importedConfig.preset] ? importedConfig.preset : db.srsConfig.preset,
+                batchLimit: Number.isFinite(requestedBatch)
+                  ? Math.min(100, Math.max(1, Math.round(requestedBatch)))
+                  : db.srsConfig.batchLimit,
+                includeUncertain: typeof importedConfig.includeUncertain === 'boolean'
+                  ? importedConfig.includeUncertain
+                  : db.srsConfig.includeUncertain
+              };
+            }
+
             const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
             ['favorites','review','consulted'].forEach(kind => { db.bankStudy[kind] = { ...db.bankStudy[kind], ...importedBankStudy[kind] }; });
             // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
@@ -5898,7 +6656,9 @@
           }
           persistDb(true);
           refreshCurrentView();
-          showToast('Backup restaurado com sucesso!');
+          showToast(typeof omittedSavedSessions !== 'undefined' && omittedSavedSessions > 0
+            ? `Backup restaurado. ${omittedSavedSessions} sessão(ões) não foram importadas porque o limite de 30 sessões salvas foi atingido.`
+            : 'Backup restaurado com sucesso!');
         } catch (err) {
           showToast('Erro ao restaurar backup: ' + err.message);
         }
