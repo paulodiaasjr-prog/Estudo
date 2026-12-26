@@ -2445,8 +2445,9 @@
     let isAdmin = false;
     let stateRevision = 0;
     let authMode = 'login';
-    let authHandling = false;
     let authGeneration = 0;
+    let authQueue = Promise.resolve();
+    let hydratedUserId = null;
     let libraryCacheKey = 'estudo_library_cache_v1';
 
     const $ = (id) => document.getElementById(id);
@@ -2478,6 +2479,7 @@
     let cloudReady = false;        // só salva depois de carregar o estado da conta
     let cloudStale = false;        // existe uma revisão remota concorrente
     let saveInFlight = false;
+    let saveInFlightPromise = null;
     let saveQueued = false;
     let cloudSyncFailed = false;
     let retryTimer = null;
@@ -2857,9 +2859,11 @@
 
     function hasStudentData(value) {
       return Boolean(value && (
-        (Array.isArray(value.history) && value.history.length) || value.activeExam || (Array.isArray(value.activeExams) && value.activeExams.length) ||
-        (db.srs && Object.keys(db.srs).length) || (Array.isArray(db.studyEvents) && db.studyEvents.length) ||
-        (value.bankStudy && Object.values(value.bankStudy).some(map => map && Object.keys(map).length))
+        (Array.isArray(value.history) && value.history.length) || value.activeExam ||
+        (Array.isArray(value.activeExams) && value.activeExams.length) ||
+        (value.srs && typeof value.srs === 'object' && Object.keys(value.srs).length) ||
+        (Array.isArray(value.studyEvents) && value.studyEvents.length) ||
+        (value.bankStudy && Object.values(value.bankStudy).some(map => map && typeof map === 'object' && Object.keys(map).length))
       ));
     }
 
@@ -2895,146 +2899,128 @@
     async function loadFromCloud(options = {}) {
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser) return false;
       clearTimeout(cloudLoadRetryTimer);
+      const requestUserId = activeUser.id;
+      const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const isCurrentRequest = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
       cloudReady = false;
       setSyncPill('saving', 'Carregando sua conta...');
       const cached = options.forceRemote ? null : readUserCache();
       try {
-        const { data: remote, error } = await supabaseClient
-          .from('estudo_student_states')
-          .select('data, revision, updated_at')
-          .eq('user_id', activeUser.id)
-          .maybeSingle();
+        const { data: remote, error } = await supabaseClient.from('estudo_student_states')
+          .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle();
+        if (!isCurrentRequest()) return false;
         if (error) throw error;
-
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
           if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
-            applyLoadedDb(cached.data);
-            stateRevision = remoteRevision;
-            hasPendingCloudSync = true;
-            cloudStale = false;
-            cloudReady = true;
-            writeLocalNow();
-            pushStudentState();
+            applyLoadedDb(cached.data); stateRevision = remoteRevision;
+            hasPendingCloudSync = true; cloudStale = false; cloudReady = true;
+            writeLocalNow(); await pushStudentState();
           } else if (cached && cached.pending && Number(cached.revision) !== remoteRevision) {
-            // Não sobrescreve silenciosamente dados de outra sessão/dispositivo.
-            applyLoadedDb(cached.data);
-            stateRevision = Number(cached.revision) || 0;
-            hasPendingCloudSync = true;
-            cloudStale = true;
-            cloudReady = false;
+            applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
+            hasPendingCloudSync = true; cloudStale = true; cloudReady = false;
             setSyncPill('error', 'Conflito entre dispositivos');
             showToast('Há alterações locais e uma revisão mais recente na nuvem. Exporte um backup antes de recarregar os dados da conta.');
           } else {
-            applyLoadedDb(remote.data || {});
-            stateRevision = remoteRevision;
-            hasPendingCloudSync = false;
-            cloudStale = false;
-            cloudReady = true;
-            writeLocalNow();
-            setSyncPill('synced', 'Sincronizado');
+            applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
+            hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
+            writeLocalNow(); setSyncPill('synced', 'Sincronizado');
           }
         } else {
-          // Nunca importa automaticamente o cache global da versão antiga: ele pode pertencer a outra pessoa neste navegador.
           const initial = cached && cached.data ? cached.data : null;
-          if (initial) applyLoadedDb(initial);
-          else applyLoadedDb({});
-          stateRevision = 0;
-          cloudStale = false;
-          cloudReady = true;
+          if (initial) applyLoadedDb(initial); else applyLoadedDb({});
+          stateRevision = 0; cloudStale = false; cloudReady = true;
           if (hasStudentData(initial)) {
-            hasPendingCloudSync = true;
-            writeLocalNow();
-            pushStudentState();
+            hasPendingCloudSync = true; writeLocalNow(); await pushStudentState();
           } else {
-            hasPendingCloudSync = false;
-            writeLocalNow();
-            setSyncPill('synced', 'Conta sincronizada');
+            hasPendingCloudSync = false; writeLocalNow(); setSyncPill('synced', 'Conta sincronizada');
           }
         }
+        if (!isCurrentRequest()) return false;
         refreshCurrentView();
         return true;
       } catch (err) {
+        if (!isCurrentRequest()) return false;
         console.warn('Falha ao carregar dados da conta:', err);
         if (cached && cached.data) {
-          applyLoadedDb(cached.data);
-          stateRevision = Number(cached.revision) || 0;
-          hasPendingCloudSync = Boolean(cached.pending);
-          cloudReady = false;
-          cloudSyncFailed = true;
-          setSyncPill('error', 'Offline — cache deste dispositivo');
-          scheduleCloudLoadRetry();
-          return false;
+          applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
+          hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
+          setSyncPill('error', 'Offline — cache deste dispositivo'); scheduleCloudLoadRetry(); return false;
         }
-        cloudReady = false;
-        cloudSyncFailed = true;
-        setSyncPill('error', 'Falha ao carregar a conta');
-        scheduleCloudLoadRetry();
-        return false;
+        cloudReady = false; cloudSyncFailed = true;
+        setSyncPill('error', 'Falha ao carregar a conta'); scheduleCloudLoadRetry(); return false;
       }
     }
 
     // Grava apenas os dados pessoais. A biblioteca compartilhada usa outra tabela e permissões próprias.
-    async function pushStudentState() {
-      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale) return;
+    function pushStudentState() {
+      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale) return Promise.resolve();
       clearTimeout(saveDebounceTimer);
       clearTimeout(retryTimer);
-      if (saveInFlight) { saveQueued = true; return; }
+      if (saveInFlight) { saveQueued = true; return saveInFlightPromise || Promise.resolve(); }
 
+      const ownerId = activeUser.id;
       saveInFlight = true;
       saveQueued = false;
       hasPendingCloudSync = true;
       setSyncPill('saving', 'Sincronizando...');
-      const sentVersion = db.updatedAt;
-      const expectedRevision = stateRevision;
-      const payload = serializeStudentState();
 
-      const finish = (ok, msg, newRevision) => {
-        saveInFlight = false;
-        if (ok) {
-          stateRevision = Number(newRevision) || stateRevision;
-          cloudSyncFailed = false;
-          hasPendingCloudSync = false;
-          writeLocalNow();
-          if (saveQueued || db.updatedAt !== sentVersion) {
+      const drain = async () => {
+        let lastSentVersion = -1;
+        try {
+          do {
+            saveQueued = false;
+            if (!activeUser || activeUser.id !== ownerId || !cloudReady || cloudStale) return;
+            const sentVersion = db.updatedAt;
+            const expectedRevision = stateRevision;
+            const payload = serializeStudentState();
+            const { data, error } = await supabaseClient.rpc('save_estudo_state', {
+              p_data: payload, p_expected_revision: expectedRevision
+            });
+            if (!activeUser || activeUser.id !== ownerId) return;
+            if (error) throw new Error(error.message || 'Falha ao salvar os dados.');
+
+            const result = Array.isArray(data) ? data[0] : data;
+            if (result && result.stale) {
+              saveQueued = false;
+              hasPendingCloudSync = true;
+              cloudStale = true;
+              cloudReady = false;
+              writeLocalNow();
+              setSyncPill('error', 'Conflito entre dispositivos');
+              showToast('Outra sessão atualizou seus dados primeiro. A sincronização foi pausada para evitar sobrescrita; exporte um backup e recarregue a versão remota.');
+              return;
+            }
+            if (!result || result.ok !== true) throw new Error('Resposta inesperada ao salvar os dados.');
+            stateRevision = Number(result.revision) || stateRevision;
+            cloudSyncFailed = false;
+            lastSentVersion = sentVersion;
+            if (saveQueued || db.updatedAt !== sentVersion) {
+              hasPendingCloudSync = true;
+              writeLocalNow();
+            } else {
+              hasPendingCloudSync = false;
+              writeLocalNow();
+              setSyncPill('synced', 'Sincronizado');
+            }
+          } while (activeUser && activeUser.id === ownerId && !cloudStale &&
+            (saveQueued || (lastSentVersion >= 0 && db.updatedAt !== lastSentVersion)));
+        } catch (err) {
+          if (activeUser && activeUser.id === ownerId) {
             hasPendingCloudSync = true;
+            cloudSyncFailed = true;
+            console.warn('Falha ao sincronizar a conta:', err);
             writeLocalNow();
-            pushStudentState();
-            return;
+            setSyncPill('error', 'Falha ao sincronizar — nova tentativa');
+            retryTimer = setTimeout(pushStudentState, 20000);
           }
-          setSyncPill('synced', 'Sincronizado');
-          return;
-        }
-        hasPendingCloudSync = true;
-        cloudSyncFailed = true;
-        console.warn('Falha ao sincronizar a conta:', msg);
-        setSyncPill('error', 'Falha ao sincronizar — nova tentativa');
-        retryTimer = setTimeout(pushStudentState, 20000);
-      };
-
-      try {
-        const { data, error } = await supabaseClient.rpc('save_estudo_state', {
-          p_data: payload,
-          p_expected_revision: expectedRevision
-        });
-        if (error) { finish(false, error.message); return; }
-        const result = Array.isArray(data) ? data[0] : data;
-        if (result && result.stale) {
+        } finally {
           saveInFlight = false;
-          saveQueued = false;
-          hasPendingCloudSync = true;
-          cloudStale = true;
-          cloudReady = false;
-          writeLocalNow();
-          setSyncPill('error', 'Conflito entre dispositivos');
-          showToast('Outra sessão atualizou seus dados primeiro. A sincronização foi pausada para evitar sobrescrita; exporte um backup e recarregue a versão remota.');
-          return;
+          saveInFlightPromise = null;
         }
-        if (!result || result.ok !== true) { finish(false, 'Resposta inesperada ao salvar os dados.'); return; }
-        finish(true, null, result.revision);
-      } catch (err) {
-        finish(false, err && err.message ? err.message : String(err));
-      }
+      };
+      saveInFlightPromise = drain();
+      return saveInFlightPromise;
     }
 
     function persistDb(immediate = false) {
@@ -3057,12 +3043,15 @@
     }
 
     async function flushPendingPersistence() {
+      clearTimeout(localDebounceTimer);
       writeLocalNow();
+      if (saveInFlightPromise) await saveInFlightPromise;
       if (HAS_SUPABASE_SYNC && activeUser && hasPendingCloudSync && !cloudStale) {
         clearTimeout(saveDebounceTimer);
         if (cloudReady) await pushStudentState();
-        else await loadFromCloud();
+        else await loadFromCloud({ authGeneration });
       }
+      if (saveInFlightPromise) await saveInFlightPromise;
     }
 
     window.addEventListener('beforeunload', (e) => {
@@ -3077,7 +3066,13 @@
     window.addEventListener('pagehide', flushPendingPersistence);
     window.addEventListener('online', async () => {
       if (cloudStale) return;
-      if (!cloudReady) { await loadFromCloud(); try { await loadLibrary(); } catch (e) { console.warn(e); } refreshCurrentView(); }
+      if (!cloudReady) {
+        const generation = authGeneration;
+        await loadFromCloud({ authGeneration: generation });
+        if (generation !== authGeneration) return;
+        try { await loadLibrary({ authGeneration: generation }); } catch (e) { console.warn(e); }
+        if (generation === authGeneration) refreshCurrentView();
+      }
       else if (cloudSyncFailed || hasPendingCloudSync) pushStudentState();
     });
 
@@ -3115,12 +3110,22 @@
       setAuthFeedback('');
     }
 
+    function resetStudentStateInMemory() {
+      const sharedBank = Array.isArray(db.bank) ? db.bank : [];
+      db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
+        updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
+        studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
+      currentResultId = null; stateRevision = 0; hydratedUserId = null;
+      cloudReady = false; cloudStale = false; hasPendingCloudSync = false; cloudSyncFailed = false; saveQueued = false;
+      applyTheme(); updateBankBadge();
+    }
+
     function showAuthGate(message = '') {
-      activeUser = null;
-      userStorageKey = null;
-      isAdmin = false;
-      cloudReady = false;
-      hasPendingCloudSync = false;
+      activeUser = null; userStorageKey = null; isAdmin = false; hydratedUserId = null;
+      clearTimeout(retryTimer); clearTimeout(cloudLoadRetryTimer); clearTimeout(saveDebounceTimer); clearTimeout(localDebounceTimer);
+      stopTimer();
+      resetStudentStateInMemory();
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
       $('authGate').classList.remove('hidden');
       document.querySelector('.app-shell').classList.add('hidden');
       $('navAdmin').classList.add('hidden');
@@ -3157,59 +3162,64 @@
       }
     }
 
-    async function handleAuthSession(session, eventName = '') {
-      if (authHandling) return;
+    function handleAuthSession(session, eventName = '') {
+      const generation = ++authGeneration;
+      authQueue = authQueue.catch((err) => console.warn('Falha anterior na fila de autenticação:', err)).then(() => {
+        if (generation !== authGeneration) return false;
+        return processAuthSession(session, eventName, generation);
+      });
+      return authQueue;
+    }
+
+    async function processAuthSession(session, eventName, generation) {
+      const incomingUserId = session && session.user ? session.user.id : null;
+      if (activeUser && activeUser.id !== incomingUserId && saveInFlightPromise) {
+        try { await saveInFlightPromise; } catch (_) {}
+        if (generation !== authGeneration) return false;
+      }
       if (eventName === 'PASSWORD_RECOVERY' && session && session.user) {
-        activeUser = session.user;
-        $('authGate').classList.remove('hidden');
-        document.querySelector('.app-shell').classList.add('hidden');
-        setAuthMode('recovery');
-        setAuthFeedback('Defina uma nova senha e confirme para concluir a recuperação.');
-        return;
+        if (!activeUser || activeUser.id !== session.user.id) resetStudentStateInMemory();
+        activeUser = session.user; userStorageKey = STORAGE_KEY + ':' + session.user.id;
+        $('authGate').classList.remove('hidden'); document.querySelector('.app-shell').classList.add('hidden');
+        setAuthMode('recovery'); setAuthFeedback('Defina uma nova senha e confirme para concluir a recuperação.');
+        return true;
       }
       if (!session || !session.user) {
-        activeUser = null;
-        userStorageKey = null;
-        cloudReady = false;
-        isAdmin = false;
+        const oldStorageKey = userStorageKey;
+        if (oldStorageKey && !hasPendingCloudSync && !cloudStale) {
+          try { localStorage.removeItem(oldStorageKey); } catch (_) {}
+        }
         showAuthGate(eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
-        return;
+        return true;
       }
       const user = session.user;
-      if (activeUser && activeUser.id === user.id && cloudReady) return;
-      authHandling = true;
-      const generation = ++authGeneration;
-      activeUser = user;
-      userStorageKey = STORAGE_KEY + ':' + user.id;
-      stateRevision = 0;
-      cloudStale = false;
-      cloudReady = false;
-      hasPendingCloudSync = false;
+      if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && cloudReady) return true;
+      if (!activeUser || activeUser.id !== user.id) resetStudentStateInMemory();
+      activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
+      stateRevision = 0; cloudStale = false; cloudReady = false; hasPendingCloudSync = false;
       $('profileEmail').textContent = user.email || 'Conta conectada';
       $('profileRole').textContent = 'Carregando permissões...';
       $('authTitle').textContent = 'Carregando seu espaço';
       setAuthFeedback('Buscando seus dados e a biblioteca compartilhada...');
       try {
-        const stateLoaded = await loadFromCloud();
-        if (generation !== authGeneration) return;
-        await loadLibrary();
-        if (generation !== authGeneration) return;
-        await loadAdminStatus();
-        if (generation !== authGeneration) return;
+        const stateLoaded = await loadFromCloud({ authGeneration: generation });
+        if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
+        await loadLibrary({ authGeneration: generation });
+        if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
+        await loadAdminStatus({ authGeneration: generation });
+        if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
         $('profileEmail').textContent = user.email || 'Conta conectada';
         $('profileRole').textContent = isAdmin ? 'Administrador' : 'Estudante';
-        document.querySelector('.app-shell').classList.remove('hidden');
-        $('authGate').classList.add('hidden');
-        applyTheme();
-        updateBankBadge();
-        refreshCurrentView();
-        showView('home');
+        document.querySelector('.app-shell').classList.remove('hidden'); $('authGate').classList.add('hidden');
+        applyTheme(); updateBankBadge(); refreshCurrentView(); showView('home');
+        hydratedUserId = user.id;
+        try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
         if (!stateLoaded && cloudSyncFailed) showToast('Os dados locais deste dispositivo foram preservados; a sincronização será retomada quando houver conexão.');
+        return true;
       } catch (err) {
         console.error('Falha ao abrir o espaço do usuário:', err);
-        showAuthGate('Não foi possível carregar a biblioteca ou os dados desta conta: ' + (err.message || err));
-      } finally {
-        authHandling = false;
+        if (generation === authGeneration) showAuthGate('Não foi possível carregar a biblioteca ou os dados desta conta: ' + (err.message || err));
+        return false;
       }
     }
 
@@ -3262,39 +3272,41 @@
 
     async function signOutUser() {
       if (!supabaseClient) return;
+      const cacheKeyToClear = userStorageKey;
       try {
         await flushPendingPersistence();
         if (hasPendingCloudSync || cloudStale) {
-          const proceed = await showConfirmModal(
-            'Sair com alterações pendentes?',
-            'Há dados pessoais que ainda não foram confirmados na nuvem. A cópia deste dispositivo será mantida, mas não estará sincronizada. Exporte um backup antes de sair, se necessário.',
-            'Sair mesmo assim', true
-          );
+          const proceed = await showConfirmModal('Sair com alterações pendentes?',
+            'Há dados pessoais que ainda não foram confirmados na nuvem. O cache local deste navegador será apagado após a saída. Exporte um backup antes de continuar para não perder alterações que ainda não foram sincronizadas.',
+            'Sair e apagar cache local', true);
           if (!proceed) return;
         }
         const { error } = await supabaseClient.auth.signOut();
         if (error) throw error;
-        showAuthGate('Você saiu da sua conta.');
-      } catch (err) { showToast('Não foi possível sair da conta: ' + (err.message || err)); }
+        try { if (cacheKeyToClear) localStorage.removeItem(cacheKeyToClear); localStorage.removeItem(STORAGE_KEY); }
+        catch (storageError) { console.warn('Não foi possível limpar o cache local após sair:', storageError); }
+        showAuthGate('Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.');
+      } catch (err) {
+        showToast('Não foi possível sair da conta: ' + (err.message || err));
+      }
     }
 
-    async function loadLibrary() {
+    async function loadLibrary(options = {}) {
       if (!supabaseClient || !activeUser) throw new Error('A conta ainda não está conectada.');
-      const pageSize = 1000;
-      let offset = 0;
-      const rows = [];
+      const requestUserId = activeUser.id;
+      const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const current = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
+      const pageSize = 1000; let offset = 0; const rows = [];
       try {
         while (true) {
-          const { data, error } = await supabaseClient
-            .from('estudo_bank_questions')
-            .select('id, origin, question, updated_at')
-            .order('updated_at', { ascending: true })
-            .range(offset, offset + pageSize - 1);
+          const { data, error } = await supabaseClient.rpc('get_estudo_questions', { p_limit: pageSize, p_offset: offset });
+          if (!current()) return db.bank;
           if (error) throw error;
-          rows.push(...(data || []));
+          rows.push(...(Array.isArray(data) ? data : []));
           if (!data || data.length < pageSize) break;
           offset += pageSize;
         }
+        if (!current()) return db.bank;
         const bank = rows.map((row) => {
           const q = sanitizeQuestion(row.question || {});
           if (!q) return null;
@@ -3302,25 +3314,25 @@
         }).filter(Boolean);
         db.bank = bank;
         try { localStorage.setItem(libraryCacheKey, JSON.stringify({ savedAt: Date.now(), bank })); } catch (_) {}
-        updateBankBadge();
-        return bank;
+        updateBankBadge(); return bank;
       } catch (err) {
+        if (!current()) return db.bank;
         try {
           const cached = JSON.parse(localStorage.getItem(libraryCacheKey) || 'null');
           if (cached && Array.isArray(cached.bank)) {
-            db.bank = cached.bank;
-            updateBankBadge();
-            setSyncPill('error', 'Biblioteca em cache — sem conexão');
-            return db.bank;
+            db.bank = cached.bank; updateBankBadge(); setSyncPill('error', 'Biblioteca em cache — sem conexão'); return db.bank;
           }
         } catch (_) {}
         throw err;
       }
     }
 
-    async function loadAdminStatus() {
+    async function loadAdminStatus(options = {}) {
       if (!supabaseClient || !activeUser) return false;
+      const requestUserId = activeUser.id;
+      const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
       const { data, error } = await supabaseClient.rpc('is_estudo_admin');
+      if (activeUser?.id !== requestUserId || authGeneration !== requestGeneration) return false;
       if (error) throw error;
       isAdmin = data === true;
       $('navAdmin').classList.toggle('hidden', !isAdmin);
