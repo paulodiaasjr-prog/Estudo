@@ -1966,12 +1966,13 @@
         <button class="nav-btn" data-view="solve" type="button">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5h12M8 12h12M8 19h12"/><path d="M3.5 5h.01M3.5 12h.01M3.5 19h.01" stroke-width="3" stroke-linecap="round"/></svg></span>
           <span class="nav-text">Resolver questões</span>
+          <span id="bankCountBadge" class="nav-count">0</span>
         </button>
         <button class="nav-btn" data-view="errors" type="button">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4.5 17a8 8 0 1 0-.3-9.5L3 12"/><path d="M12 8v4l2.5 1.5"/></svg></span>
           <span class="nav-text">Revisões</span>
         </button>
-<button class="nav-btn hidden" id="navAdmin" data-view="admin" type="button">
+        <button class="nav-btn hidden" id="navAdmin" data-view="admin" type="button">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 12.5h5M8 16h8"/></svg></span>
           <span class="nav-text">Administração</span>
         </button>
@@ -2239,9 +2240,6 @@
         <div id="bankOriginQuestionsList"></div>
       </div>
     </section>
-
-    <!-- ==================== VIEW: BANK & GENERATOR ==================== -->
-    
 
     <!-- ==================== VIEW: EXAM ==================== -->
     <section id="view-exam" class="hidden">
@@ -6524,13 +6522,13 @@
       $('editQuestionForm').addEventListener('submit', saveEditedBankQuestion);
       $('btnDeleteBankQuestion').addEventListener('click', deleteEditedBankQuestion);
       $('brandHome').addEventListener('click', () => showView('home'));
-      $('btnGlobalSearch').addEventListener('click', () => { showView('solve'); $('bankQuestionSearch').focus(); });
+      $('btnGlobalSearch').addEventListener('click', () => { showView('solve'); const panel = $('bankQuestionSearchPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('bankQuestionSearch').focus({ preventScroll: true }); });
 
       document.querySelectorAll('.app-sidebar .nav-btn').forEach((btn) => {
         btn.addEventListener('click', () => showView(btn.dataset.view));
       });
       $('btnHomeStartSession').addEventListener('click', () => showView('solve'));
-      $('btnHomeOpenBank').addEventListener('click', () => showView('solve'));
+      $('btnHomeOpenBank').addEventListener('click', () => { showView('solve'); const target = $('bankWorkspace'); if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
       $('btnHomeOpenCalendar').addEventListener('click', () => showView('plan'));
       $('btnHomeOpenPerformance').addEventListener('click', () => showView('analytics'));
       $('btnHomeStartReview').addEventListener('click', startSrsBattery);
@@ -6984,7 +6982,7 @@
 
       // Keyboard Shortcuts
       document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); $('bankQuestionSearch').focus(); return; }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankQuestionSearchPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('bankQuestionSearch').focus({ preventScroll: true }); return; }
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         // Não sequestrar atalhos do navegador (Ctrl/Cmd+C, Ctrl+F...) nem repetir ao segurar a tecla
