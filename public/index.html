@@ -2667,6 +2667,13 @@
     let bankExplorerPersonalFilter = '';
     let bankExplorerExpanded = new Set();
     let bankExplorerRevealed = new Set();
+    let bankQuestionSearchTimer = null;
+    let bankExplorerSearchTimer = null;
+    let questionHistoryStatsCache = null;
+    let questionHistoryStatsSource = null;
+    let questionHistoryStatsLength = -1;
+    const bankQuestionSearchCache = new WeakMap();
+    const BANK_SEARCH_DEBOUNCE_MS = 160;
     const BANK_EXPLORER_PAGE_SIZE = 10;
 
     // ==================== SAMPLE DATA ====================
@@ -2928,18 +2935,23 @@
     }
 
     function getBankStudyProgress(origin, questions) {
-      const qs = questions || db.bank.filter(q => normalizeOriginName(q.origin || 'Material Importado') === origin);
-      const keys = new Set(qs.map(bankStudyQuestionKey));
-      const favorites = Object.keys(db.bankStudy.favorites).filter(k => keys.has(k)).length;
-      const review = Object.keys(db.bankStudy.review).filter(k => keys.has(k)).length;
-      const consulted = Object.keys(db.bankStudy.consulted).filter(k => keys.has(k)).length;
-      const textToKey = new Map(qs.map(q => [normalizeKey(q.enunciado), bankStudyQuestionKey(q)]));
+      const qs = questions || db.bank.filter((question) => normalizeOriginName(question.origin || 'Material Importado') === origin);
+      let favorites = 0, review = 0, consulted = 0;
+      const textToKey = new Map();
+      qs.forEach((question) => {
+        const key = bankStudyQuestionKey(question);
+        if (db.bankStudy.favorites[key]) favorites++;
+        if (db.bankStudy.review[key]) review++;
+        if (db.bankStudy.consulted[key]) consulted++;
+        textToKey.set(normalizeKey(question.enunciado), key);
+      });
       const answered = new Set();
-      (db.history || []).forEach(h => (h.questions || []).forEach(q => {
-        const key = textToKey.get(normalizeKey(q.enunciado));
+      (db.history || []).forEach((record) => (record.questions || []).forEach((question) => {
+        const key = textToKey.get(normalizeKey(question.enunciado));
         if (key) answered.add(key);
       }));
-      return { total: qs.length, favorites, review, consulted, answered: answered.size, percent: qs.length ? Math.round(consulted / qs.length * 100) : 0 };
+      return { total: qs.length, favorites, review, consulted, answered: answered.size,
+        percent: qs.length ? Math.round((consulted / qs.length) * 100) : 0 };
     }
 
     function toggleBankStudyFlag(kind, q) {
@@ -4113,20 +4125,25 @@
       if (g && !$('bankShuffleAlts')) g.insertAdjacentHTML('afterend', `<div class="form-group">${mk('bankShuffleAlts', false)}</div>`);
     }
 
-    function renderGabaritoDist() {
+    function renderGabaritoDist(counts = null) {
       let el = $('bankGabaritoDist');
       if (!el) { $('bankKpis').insertAdjacentHTML('afterend', '<div id="bankGabaritoDist" style="margin-bottom:1rem;"></div>'); el = $('bankGabaritoDist'); }
       const total = db.bank.length;
       if (!total) { el.innerHTML = ''; return; }
-      const chips = LETTERS.map((L) => {
-        const n = db.bank.filter((q) => q.gabarito === L).length, p = Math.round((n / total) * 100);
-        return `<span class="badge ${p > 32 ? 'badge-danger' : 'badge-topic'}">${L}: ${n} (${p}%)${''}</span>`;
+      const answerCounts = counts || db.bank.reduce((acc, question) => {
+        const answer = String(question.gabarito || '').toUpperCase();
+        if (Object.prototype.hasOwnProperty.call(acc, answer)) acc[answer]++;
+        return acc;
+      }, { A: 0, B: 0, C: 0, D: 0, E: 0 });
+      const chips = LETTERS.map((letter) => {
+        const count = Number(answerCounts[letter]) || 0;
+        const percent = Math.round((count / total) * 100);
+        return `<span class="badge ${percent > 32 ? 'badge-danger' : 'badge-topic'}">${letter}: ${count} (${percent}%)</span>`;
       }).join(' ');
-      const bias = LETTERS.some((L) => db.bank.filter((q) => q.gabarito === L).length / total > 0.32);
+      const bias = LETTERS.some((letter) => (Number(answerCounts[letter]) || 0) / total > 0.32);
       el.innerHTML = `<strong style="font-size:0.86rem;">Distribuição dos gabaritos:</strong> ${chips}${bias ? '<div style="font-size:0.8rem;color:var(--danger);margin-top:0.3rem;">Alguma letra passa de 32%: possível viés do material. Considere embaralhar as alternativas.</div>' : ''}`;
     }
 
-    // ==================== TERMÔMETRO DE FADIGA ====================
     function renderResCalibration(rec, m) {
       renderResCalibrationBase(rec, m);
       const n = rec.questions.length;
@@ -4680,65 +4697,74 @@
 
     // ==================== BANK & GENERATOR VIEW ====================
     function getQuestionHistoryStats() {
-      const map = {};
-      db.history.forEach((h) => {
-        (h.questions || []).forEach((q, idx) => {
-          const k = normalizeKey(q.enunciado);
-          if (!map[k]) map[k] = { seen: 0, wrong: 0, guess: 0 };
-          map[k].seen++;
-          const ans = h.answers[idx];
-          if (!ans || ans !== q.gabarito) map[k].wrong++;
-          const c = h.certainty[idx];
-          if (c === 'Chute' || c === 'Dúvida') map[k].guess++;
-        });
-      });
-      return map;
+      const history = Array.isArray(db.history) ? db.history : [];
+      if (questionHistoryStatsCache && questionHistoryStatsSource === history &&
+          questionHistoryStatsLength === history.length) return questionHistoryStatsCache;
+      const stats = new Map();
+      history.forEach((record) => (record.questions || []).forEach((question, index) => {
+        const key = normalizeKey(question.enunciado);
+        let item = stats.get(key);
+        if (!item) { item = { seen: 0, wrong: 0, guess: 0 }; stats.set(key, item); }
+        item.seen++;
+        const answer = record.answers[index];
+        if (!answer || answer !== question.gabarito) item.wrong++;
+        const certainty = record.certainty[index];
+        if (certainty === 'Chute' || certainty === 'Dúvida') item.guess++;
+      }));
+      questionHistoryStatsSource = history;
+      questionHistoryStatsLength = history.length;
+      questionHistoryStatsCache = stats;
+      return stats;
     }
 
     function getFilteredBankPool() {
-      const originInputs = Array.from(document.querySelectorAll('.bank-origin-cb'));
-      const selOrigins = new Set(originInputs.filter((c) => c.checked).map((c) => c.value));
+      const selectedOrigins = new Set(Array.from(document.querySelectorAll('.bank-origin-cb'))
+        .filter((checkbox) => checkbox.checked).map((checkbox) => checkbox.value));
       const smart = $('bankSmartFilter').value;
-      const stats = getQuestionHistoryStats();
-
-      let pool = db.bank.filter((q) => selOrigins.has(q.origin || 'Material Importado'));
-
-      if (smart === 'unseen') {
-        pool = pool.filter((q) => !stats[normalizeKey(q.enunciado)]);
-      } else if (smart === 'weak') {
-        pool = pool
-          .map((q) => {
-            const st = stats[normalizeKey(q.enunciado)] || { wrong: 0, guess: 0 };
-            return { q, score: st.wrong * 3 + st.guess, r: Math.random() };
-          })
-          .sort((a, b) => b.score - a.score || a.r - b.r)
-          .map((x) => x.q);
-      }
-      return pool;
+      const stats = smart === 'unseen' || smart === 'weak' ? getQuestionHistoryStats() : null;
+      const pool = [];
+      db.bank.forEach((question, index) => {
+        if (!selectedOrigins.has(question.origin || 'Material Importado')) return;
+        const item = stats ? stats.get(normalizeKey(question.enunciado)) : null;
+        if (smart === 'unseen' && item) return;
+        pool.push(smart === 'weak'
+          ? { question, score: (item?.wrong || 0) * 3 + (item?.guess || 0), index }
+          : { question, index });
+      });
+      if (smart === 'weak') pool.sort((a, b) => b.score - a.score || a.index - b.index);
+      return pool.map((item) => item.question);
     }
 
     function updateBankPoolSummary() {
       const pool = getFilteredBankPool();
-      const cInt = pool.filter((q) => q.dificuldade === 'Intermediária').length;
-      const cDif = pool.filter((q) => q.dificuldade === 'Difícil').length;
-      const cCir = pool.filter((q) => q.dificuldade === 'Cirúrgica').length;
-      $('bankAvailableSummary').innerHTML = `<strong>Pool disponível com os filtros atuais:</strong> ${pool.length} questão(ões) — Intermediária: ${cInt} | Difícil: ${cDif} | Cirúrgica: ${cCir}`;
+      const counts = { intermediate: 0, difficult: 0, surgical: 0 };
+      pool.forEach((question) => {
+        if (question.dificuldade === 'Intermediária') counts.intermediate++;
+        else if (question.dificuldade === 'Difícil') counts.difficult++;
+        else if (question.dificuldade === 'Cirúrgica') counts.surgical++;
+      });
+      $('bankAvailableSummary').innerHTML = `<strong>Pool disponível com os filtros atuais:</strong> ${pool.length} questão(ões) — Intermediária: ${counts.intermediate} | Difícil: ${counts.difficult} | Cirúrgica: ${counts.surgical}`;
     }
 
     function renderBankView() {
       const total = db.bank.length;
-      const cInt = db.bank.filter((q) => q.dificuldade === 'Intermediária').length;
-      const cDif = db.bank.filter((q) => q.dificuldade === 'Difícil').length;
-      const cCir = db.bank.filter((q) => q.dificuldade === 'Cirúrgica').length;
+      const counts = { intermediate: 0, difficult: 0, surgical: 0, answers: { A: 0, B: 0, C: 0, D: 0, E: 0 } };
+      db.bank.forEach((question) => {
+        if (question.dificuldade === 'Intermediária') counts.intermediate++;
+        else if (question.dificuldade === 'Difícil') counts.difficult++;
+        else if (question.dificuldade === 'Cirúrgica') counts.surgical++;
+        const answer = String(question.gabarito || '').toUpperCase();
+        if (Object.prototype.hasOwnProperty.call(counts.answers, answer)) counts.answers[answer]++;
+      });
 
       $('bankKpis').innerHTML = `
         <div class="kpi"><div class="kpi-label">Total no banco</div><div class="kpi-value">${total}</div><div class="kpi-sub">Questões únicas</div></div>
-        <div class="kpi"><div class="kpi-label">Intermediária</div><div class="kpi-value" style="color:var(--primary);">${cInt}</div></div>
-        <div class="kpi"><div class="kpi-label">Difícil</div><div class="kpi-value" style="color:var(--warning);">${cDif}</div></div>
-        <div class="kpi"><div class="kpi-label">Cirúrgica</div><div class="kpi-value" style="color:var(--purple);">${cCir}</div></div>
+        <div class="kpi"><div class="kpi-label">Intermediária</div><div class="kpi-value" style="color:var(--primary);">${counts.intermediate}</div></div>
+        <div class="kpi"><div class="kpi-label">Difícil</div><div class="kpi-value" style="color:var(--warning);">${counts.difficult}</div></div>
+        <div class="kpi"><div class="kpi-label">Cirúrgica</div><div class="kpi-value" style="color:var(--purple);">${counts.surgical}</div></div>
       `;
 
-      renderGabaritoDist();
+      renderGabaritoDist(counts.answers);
       const originsMap = {};
       db.bank.forEach((q) => {
         const orig = normalizeOriginName(q.origin || 'Material Importado');
@@ -4778,20 +4804,47 @@
       }
     }
 
-    function getBankExplorerQuestions(origin) {
+    function getBankQuestionSearchText(question, includeAlternatives = false) {
+      if (!question || typeof question !== 'object') return '';
+      let cached = bankQuestionSearchCache.get(question);
+      if (!cached) {
+        cached = { basicReady: false, fullReady: false, basic: '', full: '' };
+        bankQuestionSearchCache.set(question, cached);
+      }
+      if (!cached.basicReady) {
+        cached.basic = normalizeKey([question.enunciado || '', question.topico || '',
+          question.pegadinha_fgv || '', question.comentario || ''].join(' '));
+        cached.basicReady = true;
+      }
+      if (includeAlternatives && !cached.fullReady) {
+        cached.full = normalizeKey([question.enunciado || '', question.topico || '',
+          question.pegadinha_fgv || '', question.comentario || '', question.refs || '',
+          ...Object.values(question.alternativas || {})].join(' '));
+        cached.fullReady = true;
+      }
+      return includeAlternatives ? cached.full : cached.basic;
+    }
+
+    function getBankExplorerQuestions(origin, sourceQuestions = db.bank) {
       const needle = normalizeKey(bankExplorerSearch);
-      return db.bank.filter((q) => normalizeOriginName(q.origin || 'Material Importado') === origin)
-        .filter((q) => !bankExplorerTopic || (q.topico || 'Geral') === bankExplorerTopic)
-        .filter((q) => !bankExplorerDifficulty || (q.dificuldade || 'Intermediária') === bankExplorerDifficulty)
-        .filter((q) => {
-          const key = bankStudyQuestionKey(q);
-          if (bankExplorerPersonalFilter === 'favorites') return Boolean(db.bankStudy.favorites[key]);
-          if (bankExplorerPersonalFilter === 'review') return Boolean(db.bankStudy.review[key]);
-          if (bankExplorerPersonalFilter === 'consulted') return Boolean(db.bankStudy.consulted[key]);
-          if (bankExplorerPersonalFilter === 'unseen') return !db.bankStudy.consulted[key];
-          return true;
-        })
-        .filter((q) => !needle || normalizeKey([q.enunciado, q.topico, q.pegadinha_fgv, q.comentario, q.refs, ...Object.values(q.alternativas || {})].join(' ')).includes(needle));
+      const personalFilter = bankExplorerPersonalFilter;
+      const personalMap = personalFilter === 'favorites' ? db.bankStudy.favorites
+        : personalFilter === 'review' ? db.bankStudy.review
+        : personalFilter === 'consulted' || personalFilter === 'unseen' ? db.bankStudy.consulted
+        : null;
+      const filtered = [];
+      sourceQuestions.forEach((question) => {
+        if (normalizeOriginName(question.origin || 'Material Importado') !== origin) return;
+        if (bankExplorerTopic && (question.topico || 'Geral') !== bankExplorerTopic) return;
+        if (bankExplorerDifficulty && (question.dificuldade || 'Intermediária') !== bankExplorerDifficulty) return;
+        if (personalMap) {
+          const marked = Boolean(personalMap[bankStudyQuestionKey(question)]);
+          if (personalFilter === 'unseen' ? marked : !marked) return;
+        }
+        if (needle && !getBankQuestionSearchText(question, true).includes(needle)) return;
+        filtered.push(question);
+      });
+      return filtered;
     }
 
     function renderBankOriginQuestions(origin) {
@@ -4806,7 +4859,7 @@
         return;
       }
       const topics = [...new Set(allQuestions.map(q => q.topico || 'Geral'))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
-      const filtered = getBankExplorerQuestions(origin);
+      const filtered = getBankExplorerQuestions(origin, allQuestions);
       const totalPages = Math.max(1, Math.ceil(filtered.length / BANK_EXPLORER_PAGE_SIZE));
       bankExplorerPage = Math.min(Math.max(1, bankExplorerPage), totalPages);
       const start = (bankExplorerPage - 1) * BANK_EXPLORER_PAGE_SIZE;
@@ -4877,7 +4930,7 @@
         return;
       }
       const needle = normalizeKey(term);
-      const matches = db.bank.filter((q) => normalizeKey([q.enunciado, q.topico, q.pegadinha_fgv, q.comentario].join(' ')).includes(needle));
+      const matches = db.bank.filter((question) => getBankQuestionSearchText(question).includes(needle));
       if (!matches.length) {
         host.innerHTML = '<p style="font-size:0.85rem;color:var(--text-muted);">Nenhuma questão encontrada.</p>';
         return;
@@ -5931,16 +5984,24 @@
       return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
     }
 
-    function getSrsForCalendarDate(key) {
-      const today = localDateKey(Date.now());
-      const todayStart = startOfLocalDay(Date.now());
-      const qm = srsQuestionMap();
-      return Object.entries(db.srs).filter(([k, e]) => {
-        if (!e || e.mastered || !qm.has(k)) return false;
-        if (key === today) return Number(e.nextReviewAt || 0) <= todayStart;
-        return localDateKey(Number(e.nextReviewAt || 0)) === key;
-      }).map(([key, e]) => ({ key, e, q: qm.get(key) }))
-        .sort((a, b) => Number(a.e.nextReviewAt || 0) - Number(b.e.nextReviewAt || 0) || Number(b.e.wrongCount || 0) - Number(a.e.wrongCount || 0));
+    function buildSrsCalendarIndex(todayStart) {
+      const questionMap = srsQuestionMap();
+      const byDate = new Map(), todayDue = [];
+      Object.entries(db.srs || {}).forEach(([key, entry]) => {
+        if (!entry || entry.mastered || !questionMap.has(key)) return;
+        const dueAt = Number(entry.nextReviewAt) || 0;
+        const item = { key, e: entry, q: questionMap.get(key) };
+        const dateKey = localDateKey(dueAt);
+        if (!byDate.has(dateKey)) byDate.set(dateKey, []);
+        byDate.get(dateKey).push(item);
+        if (dueAt <= todayStart) todayDue.push(item);
+      });
+      const sortItems = (items) => items.sort((a, b) =>
+        Number(a.e.nextReviewAt || 0) - Number(b.e.nextReviewAt || 0) ||
+        Number(b.e.wrongCount || 0) - Number(a.e.wrongCount || 0));
+      byDate.forEach(sortItems);
+      sortItems(todayDue);
+      return { byDate, todayDue };
     }
 
     function eventTypeLabel(type) {
@@ -5955,11 +6016,27 @@
       const first = new Date(year, month, 1);
       const offset = (first.getDay() + 6) % 7;
       const days = new Date(year, month + 1, 0).getDate();
-      const todayKey = localDateKey(Date.now());
+      const now = Date.now();
+      const todayKey = localDateKey(now);
+      const todayStart = startOfLocalDay(now);
       const selectedKey = calendarSelectedKey || todayKey;
       const monthName = first.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-      const upcomingExam = db.studyEvents.filter((ev) => ev.type === 'exam' && ev.date >= todayKey)
-        .sort((a, b) => a.date.localeCompare(b.date))[0];
+      const srsCalendar = buildSrsCalendarIndex(todayStart);
+      const examsByDate = new Map();
+      (db.history || []).forEach((record) => {
+        if (!record.finishedAt) return;
+        const dateKey = localDateKey(Date.parse(record.finishedAt));
+        if (!examsByDate.has(dateKey)) examsByDate.set(dateKey, []);
+        examsByDate.get(dateKey).push(record);
+      });
+      const eventsByDate = new Map();
+      let upcomingExam = null;
+      (db.studyEvents || []).forEach((event) => {
+        if (!eventsByDate.has(event.date)) eventsByDate.set(event.date, []);
+        eventsByDate.get(event.date).push(event);
+        if (event.type === 'exam' && event.date >= todayKey &&
+            (!upcomingExam || event.date < upcomingExam.date)) upcomingExam = event;
+      });
       let countdownHtml = '';
       if (upcomingExam) {
         const delta = Math.max(0, Math.round((startOfLocalDay(dateFromKey(upcomingExam.date).getTime()) - startOfLocalDay(Date.now())) / DAY_MS));
@@ -5973,9 +6050,11 @@
         const date = new Date(year, month, dayNum);
         const key = localDateKey(date.getTime());
         const inMonth = dayNum >= 1 && dayNum <= days;
-        const due = key === todayKey ? getSrsForCalendarDate(key).length : (key > todayKey ? getSrsForCalendarDate(key).length : 0);
-        const examCount = db.history.filter((h) => h.finishedAt && localDateKey(Date.parse(h.finishedAt)) === key).length;
-        const dayEvents = db.studyEvents.filter((ev) => ev.date === key);
+        const exactReviews = srsCalendar.byDate.get(key) || [];
+        const due = key === todayKey ? srsCalendar.todayDue.length : (key > todayKey ? exactReviews.length : 0);
+        const dayExams = examsByDate.get(key) || [];
+        const dayEvents = eventsByDate.get(key) || [];
+        const examCount = dayExams.length;
         const goals = dayEvents.filter((ev) => ev.type !== 'exam').length;
         const exams = dayEvents.filter((ev) => ev.type === 'exam').length;
         const cls = ['calendar-day', inMonth ? '' : 'other-month', key === todayKey ? 'today' : '', key === selectedKey ? 'selected' : ''].filter(Boolean).join(' ');
@@ -5988,15 +6067,15 @@
         </button>`);
       }
       const selectedDate = dateFromKey(selectedKey);
-      const selectedSrs = getSrsForCalendarDate(selectedKey);
+      const selectedSrs = selectedKey === todayKey ? srsCalendar.todayDue : (srsCalendar.byDate.get(selectedKey) || []);
       const materialMap = {};
       const bankLookup = buildBankOriginLookup();
       selectedSrs.forEach((item) => {
         const material = resolveMaterialOrigin(item.q, '', bankLookup);
         (materialMap[material] ||= []).push(item);
       });
-      const selectedExams = db.history.filter((h) => h.finishedAt && localDateKey(Date.parse(h.finishedAt)) === selectedKey);
-      const selectedEvents = db.studyEvents.filter((ev) => ev.date === selectedKey).sort((a, b) => a.createdAt - b.createdAt);
+      const selectedExams = examsByDate.get(selectedKey) || [];
+      const selectedEvents = (eventsByDate.get(selectedKey) || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       const materialHtml = Object.keys(materialMap).sort((a, b) => a.localeCompare(b)).map((material) => `<div style="margin:.45rem 0;"><strong>${escapeHtml(material)}</strong><ul style="margin:.2rem 0 .2rem 1.2rem;font-size:.84rem;">${materialMap[material].map((it) => `<li>${escapeHtml(it.q.enunciado.slice(0, 150))}${it.q.enunciado.length > 150 ? '…' : ''}</li>`).join('')}</ul></div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma revisão SRS prevista para esta data.</p>';
       const examHtml = selectedExams.map((h) => { const met = computeMetrics(h); return `<div class="calendar-event-row"><span><strong>${escapeHtml(h.title)}</strong><br><small>${met.pct}% (${met.correct}/${met.total})</small></span><button class="btn btn-sm btn-soft-primary" data-calendar-report="${escapeHtml(h.id)}">Abrir relatório</button></div>`; }).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhum simulado concluído nesta data.</p>';
       const eventsHtml = selectedEvents.map((ev) => `<div class="calendar-event-row"><label style="display:flex;align-items:center;gap:.45rem;min-width:0;"><input type="checkbox" data-calendar-event-toggle="${escapeHtml(ev.id)}" ${ev.completed ? 'checked' : ''}/><span style="${ev.completed ? 'text-decoration:line-through;opacity:.65;' : ''}">${eventTypeLabel(ev.type)} — ${escapeHtml(ev.title)}</span></label><button class="btn btn-sm btn-soft-danger icon-btn" data-calendar-event-delete="${escapeHtml(ev.id)}" title="Excluir evento" aria-label="Excluir evento"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma meta ou compromisso cadastrado.</p>';
@@ -6153,7 +6232,13 @@
         pushStudentState();
       });
       bindSrsEvents();
-      $('bankQuestionSearch').addEventListener('input', renderBankQuestionSearchResults);
+      $('bankQuestionSearch').addEventListener('input', () => {
+        clearTimeout(bankQuestionSearchTimer);
+        bankQuestionSearchTimer = setTimeout(() => {
+          bankQuestionSearchTimer = null;
+          renderBankQuestionSearchResults();
+        }, BANK_SEARCH_DEBOUNCE_MS);
+      });
       $('bankQuestionSearchResults').addEventListener('click', (e) => {
         const btn = e.target.closest('[data-edit-bank]');
         if (btn) openEditQuestion(btn.dataset.editBank);
@@ -6198,13 +6283,37 @@
         if (page) { bankExplorerPage += page.dataset.explorerPage==='next'?1:-1; renderBankOriginQuestions(selectedBankOrigin); return; }
         if (e.target.closest('[data-close-origin-questions]')) { selectedBankOrigin = null; $('bankOriginQuestionsPanel').classList.add('hidden'); }
       });
-      $('bankOriginQuestionsPanel').addEventListener('input', (e) => {
-        if (e.target.id === 'bankExplorerSearch') { bankExplorerSearch=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); const el=$('bankExplorerSearch'); if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);} }
+      $('bankOriginQuestionsPanel').addEventListener('input', (event) => {
+        if (event.target.id !== 'bankExplorerSearch') return;
+        bankExplorerSearch = event.target.value;
+        bankExplorerPage = 1;
+        const selectionStart = event.target.selectionStart;
+        const selectionEnd = event.target.selectionEnd;
+        clearTimeout(bankExplorerSearchTimer);
+        bankExplorerSearchTimer = setTimeout(() => {
+          bankExplorerSearchTimer = null;
+          if (!selectedBankOrigin || $('bankOriginQuestionsPanel').classList.contains('hidden')) return;
+          renderBankOriginQuestions(selectedBankOrigin);
+          const nextInput = $('bankExplorerSearch');
+          if (nextInput) {
+            nextInput.focus({ preventScroll: true });
+            const length = nextInput.value.length;
+            if (typeof nextInput.setSelectionRange === 'function') {
+              nextInput.setSelectionRange(Math.min(selectionStart == null ? length : selectionStart, length),
+                Math.min(selectionEnd == null ? length : selectionEnd, length));
+            }
+          }
+        }, BANK_SEARCH_DEBOUNCE_MS);
       });
-      $('bankOriginQuestionsPanel').addEventListener('change', (e) => {
-        if (e.target.id === 'bankExplorerTopic') { bankExplorerTopic=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
-        if (e.target.id === 'bankExplorerDifficulty') { bankExplorerDifficulty=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
-        if (e.target.id === 'bankExplorerPersonalFilter') { bankExplorerPersonalFilter=e.target.value; bankExplorerPage=1; renderBankOriginQuestions(selectedBankOrigin); }
+      $('bankOriginQuestionsPanel').addEventListener('change', (event) => {
+        if (event.target.id === 'bankExplorerTopic') bankExplorerTopic = event.target.value;
+        else if (event.target.id === 'bankExplorerDifficulty') bankExplorerDifficulty = event.target.value;
+        else if (event.target.id === 'bankExplorerPersonalFilter') bankExplorerPersonalFilter = event.target.value;
+        else return;
+        clearTimeout(bankExplorerSearchTimer);
+        bankExplorerSearchTimer = null;
+        bankExplorerPage = 1;
+        renderBankOriginQuestions(selectedBankOrigin);
       });
       const closeEdit = () => closeEditQuestion();
       $('btnCloseEditQuestion').addEventListener('click', closeEdit);
