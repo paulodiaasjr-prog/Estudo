@@ -216,6 +216,35 @@ $$;
 revoke all on function public.publish_estudo_questions(jsonb) from public;
 grant execute on function public.publish_estudo_questions(jsonb) to authenticated;
 
+-- Ponto único de leitura da biblioteca. SECURITY INVOKER mantém RLS ativa;
+-- permissões e quotas por plano serão aplicadas neste ponto na etapa de monetização.
+create or replace function public.get_estudo_questions(
+  p_limit integer default 1000,
+  p_offset integer default 0
+)
+returns table (id text, origin text, question jsonb, updated_at timestamptz)
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $
+declare
+  v_limit integer := least(greatest(coalesce(p_limit, 1000), 1), 1000);
+  v_offset integer := greatest(coalesce(p_offset, 0), 0);
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Autenticação obrigatória.' using errcode = '42501';
+  end if;
+  return query
+    select q.id, q.origin, q.question, q.updated_at
+    from public.estudo_bank_questions q
+    order by q.updated_at asc, q.id asc
+    limit v_limit offset v_offset;
+end;
+$;
+revoke all on function public.get_estudo_questions(integer, integer) from public;
+grant execute on function public.get_estudo_questions(integer, integer) to authenticated;
+
 -- Verificação manual pós-instalação:
 -- select count(*) from public.estudo_bank_questions;
 -- select count(*) from public.estudo_student_states;
