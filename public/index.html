@@ -6402,40 +6402,103 @@
         if (head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); head.click(); }
       });
       $('bankOriginQuestionsPanel').addEventListener('click', (e) => {
+        if (e.target.closest('[data-explorer-all]')) {
+          bankExplorerPage = 1;
+          bankExplorerSearch = '';
+          bankExplorerTopic = '';
+          bankExplorerDifficulty = '';
+          bankExplorerPersonalFilter = '';
+          renderBankOriginQuestions(null);
+          return;
+        }
+        if (e.target.closest('[data-clear-manual-selection]')) {
+          bankManualSelection.clear();
+          updateBankPoolSummary();
+          renderBankOriginQuestions(selectedBankOrigin);
+          return;
+        }
+        if (e.target.closest('[data-bank-to-builder]')) {
+          const builder = $('bankBuilderCard');
+          if (builder) builder.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+        const manualButton = e.target.closest('[data-bank-manual-select]');
+        if (manualButton) {
+          const key = manualButton.dataset.bankManualSelect;
+          if (bankManualSelection.has(key)) bankManualSelection.delete(key);
+          else bankManualSelection.add(key);
+          updateBankPoolSummary();
+          renderBankOriginQuestions(selectedBankOrigin);
+          return;
+        }
         const editBtn = e.target.closest('[data-edit-bank]');
         if (editBtn) { openEditQuestion(editBtn.dataset.editBank); return; }
+
         const toggle = e.target.closest('[data-explorer-toggle]');
         if (toggle) {
-          const id=toggle.dataset.explorerToggle;
+          const id = toggle.dataset.explorerToggle;
           if (bankExplorerExpanded.has(id)) bankExplorerExpanded.delete(id);
           else {
             bankExplorerExpanded.add(id);
-            const q = db.bank.find(item => String(item.bankId || item.id || '') === id) || db.bank.find(item => bankStudyQuestionKey(item) === id);
-            if (q) recordBankQuestionConsulted(q);
+            const question = db.bank.find(item => bankStudyQuestionKey(item) === id);
+            if (question) recordBankQuestionConsulted(question);
           }
-          renderBankOriginQuestions(selectedBankOrigin); return;
-        }
-        const favorite = e.target.closest('[data-explorer-favorite]');
-        if (favorite) { const id=favorite.dataset.explorerFavorite; const q=db.bank.find(item=>String(item.bankId || item.id || '')===id)||db.bank.find(item=>bankStudyQuestionKey(item)===id); if(q){toggleBankStudyFlag('favorites',q);renderBankOriginQuestions(selectedBankOrigin);} return; }
-        const review = e.target.closest('[data-explorer-review]');
-        if (review) { const id=review.dataset.explorerReview; const q=db.bank.find(item=>String(item.bankId || item.id || '')===id)||db.bank.find(item=>bankStudyQuestionKey(item)===id); if(q){toggleBankStudyFlag('review',q);renderBankOriginQuestions(selectedBankOrigin);} return; }
-        const startMaterial = e.target.closest('[data-explorer-start-material]');
-        if (startMaterial) {
-          const origin = startMaterial.dataset.explorerStartMaterial;
-          const materialQuestions = db.bank.filter(q => normalizeOriginName(q.origin || 'Material Importado') === origin);
-          const qtyValue = $('bankExplorerSessionQty') ? $('bankExplorerSessionQty').value : '20';
-          const qty = qtyValue === 'all' ? materialQuestions.length : Math.max(1, Number(qtyValue) || 20);
-          const selected = shuffleArray(materialQuestions).slice(0, qty);
-          if (!selected.length) { showToast('Este material não possui questões disponíveis.'); return; }
-          const mode = $('bankExplorerSessionMode') ? $('bankExplorerSessionMode').value : 'estudo';
-          startExam(`${origin} (${selected.length} questões)`, selected, { mode, timerType:'up', hideDifficulty:mode==='prova', shuffle:false, shuffleAlts:false });
+          renderBankOriginQuestions(selectedBankOrigin);
           return;
         }
+
+        const favorite = e.target.closest('[data-explorer-favorite]');
+        if (favorite) {
+          const id = favorite.dataset.explorerFavorite;
+          const question = db.bank.find(item => bankStudyQuestionKey(item) === id);
+          if (question) { toggleBankStudyFlag('favorites', question); renderBankOriginQuestions(selectedBankOrigin); }
+          return;
+        }
+        const review = e.target.closest('[data-explorer-review]');
+        if (review) {
+          const id = review.dataset.explorerReview;
+          const question = db.bank.find(item => bankStudyQuestionKey(item) === id);
+          if (question) { toggleBankStudyFlag('review', question); renderBankOriginQuestions(selectedBankOrigin); }
+          return;
+        }
+
+        const startButton = e.target.closest('[data-explorer-start-material]');
+        if (startButton) {
+          const scope = startButton.dataset.explorerStartMaterial;
+          const scopedQuestions = getBankExplorerQuestions(scope === '__all__' ? null : scope, db.bank);
+          const manualQuestions = db.bank.filter(q => bankManualSelection.has(bankStudyQuestionKey(q)));
+          const manualKeys = new Set(manualQuestions.map(bankStudyQuestionKey));
+          const candidates = scopedQuestions.filter(q => !manualKeys.has(bankStudyQuestionKey(q)));
+          const qtyValue = $('bankExplorerSessionQty') ? $('bankExplorerSessionQty').value : '20';
+          const qty = qtyValue === 'all' ? manualQuestions.length + candidates.length : Math.max(1, Number(qtyValue) || 20);
+          const remaining = qtyValue === 'all' ? candidates.length : Math.max(0, qty - manualQuestions.length);
+          const selected = shuffleArray([...manualQuestions, ...shuffleArray(candidates).slice(0, remaining)]);
+          if (!selected.length) { showToast('Não há questões disponíveis neste recorte.'); return; }
+          const mode = $('bankExplorerSessionMode') ? $('bankExplorerSessionMode').value : 'estudo';
+          const title = scope === '__all__' ? 'Sessão do Banco geral' : scope;
+          bankManualSelection.clear();
+          updateBankPoolSummary();
+          renderBankOriginQuestions(selectedBankOrigin);
+          startExam(title + ' (' + selected.length + ' questões)', selected, {
+            mode, timerType:'up', hideDifficulty:mode==='prova', shuffle:false,
+            shuffleAlts:Boolean($('bankShuffleAlts') && $('bankShuffleAlts').checked)
+          });
+          return;
+        }
+
         const reveal = e.target.closest('[data-explorer-reveal]');
-        if (reveal) { const id=reveal.dataset.explorerReveal; bankExplorerRevealed.has(id)?bankExplorerRevealed.delete(id):bankExplorerRevealed.add(id); renderBankOriginQuestions(selectedBankOrigin); return; }
+        if (reveal) {
+          const id = reveal.dataset.explorerReveal;
+          bankExplorerRevealed.has(id) ? bankExplorerRevealed.delete(id) : bankExplorerRevealed.add(id);
+          renderBankOriginQuestions(selectedBankOrigin);
+          return;
+        }
         const page = e.target.closest('[data-explorer-page]');
-        if (page) { bankExplorerPage += page.dataset.explorerPage==='next'?1:-1; renderBankOriginQuestions(selectedBankOrigin); return; }
-        if (e.target.closest('[data-close-origin-questions]')) { selectedBankOrigin = null; $('bankOriginQuestionsPanel').classList.add('hidden'); }
+        if (page) {
+          bankExplorerPage += page.dataset.explorerPage === 'next' ? 1 : -1;
+          renderBankOriginQuestions(selectedBankOrigin);
+          return;
+        }
       });
       $('bankOriginQuestionsPanel').addEventListener('input', (event) => {
         if (event.target.id !== 'bankExplorerSearch') return;
@@ -6446,7 +6509,7 @@
         clearTimeout(bankExplorerSearchTimer);
         bankExplorerSearchTimer = setTimeout(() => {
           bankExplorerSearchTimer = null;
-          if (!selectedBankOrigin || $('bankOriginQuestionsPanel').classList.contains('hidden')) return;
+          if ($('bankOriginQuestionsPanel').classList.contains('hidden')) return;
           renderBankOriginQuestions(selectedBankOrigin);
           const nextInput = $('bankExplorerSearch');
           if (nextInput) {
@@ -6460,7 +6523,8 @@
         }, BANK_SEARCH_DEBOUNCE_MS);
       });
       $('bankOriginQuestionsPanel').addEventListener('change', (event) => {
-        if (event.target.id === 'bankExplorerTopic') bankExplorerTopic = event.target.value;
+        if (event.target.id === 'bankExplorerOrigin') { selectedBankOrigin = event.target.value || null; bankExplorerTopic = ''; bankExplorerDifficulty = ''; bankExplorerPersonalFilter = ''; }
+        else if (event.target.id === 'bankExplorerTopic') bankExplorerTopic = event.target.value;
         else if (event.target.id === 'bankExplorerDifficulty') bankExplorerDifficulty = event.target.value;
         else if (event.target.id === 'bankExplorerPersonalFilter') bankExplorerPersonalFilter = event.target.value;
         else return;
@@ -6590,36 +6654,62 @@
       });
 
       $('btnGenerateFromBank').addEventListener('click', () => {
-        const pool = getFilteredBankPool();
         const smart = $('bankSmartFilter').value;
-        let chosen = [];
+        const selectedManually = db.bank.filter(q => bankManualSelection.has(bankStudyQuestionKey(q)));
+        const manualKeys = new Set(selectedManually.map(bankStudyQuestionKey));
+        const pool = getFilteredBankPool().filter(q => !manualKeys.has(bankStudyQuestionKey(q)));
+        let automaticallyChosen = [];
+        let manualExceedsTarget = false;
 
         if ($('bankDistMode').value === 'free') {
-          const allowedDiffs = new Set(Array.from(document.querySelectorAll('.bank-diff-cb:checked')).map((c) => c.value));
-          const filtered = pool.filter((q) => allowedDiffs.has(q.dificuldade));
-          const qty = Math.max(1, Number($('bankTotalQty').value) || 10);
+          const allowedDiffs = new Set(Array.from(document.querySelectorAll('.bank-diff-cb:checked')).map(cb => cb.value));
+          const filtered = pool.filter(q => allowedDiffs.has(q.dificuldade));
+          const target = Math.max(1, Math.min(300, Number($('bankTotalQty').value) || 10));
+          const remaining = Math.max(0, target - selectedManually.length);
           const ordered = smart === 'weak' ? filtered : shuffleArray(filtered);
-          chosen = shuffleArray(ordered.slice(0, qty));
+          automaticallyChosen = shuffleArray(ordered.slice(0, remaining));
+          manualExceedsTarget = selectedManually.length > target;
         } else {
-          const take = (diff, n) => {
-            const sub = pool.filter((q) => q.dificuldade === diff);
-            const ordered = smart === 'weak' ? sub : shuffleArray(sub);
-            return ordered.slice(0, Math.max(0, Number(n) || 0));
+          const selectedByDifficulty = {
+            'Intermediária': selectedManually.filter(q => q.dificuldade === 'Intermediária').length,
+            'Difícil': selectedManually.filter(q => q.dificuldade === 'Difícil').length,
+            'Cirúrgica': selectedManually.filter(q => q.dificuldade === 'Cirúrgica').length
           };
-          chosen = shuffleArray([
-            ...take('Intermediária', $('bankQtyInt').value),
-            ...take('Difícil', $('bankQtyDif').value),
-            ...take('Cirúrgica', $('bankQtyCir').value)
+          const requested = {
+            'Intermediária': Math.max(0, Number($('bankQtyInt').value) || 0),
+            'Difícil': Math.max(0, Number($('bankQtyDif').value) || 0),
+            'Cirúrgica': Math.max(0, Number($('bankQtyCir').value) || 0)
+          };
+          const take = (difficulty) => {
+            const subset = pool.filter(q => q.dificuldade === difficulty);
+            const ordered = smart === 'weak' ? subset : shuffleArray(subset);
+            const remaining = Math.max(0, requested[difficulty] - selectedByDifficulty[difficulty]);
+            if (selectedByDifficulty[difficulty] > requested[difficulty]) manualExceedsTarget = true;
+            return ordered.slice(0, remaining);
+          };
+          automaticallyChosen = shuffleArray([
+            ...take('Intermediária'),
+            ...take('Difícil'),
+            ...take('Cirúrgica')
           ]);
         }
 
-        if (chosen.length === 0) {
-          showToast('Nenhuma questão disponível com os filtros e níveis escolhidos.');
+        const chosen = shuffleArray([...selectedManually, ...automaticallyChosen]);
+        if (!chosen.length) {
+          showToast('Selecione ao menos uma questão manualmente ou habilite materiais e níveis para o sorteio.');
           return;
         }
-
+        if (manualExceedsTarget) {
+          showToast('Todas as questões selecionadas manualmente foram mantidas; por isso, o simulado ultrapassará a quantidade solicitada.');
+        }
         const mode = $('bankExecMode').value;
-        startExam(`Simulado Aleatório do Banco (${chosen.length}q)`, chosen, {
+        const title = selectedManually.length
+          ? 'Simulado personalizado do Banco (' + selectedManually.length + ' selecionadas)'
+          : 'Simulado Aleatório do Banco';
+        bankManualSelection.clear();
+        updateBankPoolSummary();
+        renderBankOriginQuestions(selectedBankOrigin);
+        startExam(title + ' · ' + chosen.length + ' questões', chosen, {
           mode,
           timerType: 'up',
           hideDifficulty: mode === 'prova',
@@ -6628,7 +6718,8 @@
         });
       });
 
-      $('bankOriginsManager').addEventListener('click', async (e) => {
+
+      $('bankMaterialsGrid').addEventListener('click', async (e) => {
         const viewBtn = e.target.closest('[data-view-origin]');
         if (viewBtn) {
           const origin = viewBtn.dataset.viewOrigin;
@@ -6642,7 +6733,7 @@
         if (renameBtn) {
           if (!isAdmin) { showToast('A administração da biblioteca é restrita.'); return; }
           const oldOrig = renameBtn.dataset.renameOrigin;
-          const row = renameBtn.closest('tr');
+          const row = renameBtn.closest('[data-material-card]');
           const cell = row && row.querySelector('.origin-name-cell');
           if (!cell || cell.querySelector('input')) return;
           cell.innerHTML = `
@@ -6662,7 +6753,7 @@
         if (saveRenameBtn) {
           if (!isAdmin) { showToast('A administração da biblioteca é restrita.'); return; }
           const oldOrig = saveRenameBtn.dataset.saveRename;
-          const row = saveRenameBtn.closest('tr');
+          const row = saveRenameBtn.closest('[data-material-card]');
           const inp = row && row.querySelector('.origin-rename-input');
           const newOrig = normalizeOriginName(inp ? inp.value : '');
           if (!newOrig) { showToast('Informe um nome válido para o material.'); return; }
