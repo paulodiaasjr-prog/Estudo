@@ -3144,6 +3144,7 @@
       merged.history = history.value;
       merged.activeExams = saved.value;
       merged.studyEvents = events.value;
+      if (merged.activeExams.length > 30) conflicts.push('the combined saved sessions exceed the limit of 30');
 
       const localActive = local.activeExam || null;
       const cloudActive = cloud.activeExam || null;
