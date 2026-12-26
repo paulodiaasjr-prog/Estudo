@@ -1980,6 +1980,13 @@
       .bank-explorer-question-row .bank-manual-add-button { width:100%; } .bank-general-intro { flex-direction:column; }
     }
 
+  
+    [data-bank-manual-select] { white-space:nowrap; }
+    .bank-manual-add-button { min-height:36px; }
+    [data-theme="light"] .bank-manual-add-button.btn-soft-primary { color:#285238; background:#e7efe9; border-color:#bdcfc1; }
+    [data-theme="light"] .bank-manual-add-button.btn-soft-danger { color:#783b36; background:#f8e9e7; border-color:#dfb4ae; }
+    .bank-manual-selection-bar .btn:disabled { opacity:.5; }
+
   </style>
 </head>
 <body>
@@ -4879,8 +4886,10 @@
         if (origin && normalizeOriginName(question.origin || 'Material Importado') !== origin) return;
         if (bankExplorerTopic && (question.topico || 'Geral') !== bankExplorerTopic) return;
         if (bankExplorerDifficulty && (question.dificuldade || 'Intermediária') !== bankExplorerDifficulty) return;
+        const questionKey = bankStudyQuestionKey(question);
+        if (personalFilter === 'selected' && !bankManualSelection.has(questionKey)) return;
         if (personalMap) {
-          const marked = Boolean(personalMap[bankStudyQuestionKey(question)]);
+          const marked = Boolean(personalMap[questionKey]);
           if (personalFilter === 'unseen' ? marked : !marked) return;
         }
         if (needle && !getBankQuestionSearchText(question, true).includes(needle)) return;
@@ -4925,7 +4934,7 @@
         '<div class="form-group"><label class="form-label" for="bankExplorerOrigin">Material</label><select class="select" id="bankExplorerOrigin"><option value="" ' + (!origin?'selected':'') + '>Todos os materiais</option>' + origins.map(item=>'<option value="' + escapeHtml(item) + '" ' + (origin===item?'selected':'') + '>' + escapeHtml(item) + '</option>').join('') + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerTopic">Tópico</label><select class="select" id="bankExplorerTopic"><option value="">Todos os tópicos</option>' + topics.map(t=>'<option value="' + escapeHtml(t) + '" ' + (bankExplorerTopic===t?'selected':'') + '>' + escapeHtml(t) + '</option>').join('') + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerDifficulty">Dificuldade</label><select class="select" id="bankExplorerDifficulty"><option value="">Todas</option>' + difficultyOptions.map(d=>'<option value="' + d + '" ' + (bankExplorerDifficulty===d?'selected':'') + '>' + d + '</option>').join('') + '</select></div>' +
-        '<div class="form-group"><label class="form-label" for="bankExplorerPersonalFilter">Meu estudo</label><select class="select" id="bankExplorerPersonalFilter"><option value="">Todas as questões</option><option value="favorites" ' + (bankExplorerPersonalFilter==='favorites'?'selected':'') + '>Favoritas</option><option value="review" ' + (bankExplorerPersonalFilter==='review'?'selected':'') + '>Para revisar</option><option value="consulted" ' + (bankExplorerPersonalFilter==='consulted'?'selected':'') + '>Já consultadas</option><option value="unseen" ' + (bankExplorerPersonalFilter==='unseen'?'selected':'') + '>Ainda não consultadas</option></select></div></div>';
+        '<div class="form-group"><label class="form-label" for="bankExplorerPersonalFilter">Meu estudo</label><select class="select" id="bankExplorerPersonalFilter"><option value="">Todas as questões</option><option value="favorites" ' + (bankExplorerPersonalFilter==='favorites'?'selected':'') + '>Favoritas</option><option value="review" ' + (bankExplorerPersonalFilter==='review'?'selected':'') + '>Para revisar</option><option value="consulted" ' + (bankExplorerPersonalFilter==='consulted'?'selected':'') + '>Já consultadas</option><option value="unseen" ' + (bankExplorerPersonalFilter==='unseen'?'selected':'') + '>Ainda não consultadas</option><option value="selected" ' + (bankExplorerPersonalFilter==='selected'?'selected':'') + '>Selecionadas para o simulado</option></select></div></div>';
       html += '<div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">' + filtered.length + ' de ' + allQuestions.length + ' questões · ' + (filtered.length?'Exibindo ' + (start+1) + '–' + Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length):'Nenhum resultado') + '</span><label class="text-muted" style="font-size:11px;">' + BANK_EXPLORER_PAGE_SIZE + ' por página</label></div>';
       html += '<div class="bank-origin-detail-list" style="margin-top:10px;">';
       html += visible.map((q,index)=>{
@@ -6471,13 +6480,9 @@
         if (startButton) {
           const scope = startButton.dataset.explorerStartMaterial;
           const scopedQuestions = getBankExplorerQuestions(scope === '__all__' ? null : scope, db.bank);
-          const manualQuestions = db.bank.filter(q => bankManualSelection.has(bankStudyQuestionKey(q)));
-          const manualKeys = new Set(manualQuestions.map(bankStudyQuestionKey));
-          const candidates = scopedQuestions.filter(q => !manualKeys.has(bankStudyQuestionKey(q)));
           const qtyValue = $('bankExplorerSessionQty') ? $('bankExplorerSessionQty').value : '20';
-          const qty = qtyValue === 'all' ? manualQuestions.length + candidates.length : Math.max(1, Number(qtyValue) || 20);
-          const remaining = qtyValue === 'all' ? candidates.length : Math.max(0, qty - manualQuestions.length);
-          const selected = shuffleArray([...manualQuestions, ...shuffleArray(candidates).slice(0, remaining)]);
+          const qty = qtyValue === 'all' ? scopedQuestions.length : Math.max(1, Number(qtyValue) || 20);
+          const selected = shuffleArray(scopedQuestions).slice(0, qty);
           if (!selected.length) { showToast('Não há questões disponíveis neste recorte.'); return; }
           const mode = $('bankExplorerSessionMode') ? $('bankExplorerSessionMode').value : 'estudo';
           const title = scope === '__all__' ? 'Sessão do Banco geral' : scope;
@@ -6487,11 +6492,6 @@
             mode, timerType:'up', hideDifficulty:mode==='prova', shuffle:false,
             shuffleAlts:Boolean($('bankShuffleAlts') && $('bankShuffleAlts').checked)
           });
-          if (db.activeExam && db.activeExam.title === fullTitle) {
-            bankManualSelection.clear();
-            updateBankPoolSummary();
-            renderBankOriginQuestions(selectedBankOrigin);
-          }
           return;
         }
 
@@ -6689,6 +6689,8 @@
             'Difícil': Math.max(0, Number($('bankQtyDif').value) || 0),
             'Cirúrgica': Math.max(0, Number($('bankQtyCir').value) || 0)
           };
+          const totalRequested = requested['Intermediária'] + requested['Difícil'] + requested['Cirúrgica'];
+          manualExceedsTarget = selectedManually.length > totalRequested;
           const take = (difficulty) => {
             const subset = pool.filter(q => q.dificuldade === difficulty);
             const ordered = smart === 'weak' ? subset : shuffleArray(subset);
