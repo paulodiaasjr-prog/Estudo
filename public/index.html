@@ -5883,6 +5883,14 @@
             (parsed.history || []).forEach((h) => {
               if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
             });
+            const savedIds = new Set((db.activeExams || []).map((item) => item.id));
+            (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
+              if (item && typeof item === 'object' && item.id && !savedIds.has(item.id) && !((db.activeExam || {}).id === item.id)) {
+                savedIds.add(item.id);
+                db.activeExams.push(ensureRecordSchema(item));
+              }
+            });
+            db.activeExams = db.activeExams.slice(0, 30);
             const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
             ['favorites','review','consulted'].forEach(kind => { db.bankStudy[kind] = { ...db.bankStudy[kind], ...importedBankStudy[kind] }; });
             // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
@@ -5898,7 +5906,7 @@
 
       $('btnWipeAll').addEventListener('click', async () => {
         if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, a sessão ativa, o SRS, o calendário e as preferências desta conta? A biblioteca compartilhada será preservada.', 'Apagar tudo', true))) return;
-        db = { history: [], bank: db.bank, activeExam: null, theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
+        db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
         persistDb(true);
         showView('home');
         showToast('Os dados pessoais desta conta foram apagados. A biblioteca compartilhada foi preservada.');
