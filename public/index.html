@@ -3112,6 +3112,13 @@
         return;
       }
 
+      // Se o conflito surgiu dentro de uma gravação, aguarda o ciclo terminar
+      // antes de iniciar a gravação deliberada da versão escolhida.
+      if (saveInFlightPromise) {
+        try { await saveInFlightPromise; } catch (_) {}
+      }
+      if (!pendingSyncConflict || !activeUser || !cloudStale) return;
+
       const conflict = pendingSyncConflict;
       const localSnapshot = serializeStudentState();
       const cloudSnapshot = conflict.remoteData || {};
