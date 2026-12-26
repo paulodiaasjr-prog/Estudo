@@ -4794,12 +4794,16 @@
       if (summary) summary.innerHTML = '<strong>Banco disponível para sorteio:</strong> ' + pool.length +
         ' questão(ões) — Intermediária: ' + counts.intermediate + ' | Difícil: ' + counts.difficult +
         ' | Cirúrgica: ' + counts.surgical + '.<br><strong>' + manualCount +
-        ' questão(ões) selecionada(s) manualmente</strong> serão incluídas independentemente dos filtros de material e dificuldade.';
+        ' questão(ões) selecionada(s) manualmente</strong> serão incluídas independentemente dos filtros de material e dificuldade e contam para a quantidade solicitada. Se excederem a meta, todas serão mantidas.';
       const badge = $('bankBuilderManualCount');
       if (badge) badge.textContent = manualCount + ' questão(ões) selecionada(s) manualmente';
     }
 
     function renderBankView() {
+      const existingMaterialChecks = Array.from(document.querySelectorAll('.bank-origin-cb'));
+      const hadMaterialChecks = existingMaterialChecks.length > 0;
+      const previouslyAvailableOrigins = new Set(existingMaterialChecks.map(cb => cb.value));
+      const previouslySelectedOrigins = new Set(existingMaterialChecks.filter(cb => cb.checked).map(cb => cb.value));
       const total = db.bank.length;
       const counts = { intermediate: 0, difficult: 0, surgical: 0, answers: { A: 0, B: 0, C: 0, D: 0, E: 0 } };
       const originsMap = Object.create(null);
@@ -4824,8 +4828,9 @@
         const entries = Object.entries(originsMap).sort((a,b)=>a[0].localeCompare(b[0],'pt-BR'));
         grid.innerHTML = entries.length ? entries.map(([origin, quantity]) => {
           const safe = escapeHtml(origin), qty = quantity.toLocaleString('pt-BR');
+          const include = !hadMaterialChecks || previouslySelectedOrigins.has(origin) || !previouslyAvailableOrigins.has(origin);
           return '<article class="solve-material-card bank-material-card" data-material-card="' + safe + '">' +
-            '<div class="bank-material-card-top"><label class="bank-material-include"><input type="checkbox" class="bank-origin-cb" value="' + safe + '" checked /><span>Incluir no simulado</span></label><span class="badge badge-topic">' + qty + '</span></div>' +
+            '<div class="bank-material-card-top"><label class="bank-material-include"><input type="checkbox" class="bank-origin-cb" value="' + safe + '" ' + (include ? 'checked' : '') + ' /><span>Incluir no simulado</span></label><span class="badge badge-topic">' + qty + '</span></div>' +
             '<div class="origin-name-cell"><h3>' + safe + '</h3></div><p>' + qty + ' questão(ões) publicadas</p>' +
             '<div class="bank-material-actions"><button class="btn btn-sm btn-soft-primary" type="button" data-view-origin="' + safe + '">Ver questões →</button>' +
             (isAdmin ? '<button class="btn btn-sm" type="button" data-rename-origin="' + safe + '">Renomear</button><button class="btn btn-sm btn-soft-danger" type="button" data-del-origin="' + safe + '">Remover</button>' : '') +
@@ -6476,13 +6481,17 @@
           if (!selected.length) { showToast('Não há questões disponíveis neste recorte.'); return; }
           const mode = $('bankExplorerSessionMode') ? $('bankExplorerSessionMode').value : 'estudo';
           const title = scope === '__all__' ? 'Sessão do Banco geral' : scope;
-          bankManualSelection.clear();
-          updateBankPoolSummary();
-          renderBankOriginQuestions(selectedBankOrigin);
-          startExam(title + ' (' + selected.length + ' questões)', selected, {
+          if (db.activeExam && db.activeExams.length >= 30) { showToast('Limite de 30 sessões interrompidas atingido. Exclua uma sessão salva antes de iniciar outra.'); return; }
+          const fullTitle = title + ' (' + selected.length + ' questões)';
+          startExam(fullTitle, selected, {
             mode, timerType:'up', hideDifficulty:mode==='prova', shuffle:false,
             shuffleAlts:Boolean($('bankShuffleAlts') && $('bankShuffleAlts').checked)
           });
+          if (db.activeExam && db.activeExam.title === fullTitle) {
+            bankManualSelection.clear();
+            updateBankPoolSummary();
+            renderBankOriginQuestions(selectedBankOrigin);
+          }
           return;
         }
 
@@ -6706,16 +6715,20 @@
         const title = selectedManually.length
           ? 'Simulado personalizado do Banco (' + selectedManually.length + ' selecionadas)'
           : 'Simulado Aleatório do Banco';
-        bankManualSelection.clear();
-        updateBankPoolSummary();
-        renderBankOriginQuestions(selectedBankOrigin);
-        startExam(title + ' · ' + chosen.length + ' questões', chosen, {
+        if (db.activeExam && db.activeExams.length >= 30) { showToast('Limite de 30 sessões interrompidas atingido. Exclua uma sessão salva antes de iniciar outra.'); return; }
+        const fullTitle = title + ' · ' + chosen.length + ' questões';
+        startExam(fullTitle, chosen, {
           mode,
           timerType: 'up',
           hideDifficulty: mode === 'prova',
           shuffle: false,
           shuffleAlts: Boolean($('bankShuffleAlts') && $('bankShuffleAlts').checked)
         });
+        if (db.activeExam && db.activeExam.title === fullTitle) {
+          bankManualSelection.clear();
+          updateBankPoolSummary();
+          renderBankOriginQuestions(selectedBankOrigin);
+        }
       });
 
 
