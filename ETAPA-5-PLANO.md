@@ -122,6 +122,19 @@ Critérios de aceite:
 
 A ordem pode ser ajustada apenas quando uma dependência técnica exigir; qualquer mudança deve ser registrada neste documento.
 
+### Registro da primeira rodada — frente 5.1 (2026-12-27)
+
+- Pipeline criada em `.github/workflows/quality.yml`, executada em push nas branches `main` e `integration/**`, em pull requests e sob acionamento manual.
+- O job usa Node.js 22 e executa `npm test`.
+- A suíte existente passou inicialmente com 12/12 testes.
+- A revisão estática do núcleo de sincronização identificou e corrigiu dois casos: tratamento de chaves especiais em mapas e detecção de IDs divergentes duplicados dentro do snapshot remoto.
+- A suíte passou a conter 15 testes de sincronização.
+- Foi adicionado `tests/app-static.test.cjs` para compilar sintaticamente os scripts inline de `public/index.html` e verificar que `sync-core.js` é carregado antes do bootstrap.
+- Uma primeira execução desse teste falhou devido à expressão regular do próprio teste; a expressão foi corrigida e a execução subsequente passou com **18/18 testes, 0 falhas**.
+- Execução aprovada: https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52097872652.
+- O CI usa somente código e dados locais de teste; nenhum segredo ou acesso ao Supabase é necessário nesta frente.
+- A execução local neste ambiente não foi possível devido à ausência de acesso de rede direto ao GitHub; a execução autoritativa foi realizada no runner do GitHub Actions.
+
 ## 5. Registro de execução
 
 | Frente | Estado inicial | Evidência exigida |
