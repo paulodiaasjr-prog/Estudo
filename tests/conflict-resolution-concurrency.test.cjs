@@ -318,6 +318,17 @@ test('R-03: troca de identidade ou mudança de authGeneration descarta resposta 
   assert.equal(t3.c.pendingSyncConflict?.canResolve, false);
   assert.equal(t3.c.pendingSyncConflict?.manualOnly, true);
   assert.equal(t3.c.cloudStale, true);
+
+  // 4) Mesma conta, nova authGeneration + rejeição de rede -> também marca incerteza manual sem toast da geração antiga
+  const t4 = setup();
+  const p4 = t4.c.resolveSyncConflict('device');
+  await tick();
+  t4.c.authGeneration = 2;
+  t4.rpcCalls[0].reject(new TypeError('Failed to fetch'));
+  await p4;
+  assert.equal(t4.c.pendingSyncConflict?.canResolve, false);
+  assert.equal(t4.c.pendingSyncConflict?.manualOnly, true);
+  assert.equal(t4.log.toasts.length, 0);
 });
 
 test('R-03: resposta de rede perdida não presume falha, bloqueia nova escolha até consulta remota e persiste manualOnly', async () => {
