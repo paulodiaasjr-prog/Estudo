@@ -3211,7 +3211,12 @@
           if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
           const previous = Object.hasOwn(merged, key) ? merged[key] : null;
           const field = kind === 'consulted' ? 'lastConsultedAt' : 'updatedAt';
-          if (!previous || Number(item[field]) > Number(previous[field])) merged[key] = item;
+          if (kind === 'consulted' && previous) {
+            merged[key] = {
+              count: Math.max(Number(previous.count) || 0, Number(item.count) || 0),
+              lastConsultedAt: Math.max(Number(previous.lastConsultedAt) || 0, Number(item.lastConsultedAt) || 0)
+            };
+          } else if (!previous || Number(item[field]) > Number(previous[field])) merged[key] = item;
         }
         result[kind] = merged;
       }
@@ -3266,24 +3271,23 @@
       persistDb();
     }
 
-    function applyLoadedDb(parsed) {
-      if (!parsed || typeof parsed !== 'object') return;
-      const sharedBank = Array.isArray(db.bank) ? db.bank : [];
-      db.history = Array.isArray(parsed.history)
+    function buildLoadedStudentDb(parsed, sharedBank) {
+      const loaded = {};
+      loaded.history = Array.isArray(parsed.history)
         ? parsed.history.filter((h) => h && typeof h === 'object').map(ensureRecordSchema)
         : [];
       // O banco é compartilhado e carregado da tabela estudo_bank_questions.
       // Backups pessoais antigos podem conter `bank`, mas não podem sobrescrever a biblioteca central.
-      db.bank = sharedBank;
-      db.activeExam = parsed.activeExam ? ensureRecordSchema(parsed.activeExam) : null;
+      loaded.bank = sharedBank;
+      loaded.activeExam = parsed.activeExam ? ensureRecordSchema(parsed.activeExam) : null;
       // Compatibilidade: migra a sessão única antiga e carrega sessões interrompidas.
-      db.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map(ensureRecordSchema).filter((x) => x && x.id !== (db.activeExam && db.activeExam.id)).slice(0, 30);
-      db.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
-      db.uiThemeVersion = 2;
-      db.updatedAt = Number(parsed.updatedAt) || 0;
-      db.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
-      db.bankStudy = normalizeBankStudyState(parsed.bankStudy);
-      db.studyEvents = Array.isArray(parsed.studyEvents)
+      loaded.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map(ensureRecordSchema).filter((x) => x && x.id !== (loaded.activeExam && loaded.activeExam.id)).slice(0, 30);
+      loaded.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
+      loaded.uiThemeVersion = 2;
+      loaded.updatedAt = Number(parsed.updatedAt) || 0;
+      loaded.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
+      loaded.bankStudy = normalizeBankStudyState(parsed.bankStudy);
+      loaded.studyEvents = Array.isArray(parsed.studyEvents)
         ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev) => ({
             id: String(ev.id || ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
             title: String(ev.title || '').trim(),
@@ -3295,28 +3299,201 @@
           })).filter((ev) => ev.title)
         : [];
       const cfg = parsed.srsConfig || {};
-      db.srsConfig = {
+      loaded.srsConfig = {
         preset: SRS_PRESETS[cfg.preset] ? cfg.preset : 'default',
         batchLimit: Math.min(100, Math.max(1, Number(cfg.batchLimit) || 15)),
         includeUncertain: cfg.includeUncertain !== false
       };
+      return loaded;
+    }
+
+    function applyLoadedDb(parsed) {
+      if (!parsed || typeof parsed !== 'object') return;
+      Object.assign(db, buildLoadedStudentDb(parsed, Array.isArray(db.bank) ? db.bank : []));
       applyTheme();
       updateBankBadge();
     }
 
-    function serializeStudentState() {
+    // Backup pessoal: construir e validar antes de tocar no estado da conta.
+    function validateBackup(value, mode) {
+      const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+      const arrays = ['history', 'activeExams', 'studyEvents'];
+      const maps = ['srs', 'srsConfig', 'bankStudy'];
+      const own = key => Object.hasOwn(value, key);
+      const fail = message => { throw new Error(message); };
+      if (!record(value) || (own('schemaVersion') && value.schemaVersion !== 1)) fail('Formato de backup incompatível.');
+      if (![...arrays, 'activeExam', 'srs', 'bankStudy'].some(own)) fail('Arquivo sem dados de backup reconhecíveis.');
+      if (mode === 'replace' && !['schemaVersion', ...arrays, ...maps, 'activeExam', 'theme', 'uiThemeVersion', 'updatedAt'].every(own))
+        fail('Backup incompleto para substituição. Utilize um backup pessoal completo ou mescle o arquivo.');
+      for (const key of arrays) if (own(key) && (!Array.isArray(value[key]) || !value[key].every(record))) fail('Coleção inválida: ' + key);
+      for (const key of maps) if (own(key) && !record(value[key])) fail('Registro inválido: ' + key);
+      if (own('activeExam') && value.activeExam !== null && !record(value.activeExam)) fail('Sessão ativa inválida.');
+      // Proibir chaves que possam alterar protótipos em normalização ou acesso posterior.
+      const queue = [value];
+      while (queue.length) {
+        const item = queue.pop();
+        for (const [key, child] of Object.entries(item)) {
+          if (['__proto__', 'constructor', 'prototype'].includes(key)) fail('Chave reservada no backup.');
+          if (child && typeof child === 'object') queue.push(child);
+        }
+      }
+      const ids = new Set();
+      for (const exam of [...(value.history || []), ...(value.activeExams || []), ...(value.activeExam ? [value.activeExam] : [])]) {
+        if (typeof exam.id !== 'string' || !exam.id || ids.has(exam.id) || !Array.isArray(exam.questions) || !exam.questions.length)
+          fail('Sessão inválida ou duplicada no backup.');
+        ids.add(exam.id);
+        if (mode === 'replace' && !['title','mode','timerType','countdownSec','hideDifficulty','currentIndex','answers','confirmed','eliminated','flagged','certainty','notes','errorCauses','timePerQ','elapsedSec','startedAt','finishedAt'].every(k => Object.hasOwn(exam,k)))
+          fail('Sessão incompleta no backup.');
+        if (exam.questions.some(q => !sanitizeQuestion(q))) fail('Questão inválida no backup.');
+        for (const key of ['answers','confirmed','eliminated','flagged','certainty','notes','errorCauses','timePerQ']) {
+          if (Object.hasOwn(exam,key) && !record(exam[key])) fail('Dados de sessão inválidos: ' + key);
+        }
+        if (exam.answers && Object.entries(exam.answers).some(([key, answer]) => !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= exam.questions.length || !LETTERS.includes(answer)))
+          fail('Resposta inválida no backup.');
+        if (exam.title !== undefined && typeof exam.title !== 'string') fail('Título de sessão inválido.');
+        if (exam.timePerQ && Object.values(exam.timePerQ).some(v => !Number.isFinite(v) || v < 0)) fail('Tempo de sessão inválido.');
+        if (exam.eliminated && Object.values(exam.eliminated).some(v => !record(v) || Object.values(v).some(flag => typeof flag !== 'boolean'))) fail('Alternativas eliminadas inválidas.');
+        for (const key of ['notes','errorCauses']) if (exam[key] && Object.values(exam[key]).some(v => typeof v !== 'string')) fail('Texto de sessão inválido.');
+      }
+      if ((value.activeExams || []).length > 30) fail('O backup excede o limite de 30 sessões salvas.');
+      const eventIds = new Set();
+      for (const ev of value.studyEvents || []) {
+        if (typeof ev.id !== 'string' || !ev.id || eventIds.has(ev.id) || typeof ev.title !== 'string' || !ev.title.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date))
+          fail('Compromisso inválido ou duplicado no backup.');
+        eventIds.add(ev.id);
+      }
+      for (const entry of Object.values(value.srs || {})) {
+        if (!record(entry) || ['streak','wrongCount','reviewsDone','intervalDays','lastReviewedAt','nextReviewAt'].some(k => !Number.isFinite(entry[k]) || entry[k] < 0) ||
+            typeof entry.mastered !== 'boolean') fail('Registro SRS inválido.');
+      }
+      for (const kind of ['favorites','review','consulted','errorArchive']) {
+        const map = value.bankStudy && value.bankStudy[kind];
+        if (mode === 'replace' && !Object.hasOwn(value.bankStudy, kind)) fail('Backup incompleto: ' + kind);
+        if (map === undefined) continue;
+        if (!record(map)) fail('Registro inválido: ' + kind);
+        for (const [key, entry] of Object.entries(map)) {
+          const field = kind === 'consulted' ? 'lastConsultedAt' : 'updatedAt';
+          if (!key || key.length > 240 || !record(entry) || !Number.isFinite(entry[field]) || entry[field] <= 0 ||
+              (kind === 'consulted' && (!Number.isInteger(entry.count) || entry.count < 1 || entry.count > 100000)) ||
+              (kind === 'errorArchive' && (!Number.isFinite(entry.lastReviewedAt) || entry.lastReviewedAt <= 0 || typeof entry.archived !== 'boolean')))
+            fail('Registro inválido: ' + kind);
+        }
+      }
+      if (mode === 'replace' && (!['light','dark'].includes(value.theme) || value.uiThemeVersion !== 2 ||
+          !Number.isFinite(value.updatedAt) || !Object.hasOwn(SRS_PRESETS, value.srsConfig.preset) ||
+          !Number.isInteger(value.srsConfig.batchLimit) || value.srsConfig.batchLimit < 1 || value.srsConfig.batchLimit > 100 ||
+          typeof value.srsConfig.includeUncertain !== 'boolean')) fail('Preferências inválidas no backup.');
+    }
+
+    function buildBackupCandidate(current, parsed, mode) {
+      validateBackup(parsed, mode);
+      const candidate = mode === 'replace'
+        ? buildLoadedStudentDb(parsed, current.bank)
+        : { ...JSON.parse(JSON.stringify(serializeStudentState(current))), bank: current.bank };
+      if (mode === 'merge') {
+        const existingIds = new Set(candidate.history.map((h) => h.id));
+        const currentOpenIds = new Set([candidate.activeExam, ...candidate.activeExams].filter(Boolean).map(x => x.id));
+        const existingEventIds = new Set((candidate.studyEvents || []).map((ev) => ev.id));
+        (parsed.studyEvents || []).forEach((ev) => {
+          if (ev && ev.id && !existingEventIds.has(ev.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))) {
+            existingEventIds.add(ev.id);
+            candidate.studyEvents.push({ ...ev, id: String(ev.id), title: String(ev.title || '').trim(), type: ['goal','law','exam'].includes(ev.type) ? ev.type : 'goal', date: String(ev.date), completed: Boolean(ev.completed) });
+          }
+        });
+        (parsed.history || []).forEach((h) => {
+          if (currentOpenIds.has(h.id)) throw new Error('Uma sessão concluída no backup ainda está aberta neste dispositivo. Resolva a sessão antes de mesclar.');
+          if (!existingIds.has(h.id)) { existingIds.add(h.id); candidate.history.push(ensureRecordSchema(h)); }
+        });
+        // Mescla sessões salvas sem substituir a sessão ativa local.
+        candidate.activeExams = Array.isArray(candidate.activeExams) ? candidate.activeExams : [];
+        const savedIds = new Set(candidate.activeExams.map((item) => item && item.id).filter(Boolean));
+        (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
+          if (existingIds.has(item.id)) return;
+          if (!item || typeof item !== 'object' || !item.id || savedIds.has(item.id) || item.id === (candidate.activeExam || {}).id) return;
+          if (candidate.activeExams.length >= 30) throw new Error('O backup excede o limite de 30 sessões salvas. Nenhuma alteração foi aplicada.');
+          savedIds.add(item.id);
+          candidate.activeExams.push(ensureRecordSchema(item));
+        });
+
+        // Restaura a sessão ativa do backup sem perder uma sessão ativa local.
+        if (parsed.activeExam && typeof parsed.activeExam === 'object') {
+          const importedActiveExam = ensureRecordSchema(parsed.activeExam);
+          const importedId = importedActiveExam && importedActiveExam.id;
+          const alreadyPresent = importedId && (savedIds.has(importedId) || importedId === (candidate.activeExam || {}).id);
+          if (importedActiveExam && importedId && !alreadyPresent && !existingIds.has(importedId)) {
+            if (!candidate.activeExam) {
+              candidate.activeExam = importedActiveExam;
+            } else if (candidate.activeExams.length < 30) {
+              savedIds.add(importedId);
+              candidate.activeExams.push(importedActiveExam);
+            } else {
+              throw new Error('O backup excede o limite de 30 sessões salvas. Nenhuma alteração foi aplicada.');
+            }
+          }
+        }
+
+        // Mescla cada entrada SRS, dando preferência à revisão mais recente.
+        const importedSrs = parsed.srs && typeof parsed.srs === 'object' && !Array.isArray(parsed.srs) ? parsed.srs : {};
+        Object.entries(importedSrs).forEach(([key, incoming]) => {
+          if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
+          const current = Object.hasOwn(candidate.srs, key) ? candidate.srs[key] : null;
+          const incomingAt = Number(incoming.lastReviewedAt) || 0;
+          const currentAt = Number(current && current.lastReviewedAt) || 0;
+          if (!current || incomingAt > currentAt) candidate.srs[key] = { ...incoming };
+        });
+
+        // Restaura preferências SRS válidas que acompanham o backup.
+        if (parsed.srsConfig && typeof parsed.srsConfig === 'object' && !Array.isArray(parsed.srsConfig)) {
+          const importedConfig = parsed.srsConfig;
+          const requestedBatch = Number(importedConfig.batchLimit);
+          candidate.srsConfig = {
+            preset: Object.hasOwn(SRS_PRESETS, importedConfig.preset) ? importedConfig.preset : candidate.srsConfig.preset,
+            batchLimit: Number.isFinite(requestedBatch)
+              ? Math.min(100, Math.max(1, Math.round(requestedBatch)))
+              : candidate.srsConfig.batchLimit,
+            includeUncertain: typeof importedConfig.includeUncertain === 'boolean'
+              ? importedConfig.includeUncertain
+              : candidate.srsConfig.includeUncertain
+          };
+        }
+
+        const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
+        candidate.bankStudy = mergeBackupBankStudy(candidate.bankStudy, importedBankStudy);
+        // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
+        candidate.history.sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')));
+      }
+      candidate.updatedAt = Math.max(Date.now(), (current.updatedAt || 0) + 1);
+      const payload = serializeStudentState(candidate);
+      if (syncCore.measureJsonBytes(payload) > MAX_STUDENT_STATE_BYTES) throw new Error('O estado resultante excede 8 MiB.');
+      return candidate;
+    }
+
+    function commitBackupCandidate(candidate) {
+      // A atualização atômica do item de cache precisa funcionar antes da troca de estado.
+      if (!userStorageKey) throw new Error('Cache da conta indisponível.');
+      localStorage.setItem(userStorageKey, JSON.stringify({
+        __estudoCache: true, revision: stateRevision, pending: true,
+        data: serializeStudentState(candidate), syncConflict: null, savedAt: new Date().toISOString()
+      }));
+      db = candidate;
+      hasPendingCloudSync = true;
+      clearTimeout(localDebounceTimer);
+      clearTimeout(saveDebounceTimer);
+    }
+
+    function serializeStudentState(source = db) {
       return {
         schemaVersion: 1,
-        history: db.history,
-        activeExam: db.activeExam,
-        activeExams: db.activeExams,
-        theme: db.theme,
+        history: source.history,
+        activeExam: source.activeExam,
+        activeExams: source.activeExams,
+        theme: source.theme,
         uiThemeVersion: 2,
-        updatedAt: db.updatedAt,
-        srs: db.srs,
-        srsConfig: db.srsConfig,
-        studyEvents: db.studyEvents,
-        bankStudy: db.bankStudy
+        updatedAt: source.updatedAt,
+        srs: source.srs,
+        srsConfig: source.srsConfig,
+        studyEvents: source.studyEvents,
+        bankStudy: source.bankStudy
       };
     }
 
@@ -7481,23 +7658,6 @@
         showToast('Backup exportado com sucesso!');
       });
 
-      // Valida o envelope antes de permitir qualquer alteração no estado pessoal.
-      const validateBackup = (value, mode) => {
-        const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-        const arrays = ['history', 'activeExams', 'studyEvents'];
-        const maps = ['srs', 'srsConfig', 'bankStudy'];
-        if (!record(value) || (Object.hasOwn(value, 'schemaVersion') && value.schemaVersion !== 1)) throw new Error('Formato de backup incompatível.');
-        if (!['history', 'activeExams', 'activeExam', 'studyEvents', 'srs', 'bankStudy'].some(k => Object.hasOwn(value,k))) throw new Error('Arquivo sem dados de backup reconhecíveis.');
-        if (mode === 'replace' && (!Array.isArray(value.history) || !Object.hasOwn(value,'activeExam'))) throw new Error('Backup incompleto para substituição. Utilize um backup pessoal completo.');
-        for (const key of arrays) {
-          if (Object.hasOwn(value,key) && (!Array.isArray(value[key]) || !value[key].every(record))) throw new Error('Coleção inválida: ' + key);
-        }
-        for (const key of maps) {
-          if (Object.hasOwn(value,key) && !record(value[key])) throw new Error('Registro inválido: ' + key);
-        }
-        if (Object.hasOwn(value,'activeExam') && value.activeExam !== null && !record(value.activeExam)) throw new Error('Sessão ativa inválida.');
-      };
-
       const bfi = $('backupFileInput');
       let backupOwner = null;
       const canModifyBackup = () => {
@@ -7507,7 +7667,7 @@
         }
         return true;
       };
-      const captureBackupOwner = () => ({ id: activeUser.id, generation: authGeneration });
+      const captureBackupOwner = () => ({ id: activeUser.id, generation: authGeneration, updatedAt: db.updatedAt, revision: stateRevision });
       const isBackupOwner = owner => Boolean(owner && activeUser && owner.id === activeUser.id && owner.generation === authGeneration);
       $('btnImportBackupMerge').addEventListener('click', () => {
         if (!canModifyBackup()) return;
@@ -7516,7 +7676,7 @@
       $('btnImportBackupReplace').addEventListener('click', async () => {
         if (!canModifyBackup()) return;
         const owner = captureBackupOwner();
-        if (!(await showConfirmModal('Restaurar backup', 'Substituir TODOS os dados atuais pelo arquivo de backup?', 'Substituir', true))) return;
+        if (!(await showConfirmModal('Restaurar backup', 'Substituir TODOS os dados pessoais atuais pelo arquivo de backup completo? Exporte o progresso atual antes de continuar.', 'Substituir', true))) return;
         if (!isBackupOwner(owner) || !canModifyBackup()) return;
         backupOwner = owner;
         backupImportMode = 'replace';
@@ -7531,89 +7691,29 @@
         backupOwner = null;
         if (!file || !isBackupOwner(owner) || !canModifyBackup()) return;
         try {
+          // O arquivo exportado é formatado; limite bruto separado do estado compacto.
+          if (file.size > 32 * 1024 * 1024) throw new Error('Arquivo de backup muito grande.');
           const parsed = JSON.parse(await file.text());
           if (!isBackupOwner(owner) || !canModifyBackup()) return;
-          validateBackup(parsed, mode);
-          let omittedSavedSessions = 0;
-
-          if (mode === 'replace') {
-            applyLoadedDb(parsed);
-          } else {
-            const existingIds = new Set(db.history.map((h) => h.id));
-            const existingEventIds = new Set((db.studyEvents || []).map((ev) => ev.id));
-            (parsed.studyEvents || []).forEach((ev) => {
-              if (ev && ev.id && !existingEventIds.has(ev.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))) {
-                existingEventIds.add(ev.id);
-                db.studyEvents.push({ ...ev, id: String(ev.id), title: String(ev.title || '').trim(), type: ['goal','law','exam'].includes(ev.type) ? ev.type : 'goal', date: String(ev.date), completed: Boolean(ev.completed) });
-              }
-            });
-            (parsed.history || []).forEach((h) => {
-              if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
-            });
-            // Mescla sessões salvas sem substituir a sessão ativa local.
-            db.activeExams = Array.isArray(db.activeExams) ? db.activeExams : [];
-            const savedIds = new Set(db.activeExams.map((item) => item && item.id).filter(Boolean));
-            (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
-              if (!item || typeof item !== 'object' || !item.id || savedIds.has(item.id) || item.id === (db.activeExam || {}).id) return;
-              if (db.activeExams.length >= 30) { omittedSavedSessions++; return; }
-              savedIds.add(item.id);
-              db.activeExams.push(ensureRecordSchema(item));
-            });
-
-            // Restaura a sessão ativa do backup sem perder uma sessão ativa local.
-            if (parsed.activeExam && typeof parsed.activeExam === 'object') {
-              const importedActiveExam = ensureRecordSchema(parsed.activeExam);
-              const importedId = importedActiveExam && importedActiveExam.id;
-              const alreadyPresent = importedId && (savedIds.has(importedId) || importedId === (db.activeExam || {}).id);
-              if (importedActiveExam && importedId && !alreadyPresent) {
-                if (!db.activeExam) {
-                  db.activeExam = importedActiveExam;
-                } else if (db.activeExams.length < 30) {
-                  savedIds.add(importedId);
-                  db.activeExams.push(importedActiveExam);
-                } else {
-                  omittedSavedSessions++;
-                }
-              }
-            }
-
-            // Mescla cada entrada SRS, dando preferência à revisão mais recente.
-            const importedSrs = parsed.srs && typeof parsed.srs === 'object' && !Array.isArray(parsed.srs) ? parsed.srs : {};
-            Object.entries(importedSrs).forEach(([key, incoming]) => {
-              if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
-              const current = db.srs && db.srs[key];
-              const incomingAt = Number(incoming.lastReviewedAt) || 0;
-              const currentAt = Number(current && current.lastReviewedAt) || 0;
-              if (!current || incomingAt > currentAt) db.srs[key] = { ...incoming };
-            });
-
-            // Restaura preferências SRS válidas que acompanham o backup.
-            if (parsed.srsConfig && typeof parsed.srsConfig === 'object' && !Array.isArray(parsed.srsConfig)) {
-              const importedConfig = parsed.srsConfig;
-              const requestedBatch = Number(importedConfig.batchLimit);
-              db.srsConfig = {
-                preset: SRS_PRESETS[importedConfig.preset] ? importedConfig.preset : db.srsConfig.preset,
-                batchLimit: Number.isFinite(requestedBatch)
-                  ? Math.min(100, Math.max(1, Math.round(requestedBatch)))
-                  : db.srsConfig.batchLimit,
-                includeUncertain: typeof importedConfig.includeUncertain === 'boolean'
-                  ? importedConfig.includeUncertain
-                  : db.srsConfig.includeUncertain
-              };
-            }
-
-            const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
-            db.bankStudy = mergeBackupBankStudy(db.bankStudy, importedBankStudy);
-            // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
-            db.history.sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')));
-          }
-          persistDb(true);
-          refreshCurrentView();
-          showToast(typeof omittedSavedSessions !== 'undefined' && omittedSavedSessions > 0
-            ? `Backup restaurado. ${omittedSavedSessions} sessão(ões) não foram importadas porque o limite de 30 sessões salvas foi atingido.`
-            : 'Backup restaurado com sucesso!');
+          if (saveInFlight || (mode === 'replace' && (hasPendingCloudSync || owner.updatedAt !== db.updatedAt || owner.revision !== stateRevision)))
+            throw new Error('O progresso mudou ou está sendo sincronizado. Aguarde e selecione o backup novamente.');
+          const candidate = buildBackupCandidate(db, parsed, mode);
+          commitBackupCandidate(candidate);
         } catch (err) {
-          showToast('Erro ao restaurar backup: ' + err.message);
+          showToast('Backup não aplicado: ' + err.message);
+          return;
+        }
+        try {
+          pushStudentState();
+          applyTheme();
+          updateBankBadge();
+          refreshCurrentView();
+          showToast(mode === 'merge'
+            ? 'Backup mesclado neste dispositivo. Sessões e compromissos existentes foram mantidos; acompanhe a sincronização no cabeçalho.'
+            : 'Backup aplicado neste dispositivo. A sincronização da conta está indicada no cabeçalho.');
+        } catch (err) {
+          console.warn('Backup gravado no cache, falha ao atualizar a interface:', err);
+          showToast('Backup salvo neste dispositivo. Recarregue para verificar a sincronização.');
         }
       });
 
