@@ -2110,6 +2110,17 @@
     .weekly-performance-bars { height:96px; }
   }
 
+
+  .solve-setup-heading { margin:0 0 15px; }
+  .solve-setup-heading h2 { font-size:1.15rem; }
+  .bank-gabarito-row { display:flex; align-items:center; justify-content:space-between; gap:12px 18px; flex-wrap:wrap; margin:-3px 0 16px; padding:10px 13px; border:1px solid var(--border-soft); border-radius:10px; background:var(--surface); }
+  #bankGabaritoDist { min-width:0; flex:1 1 420px; margin:0 !important; }
+  #bankGabaritoDist strong { margin-right:6px; }
+  .bank-gabarito-row > .btn { flex:none; white-space:nowrap; }
+  [data-theme="light"] .bank-gabarito-row { background:#f8faf8; border-color:#d8e1da; }
+  [data-theme="light"] .solve-setup-heading { background:#fff; }
+  @media(max-width:620px) { .bank-gabarito-row { align-items:stretch; flex-direction:column; } #bankGabaritoDist { flex-basis:auto; line-height:1.9; } .bank-gabarito-row > .btn { width:100%; } .solve-setup-heading { padding:14px; } }
+
 </style>
 </head>
 <body>
@@ -2283,22 +2294,15 @@
 
     <!-- ==================== VIEW: SOLVE SETUP ==================== -->
     <section id="view-solve" class="hidden">
-      <div class="page-head app-page-head">
-        <div><div class="eyebrow">PRÁTICA DELIBERADA</div><h1>Resolver questões</h1><p class="page-description">Acesse os materiais publicados e escolha as questões para sua próxima sessão.</p></div>
+      <div class="solve-setup-intro solve-setup-heading">
+        <div><h2>Biblioteca e simulados</h2><p>Consulte os materiais publicados, pesquise questões e monte sessões de estudo em um único espaço. A publicação e a edição continuam restritas à administração.</p></div>
       </div>
       <div id="solveActiveCard" class="card solve-active-card hidden">
         <div><div class="home-card-eyebrow">SESSÃO EM ANDAMENTO</div><h2 id="solveActiveTitle">Simulado em andamento</h2><p id="solveActiveMeta" class="home-card-copy"></p></div>
         <div class="home-card-actions"><button class="btn btn-primary" id="btnSolveResume">Continuar sessão →</button><button class="btn btn-soft-danger" id="btnSolveDiscard">Descartar sessão</button></div>
       </div>
-      <div class="card" style="margin-bottom:1rem;"><div class="card-title"><span>Sessões interrompidas</span><span class="badge badge-topic">Até 30 sessões salvas</span></div><div id="savedExamList" class="saved-exam-list"></div></div>
+      <div class="card saved-exams-card hidden" id="savedExamsCard" style="margin-bottom:1rem;"><div class="card-title"><span>Sessões interrompidas</span><span class="badge badge-topic">Até 30 sessões salvas</span></div><div id="savedExamList" class="saved-exam-list"></div></div>
 
-      <div class="solve-setup-intro">
-        <div>
-          <h2>Biblioteca e simulados</h2>
-          <p>Consulte os materiais publicados, pesquise questões e monte sessões de estudo em um único espaço. A publicação e a edição continuam restritas à administração.</p>
-        </div>
-        <button class="btn btn-primary" id="btnOpenBankFromSolve" type="button">Ir para montagem do simulado ↓</button>
-      </div>
       <div class="hidden" id="legacySolveLibraryHooks" aria-hidden="true">
         <span id="solveLibraryCount">Biblioteca</span>
         <div id="solveMaterialsPreview"></div>
@@ -2306,6 +2310,10 @@
       </div>
       <div id="bankWorkspace">
       <div class="grid-4" style="margin-bottom:1rem;" id="bankKpis"></div>
+      <div class="bank-gabarito-row" id="bankGabaritoRow">
+        <div id="bankGabaritoDist" aria-live="polite"></div>
+        <button class="btn btn-primary" id="btnOpenBankFromSolve" type="button">Ir para montagem do simulado ↓</button>
+      </div>
       <section class="card bank-builder-card" id="bankBuilderCard">
         <div class="card-title"><span>Montar simulado</span><span class="badge badge-topic" id="bankBuilderManualCount">0 questões selecionadas manualmente</span></div>
         <p class="text-muted bank-builder-intro">Escolha os materiais e configure a bateria. Também é possível adicionar questões individualmente no Banco geral abaixo.</p>
@@ -4852,12 +4860,15 @@
           $('solveActiveMeta').textContent = `${answeredNow} de ${ex.questions.length} questões respondidas · ${ex.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · ${formatTime(ex.elapsedSec || 0)}`;
         }
       }
+      const interruptedSessions = Array.isArray(db.activeExams) ? db.activeExams : [];
+      const savedCard = $('savedExamsCard');
+      if (savedCard) savedCard.classList.toggle('hidden', interruptedSessions.length === 0);
       const host = $('savedExamList');
       if (host) {
-        host.innerHTML = db.activeExams.length ? db.activeExams.map((item) => {
+        host.innerHTML = interruptedSessions.length ? interruptedSessions.map((item) => {
           const answered = Object.keys(item.answers || {}).length;
           return `<article class="card saved-exam-item"><div><div class="home-card-eyebrow">SESSÃO INTERROMPIDA</div><h3>${escapeHtml(item.title || 'Simulado')}</h3><p class="home-card-copy">${answered} de ${(item.questions || []).length} respondidas · ${item.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · Tempo acumulado: ${formatTime(item.elapsedSec || 0)}</p></div><div class="home-card-actions"><button class="btn btn-primary" data-resume-saved-exam="${escapeHtml(item.id)}" ${ex ? 'disabled title="Interrompa a sessão atual antes de retomar outra."' : ''}>Retomar</button><button class="btn btn-soft-danger" data-delete-saved-exam="${escapeHtml(item.id)}">Excluir</button></div></article>`;
-        }).join('') : '<p class="text-muted">Nenhuma sessão interrompida.</p>';
+        }).join('') : '';
       }
       renderSolveLibraryPreview();
       renderBankView();
@@ -6992,7 +7003,10 @@
       $('btnHomeOpenCalendar').addEventListener('click', () => showView('plan'));
       $('btnHomeOpenPerformance').addEventListener('click', () => showView('analytics'));
       $('btnHomeStartReview').addEventListener('click', startSrsBattery);
-      $('btnOpenBankFromSolve').addEventListener('click', () => { const target = $('bankWorkspace'); if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      $('btnOpenBankFromSolve').addEventListener('click', () => {
+        const target = $('bankBuilderCard');
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
       $('btnSolveResume').addEventListener('click', () => {
         if (!db.activeExam) return;
         showView('exam');
