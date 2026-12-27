@@ -1987,6 +1987,76 @@
     [data-theme="light"] .bank-manual-add-button.btn-soft-danger { color:#783b36; background:#f8e9e7; border-color:#dfb4ae; }
     .bank-manual-selection-bar .btn:disabled { opacity:.5; }
 
+  
+    #resSubtabs {
+      display:grid;
+      grid-template-columns:repeat(4,minmax(0,1fr));
+      gap:8px;
+      padding:10px;
+      margin:-2px -2px 16px;
+      border:1px solid var(--border);
+      border-radius:12px;
+      background:var(--surface-2);
+    }
+    #resSubtabs .subtab {
+      min-height:54px;
+      padding:10px 12px;
+      border:1px solid var(--border);
+      border-bottom:1px solid var(--border);
+      border-radius:9px;
+      background:var(--surface);
+      color:var(--text-muted);
+      font-size:.79rem;
+      line-height:1.35;
+      font-weight:650;
+      white-space:normal;
+      transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease;
+    }
+    #resSubtabs .subtab:hover { background:var(--surface-2); border-color:var(--primary); color:var(--text); }
+    #resSubtabs .subtab.active {
+      color:var(--primary);
+      background:var(--primary-soft);
+      border-color:var(--primary);
+      border-bottom-color:var(--primary);
+      box-shadow:inset 0 0 0 1px var(--primary);
+      font-weight:800;
+    }
+    [data-theme="light"] #resSubtabs { background:#f0f4f0; border-color:#d5dfd7; }
+    [data-theme="light"] #resSubtabs .subtab { background:#fff; border-color:#d4ddd6; color:#44554a; }
+    [data-theme="light"] #resSubtabs .subtab.active { background:#e4efe6; color:#244b31; border-color:#779b80; }
+    [data-theme="dark"] #resSubtabs { background:#171d1a; border-color:#303a34; }
+    [data-theme="dark"] #resSubtabs .subtab { background:#202723; border-color:#39433d; color:#c3cdc6; }
+    [data-theme="dark"] #resSubtabs .subtab.active { background:#304239; border-color:#9bb6a2; color:#edf6ef; }
+    .bank-general-exposure-cut { margin-top:13px; }
+    .bank-general-exposure-rule { height:1px; background:var(--border); margin-bottom:13px; }
+    .bank-general-exposure-control { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); }
+    .bank-general-exposure-control > div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+    .bank-general-exposure-control strong { color:var(--text); font-size:.82rem; }
+    .bank-general-exposure-control span { color:var(--text-muted); font-size:.74rem; line-height:1.45; }
+    .bank-general-exposure-control .btn { flex:none; min-width:170px; }
+    .analytics-insights-card { margin-bottom:1rem; }
+    .analytics-insights-heading { display:flex; justify-content:space-between; align-items:center; gap:16px; }
+    .analytics-insights-heading h2 { font-size:1rem; margin:0; }
+    .analytics-insights-heading p { font-size:.78rem; color:var(--text-muted); margin:5px 0 0; }
+    .analytics-insights-heading .btn { flex:none; }
+    .performance-analysis-content { margin-top:15px; border-top:1px solid var(--border); padding-top:15px; }
+    .performance-analysis-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+    .performance-analysis-item { min-width:0; border:1px solid var(--border); background:var(--surface-2); border-radius:10px; padding:13px; }
+    .performance-analysis-item h3 { font-size:.78rem; margin:0 0 7px; color:var(--text); }
+    .performance-analysis-item p { font-size:.76rem; color:var(--text-muted); line-height:1.55; margin:0; }
+    .performance-analysis-priority { margin-top:12px; padding:12px 14px; border-radius:9px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-size:.79rem; line-height:1.6; }
+    @media(max-width:760px) {
+      #resSubtabs { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+      #resSubtabs .subtab { min-height:50px; font-size:.74rem; padding:9px 8px; }
+      .performance-analysis-grid { grid-template-columns:1fr; }
+    }
+    @media(max-width:560px) {
+      .bank-general-exposure-control { align-items:stretch; flex-direction:column; }
+      .bank-general-exposure-control .btn { width:100%; }
+      .analytics-insights-heading { align-items:stretch; flex-direction:column; }
+      .analytics-insights-heading .btn { width:100%; }
+    }
+
   </style>
 </head>
 <body>
@@ -2378,6 +2448,11 @@
       </div>
       <div class="grid-4 analytics-kpis" id="globalKpis" style="margin-bottom:1rem;"></div>
 
+      <section class="card analytics-insights-card" aria-labelledby="performanceAnalysisTitle">
+        <div class="analytics-insights-heading"><div><h2 id="performanceAnalysisTitle">Análise dos resultados</h2><p>Uma leitura interpretativa do histórico, dos tópicos e dos níveis de dificuldade.</p></div><button class="btn btn-primary" id="btnAnalyzePerformance" type="button">Analisar resultados</button></div>
+        <div id="performanceAnalysisPanel" class="hidden" aria-live="polite"></div>
+      </section>
+
       <div class="analytics-main-grid">
         <div class="card analytics-chart-card">
           <div class="card-title"><div><span>Evolução dos acertos</span><div class="analytics-card-subtitle">Comparação semanal · acertos e erros</div></div><span class="period-label">Últimas 4 semanas</span></div>
@@ -2707,6 +2782,8 @@
     let errorNotebookExpanded = new Set();
     let bankManualSelection = new Set();
     let bankExplorerSearchTimer = null;
+    let bankGeneralExpanded = false;
+    let performanceAnalysisVisible = false;
     let questionHistoryStatsCache = null;
     let questionHistoryStatsSource = null;
     let questionHistoryStatsLength = -1;
@@ -4935,8 +5012,9 @@
         '<div class="form-group"><label class="form-label" for="bankExplorerTopic">Tópico</label><select class="select" id="bankExplorerTopic"><option value="">Todos os tópicos</option>' + topics.map(t=>'<option value="' + escapeHtml(t) + '" ' + (bankExplorerTopic===t?'selected':'') + '>' + escapeHtml(t) + '</option>').join('') + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerDifficulty">Dificuldade</label><select class="select" id="bankExplorerDifficulty"><option value="">Todas</option>' + difficultyOptions.map(d=>'<option value="' + d + '" ' + (bankExplorerDifficulty===d?'selected':'') + '>' + d + '</option>').join('') + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerPersonalFilter">Meu estudo</label><select class="select" id="bankExplorerPersonalFilter"><option value="">Todas as questões</option><option value="favorites" ' + (bankExplorerPersonalFilter==='favorites'?'selected':'') + '>Favoritas</option><option value="review" ' + (bankExplorerPersonalFilter==='review'?'selected':'') + '>Para revisar</option><option value="consulted" ' + (bankExplorerPersonalFilter==='consulted'?'selected':'') + '>Já consultadas</option><option value="unseen" ' + (bankExplorerPersonalFilter==='unseen'?'selected':'') + '>Ainda não consultadas</option><option value="selected" ' + (bankExplorerPersonalFilter==='selected'?'selected':'') + '>Selecionadas para o simulado</option></select></div></div>';
-      html += '<div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">' + filtered.length + ' de ' + allQuestions.length + ' questões · ' + (filtered.length?'Exibindo ' + (start+1) + '–' + Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length):'Nenhum resultado') + '</span><label class="text-muted" style="font-size:11px;">' + BANK_EXPLORER_PAGE_SIZE + ' por página</label></div>';
-      html += '<div class="bank-origin-detail-list" style="margin-top:10px;">';
+      html += '<div class="bank-explorer-pagination bank-general-result-count"><span class="text-muted" style="font-size:11px;">' + filtered.length + ' de ' + allQuestions.length + ' questões correspondem aos filtros' + (bankGeneralExpanded && filtered.length ? ' · Exibindo ' + (start+1) + '–' + Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length) : '') + '</span><label class="text-muted" style="font-size:11px;">' + BANK_EXPLORER_PAGE_SIZE + ' por página</label></div>';
+      html += '<div class="bank-general-exposure-cut"><div class="bank-general-exposure-rule"></div><div class="bank-general-exposure-control"><div><strong>' + (bankGeneralExpanded ? 'Listagem de questões aberta' : 'Questões ocultas para reduzir a poluição visual') + '</strong><span>' + (bankGeneralExpanded ? 'A listagem pode ser recolhida a qualquer momento.' : 'Os filtros e a seleção manual permanecem disponíveis. Exiba as questões quando desejar consultá-las.') + '</span></div><button class="btn btn-primary btn-sm" type="button" data-toggle-bank-questions aria-expanded="' + (bankGeneralExpanded?'true':'false') + '">' + (bankGeneralExpanded ? 'Ocultar questões' : 'Exibir questões (' + filtered.length + ')') + '</button></div></div>';
+      if (bankGeneralExpanded) html += '<div class="bank-origin-detail-list" style="margin-top:10px;">';
       html += visible.map((q,index)=>{
         const id=bankStudyQuestionKey(q), expanded=bankExplorerExpanded.has(id), revealed=bankExplorerRevealed.has(id), manual=bankManualSelection.has(id);
         const letters=['A','B','C','D','E'];
@@ -4969,9 +5047,11 @@
         }
         return card+'</article>';
       }).join('') || '<p class="text-muted" style="font-size:12px;padding:12px;">Nenhuma questão corresponde aos filtros selecionados.</p>';
-      html+='</div><div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">Página ' + bankExplorerPage + ' de ' + totalPages + '</span><div class="bank-explorer-pagination-controls">' +
-        '<button class="btn btn-sm" type="button" data-explorer-page="prev" ' + (bankExplorerPage<=1?'disabled':'') + '>Anterior</button>' +
-        '<button class="btn btn-sm" type="button" data-explorer-page="next" ' + (bankExplorerPage>=totalPages?'disabled':'') + '>Próxima</button></div></div>';
+      if (bankGeneralExpanded) {
+        html += '</div><div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">Página ' + bankExplorerPage + ' de ' + totalPages + '</span><div class="bank-explorer-pagination-controls">' +
+          '<button class="btn btn-sm" type="button" data-explorer-page="prev" ' + (bankExplorerPage<=1?'disabled':'') + '>Anterior</button>' +
+          '<button class="btn btn-sm" type="button" data-explorer-page="next" ' + (bankExplorerPage>=totalPages?'disabled':'') + '>Próxima</button></div></div>';
+      }
       host.innerHTML=html;
       const allButton=panel.querySelector('[data-explorer-all]');
       if(allButton)allButton.classList.toggle('hidden',!origin);
@@ -6416,12 +6496,18 @@
         if (head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); head.click(); }
       });
       $('bankOriginQuestionsPanel').addEventListener('click', (e) => {
+        if (e.target.closest('[data-toggle-bank-questions]')) {
+          bankGeneralExpanded = !bankGeneralExpanded;
+          renderBankOriginQuestions(selectedBankOrigin);
+          return;
+        }
         if (e.target.closest('[data-explorer-all]')) {
           bankExplorerPage = 1;
           bankExplorerSearch = '';
           bankExplorerTopic = '';
           bankExplorerDifficulty = '';
           bankExplorerPersonalFilter = '';
+          bankGeneralExpanded = false;
           renderBankOriginQuestions(null);
           return;
         }
