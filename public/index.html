@@ -2864,9 +2864,11 @@
     let userStorageKey = null;
     let isAdmin = false;
     let stateRevision = 0;
+    let confirmedMergeBase = null;
     let authMode = 'login';
     let authGeneration = 0;
     let authQueue = Promise.resolve();
+    let authPendingCount = 0;
     let hydratedUserId = null;
     let libraryCacheKey = 'estudo_library_cache_v1';
 
@@ -3572,8 +3574,22 @@
         `${eventCount} compromisso(s)`, `Alteração: ${dateSummary}`].join(' · ');
     }
 
+    function rememberConfirmedMergeBase(state, revision) {
+      if (!activeUser || !Number.isSafeInteger(revision) || revision < 0 || !state || typeof state !== 'object') {
+        confirmedMergeBase = null;
+        return;
+      }
+      confirmedMergeBase = { ownerId: activeUser.id, revision, data: JSON.parse(JSON.stringify(state)) };
+    }
+
+    function mergeBaseForRevision(revision) {
+      return activeUser && confirmedMergeBase && confirmedMergeBase.ownerId === activeUser.id &&
+        confirmedMergeBase.revision === revision ? confirmedMergeBase.data : null;
+    }
+
     function mergeIndependentStudentVersions(localState, cloudState) {
-      return syncCore.mergeIndependentStudentVersions(localState, cloudState, Object.keys(SRS_PRESETS));
+      const base = pendingSyncConflict ? mergeBaseForRevision(Number(pendingSyncConflict.localRevision) || 0) : null;
+      return syncCore.mergeIndependentStudentVersions(localState, cloudState, base, Object.keys(SRS_PRESETS));
     }
 
     function showSyncConflictModal(canResolve = true) {
@@ -3615,6 +3631,7 @@
     let stateSizeWarningShown = false;
 
     function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true) {
+      $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
       pendingSyncConflict = {
         remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
         remoteRevision: Number(remoteRevision) || 0,
@@ -3674,13 +3691,13 @@
     }
 
     async function attemptAutomaticSyncMerge() {
-      if (syncConflictMergeInFlight || !pendingSyncConflict || !activeUser || !navigator.onLine || !cloudStale) return;
+      if (syncConflictMergeInFlight || !pendingSyncConflict?.canResolve || !activeUser || !navigator.onLine || !cloudStale) return;
       syncConflictMergeInFlight = true;
       try {
         if (saveInFlightPromise) {
           try { await saveInFlightPromise; } catch (_) {}
         }
-        if (!pendingSyncConflict || !activeUser || !navigator.onLine || !cloudStale) return;
+        if (!pendingSyncConflict?.canResolve || !activeUser || !navigator.onLine || !cloudStale) return;
         const localSnapshot = serializeStudentState();
         const merge = mergeIndependentStudentVersions(localSnapshot, pendingSyncConflict.remoteData || {});
         if (!merge.ok) {
@@ -3750,6 +3767,7 @@
         const finalState = result.latest_data || (rpcChoice === 'cloud' ? (conflict.remoteData || {}) : (finalData || localSnapshot));
         applyLoadedDb(finalState);
         stateRevision = Number(result.revision) || remoteRevision;
+        rememberConfirmedMergeBase(finalState, stateRevision);
         pendingSyncConflict = null;
         hasPendingCloudSync = false;
         cloudStale = false;
@@ -3832,6 +3850,7 @@
         }
         applyLoadedDb(result.state_data || {});
         stateRevision = Number(result.revision) || stateRevision;
+        rememberConfirmedMergeBase(result.state_data || {}, stateRevision);
         pendingSyncConflict = null;
         hasPendingCloudSync = false;
         cloudStale = false;
@@ -3868,12 +3887,14 @@
             const localRevision = Number(cached.revision) || 0;
             registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true);
           } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
+            rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             applyLoadedDb(cached.data); stateRevision = remoteRevision;
             hasPendingCloudSync = true; cloudStale = false; cloudReady = true;
             pendingSyncConflict = null;
             writeLocalNow(); await pushStudentState();
           } else {
             applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
+            rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
             writeLocalNow(); setSyncPill('synced', 'Sincronizado');
           }
@@ -3881,6 +3902,7 @@
           const initial = cached && cached.data ? cached.data : null;
           if (initial) applyLoadedDb(initial); else applyLoadedDb({});
           stateRevision = 0; cloudStale = false; cloudReady = true;
+          rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
           if (hasStudentData(initial)) {
             hasPendingCloudSync = true; writeLocalNow(); await pushStudentState();
           } else {
@@ -3895,6 +3917,7 @@
         console.warn('Falha ao carregar dados da conta:', err);
         if (cached && cached.data) {
           applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
+          if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict) rememberConfirmedMergeBase(cached.data, stateRevision);
           hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
           if (cached.syncConflict) {
             pendingSyncConflict = {
@@ -3939,7 +3962,7 @@
             if (!activeUser || activeUser.id !== ownerId || !cloudReady || cloudStale) return;
             const sentVersion = db.updatedAt;
             const expectedRevision = stateRevision;
-            const payload = serializeStudentState();
+            const payload = JSON.parse(JSON.stringify(serializeStudentState()));
             const payloadBytes = syncCore.measureJsonBytes(payload);
             if (payloadBytes > MAX_STUDENT_STATE_BYTES) {
               hasPendingCloudSync = true;
@@ -3987,8 +4010,10 @@
               }
               return;
             }
-            if (!result || result.ok !== true) throw new Error('Resposta inesperada ao salvar os dados.');
-            stateRevision = Number(result.revision) || stateRevision;
+            if (!result || result.ok !== true || !Number.isSafeInteger(Number(result.revision)) || Number(result.revision) !== expectedRevision + 1)
+              throw new Error('Resposta inesperada ao salvar os dados.');
+            stateRevision = Number(result.revision);
+            rememberConfirmedMergeBase(payload, stateRevision);
             cloudSyncFailed = false;
             lastSentVersion = sentVersion;
             if (saveQueued || db.updatedAt !== sentVersion) {
@@ -4127,7 +4152,7 @@
       db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
         studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
-      currentResultId = null; stateRevision = 0; hydratedUserId = null;
+      currentResultId = null; stateRevision = 0; hydratedUserId = null; confirmedMergeBase = null;
       pendingSyncConflict = null;
       $('syncConflictModal')?.classList.add('hidden');
       cloudReady = false; cloudStale = false; hasPendingCloudSync = false; cloudSyncFailed = false; saveQueued = false;
@@ -4177,11 +4202,19 @@
     }
 
     function handleAuthSession(session, eventName = '') {
+      // Eventos de manutenção de uma sessão hidratada não iniciam nova hidratação
+      // nem invalidam uma consulta em curso. Transições de identidade continuam na fila.
+      if (!authPendingCount && ['TOKEN_REFRESHED','SIGNED_IN','USER_UPDATED'].includes(eventName) &&
+          session?.user && activeUser?.id === session.user.id && hydratedUserId === session.user.id && authMode !== 'recovery') {
+        activeUser = session.user;
+        return Promise.resolve(true);
+      }
       const generation = ++authGeneration;
+      authPendingCount++;
       authQueue = authQueue.catch((err) => console.warn('Falha anterior na fila de autenticação:', err)).then(() => {
         if (generation !== authGeneration) return false;
         return processAuthSession(session, eventName, generation);
-      });
+      }).finally(() => { authPendingCount--; });
       return authQueue;
     }
 
@@ -4207,7 +4240,10 @@
         return true;
       }
       const user = session.user;
-      if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && cloudReady) return true;
+      if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && authMode !== 'recovery') {
+        activeUser = user;
+        return true;
+      }
       if (!activeUser || activeUser.id !== user.id) {
         const previousCacheKey = userStorageKey;
         if (previousCacheKey && !hasPendingCloudSync && !cloudStale) {
@@ -5534,7 +5570,7 @@
       timerCloudPersistCounter = 0;
       updateTimerDisplay();
       timerInterval = setInterval(() => {
-        if (!db.activeExam || timerPaused) {
+        if (!db.activeExam || timerPaused || cloudStale || pendingSyncConflict) {
           lastTickTs = Date.now();
           return;
         }
@@ -5566,7 +5602,6 @@
               if (timerCloudPersistCounter >= 30) {
                 timerCloudPersistCounter = 0;
                 if (cloudReady && !cloudStale) pushStudentState();
-                else if (!cloudReady) loadFromCloud();
               }
             }
           }

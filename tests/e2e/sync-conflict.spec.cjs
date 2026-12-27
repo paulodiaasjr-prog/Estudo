@@ -183,7 +183,7 @@ async function run(browser, choice, fault) {
     const [rpc] = result.rows;
     await synced(a);
     await expect(a.locator('#syncConflictModal')).toBeHidden();
-    const expected = auto ? mergeIndependentStudentVersions(device.data, cloud.data).data :
+    const expected = auto ? mergeIndependentStudentVersions(device.data, cloud.data, base.data).data :
       choice === 'cloud' ? cloud.data : device.data;
     check(rpc.ok && rpc.conflict_id && rpc.revision === cloud.revision + Number(choice !== 'cloud') &&
       expected && equal({...rpc.latest_data, updatedAt: expected.updatedAt}, expected), 'Resolução inesperada');
@@ -315,6 +315,49 @@ test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa r
     try {
       await a.context().close();
       if (initial) await cleanup(b,initial,[marker]);
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+test('Exclusão offline de compromisso não reaparece ao combinar inclusão independente', async ({browser}) => {
+  test.skip(!localQA,'Cenário de exclusão reservado à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  const markers=['QA-DELETE-'+randomUUID(),'QA-ADD-'+randomUUID()];
+  let initial;
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    await view(a,'plan'); await add(a,markers[0]); await synced(a);
+    const base=await reload(b,initial.owner);
+    const event=base.data.studyEvents.find(e=>e.title===markers[0]);
+    check(event && base.revision===initial.revision+1,'Compromisso descartável não confirmado');
+    await reload(a,initial.owner); await view(a,'plan');
+    await a.context().setOffline(true);
+    await a.locator('[data-calendar-event-delete="'+event.id+'"]').click();
+    await expect.poll(async()=>{
+      const c=await cache(a);
+      return c.pending && !c.data.studyEvents.some(e=>e.id===event.id);
+    }).toBe(true);
+    const device=await cache(a);
+    await view(b,'plan'); await add(b,markers[1]); await synced(b);
+    const cloud=await reload(b,initial.owner);
+    check(cloud.data.studyEvents.some(e=>e.id===event.id) && cloud.data.studyEvents.some(e=>e.title===markers[1]),'Base concorrente inesperada');
+    const result=await observe(a,'rpc/resolve_estudo_sync_conflict_v2',()=>a.context().setOffline(false));
+    await synced(a);
+    const expected=mergeIndependentStudentVersions(device.data,cloud.data,base.data);
+    check(expected.ok && result.rows[0]?.ok && equal({...result.rows[0].latest_data,updatedAt:expected.data.updatedAt},expected.data),'Mesclagem divergente');
+    for(const p of [a,b]){
+      const final=await reload(p,initial.owner);
+      check(!final.data.studyEvents.some(e=>e.id===event.id) && final.data.studyEvents.filter(e=>e.title===markers[1]).length===1,
+        'Compromisso excluído reapareceu ou inclusão foi perdida');
+    }
+    console.log('Excluir + incluir: exclusão preservada, inclusão confirmada; revisão',result.rows[0].revision);
+  } finally {
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,markers);
     } finally {
       await b.context().close();
     }

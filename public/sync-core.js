@@ -73,81 +73,95 @@
     return { value: merged, conflicts };
   }
 
-  function mergeIndependentStudentVersions(localState, cloudState, srsPresetKeys = DEFAULT_SRS_PRESETS) {
-    const local = localState && typeof localState === 'object' ? localState : {};
-    const cloud = cloudState && typeof cloudState === 'object' ? cloudState : {};
-    const validPresets = new Set(Array.isArray(srsPresetKeys) ? srsPresetKeys : DEFAULT_SRS_PRESETS);
-    const merged = { ...cloud };
+  // A ausência de uma chave tem significado: pode ser uma exclusão deliberada.
+  // Sem uma base confirmada não é possível distinguir exclusão de inclusão.
+  function mergeIndependentStudentVersions(local, cloud, base, srsPresetKeys = DEFAULT_SRS_PRESETS) {
+    const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const fail = conflicts => ({ ok: false, conflicts: [...new Set(conflicts)], data: null });
+    if (!isMap(base)) return fail(['base comum não disponível; escolha uma versão']);
+    const categories = ['favorites', 'review', 'consulted', 'errorArchive'];
+    const validPresets = new Set(srsPresetKeys);
+    const valid = s => isMap(s) && s.schemaVersion === 1 &&
+      ['history', 'activeExams', 'studyEvents'].every(k => Array.isArray(s[k])) &&
+      (s.activeExam === null || isMap(s.activeExam)) && isMap(s.srs) &&
+      isMap(s.bankStudy) && categories.every(k => isMap(s.bankStudy[k])) &&
+      ['dark', 'light'].includes(s.theme) && isMap(s.srsConfig) &&
+      validPresets.has(s.srsConfig.preset) && Number.isInteger(s.srsConfig.batchLimit) &&
+      s.srsConfig.batchLimit >= 1 && s.srsConfig.batchLimit <= 100 &&
+      typeof s.srsConfig.includeUncertain === 'boolean';
+    if (![base, local, cloud].every(valid)) return fail(['estrutura de versão incompatível; escolha uma versão']);
     const conflicts = [];
-
-    const history = mergeStudentRecords(local.history, cloud.history, 'id',
-      'the same completed simulation changed on both devices');
-    const saved = mergeStudentRecords(local.activeExams, cloud.activeExams, 'id',
-      'the same saved session changed on both devices');
-    const events = mergeStudentRecords(local.studyEvents, cloud.studyEvents, 'id',
-      'the same calendar item changed on both devices');
-    conflicts.push(...history.conflicts, ...saved.conflicts, ...events.conflicts);
-    merged.history = history.value;
-    merged.activeExams = saved.value;
-    merged.studyEvents = events.value;
-    if (merged.activeExams.length > 30) conflicts.push('the combined saved sessions exceed the limit of 30');
-
-    const localActive = local.activeExam || null;
-    const cloudActive = cloud.activeExam || null;
-    if (stableStudentValue(localActive) !== stableStudentValue(cloudActive)) {
-      conflicts.push('an active simulation changed on both devices');
-    } else {
-      merged.activeExam = cloudActive;
-    }
-
-    const srs = mergeStudentMap(local.srs, cloud.srs,
-      'the same SRS entry changed with equal review timestamps', true);
-    conflicts.push(...srs.conflicts);
-    merged.srs = srs.value;
-
-    const localBankStudy = local.bankStudy && typeof local.bankStudy === 'object' ? local.bankStudy : {};
-    const cloudBankStudy = cloud.bankStudy && typeof cloud.bankStudy === 'object' ? cloud.bankStudy : {};
-    merged.bankStudy = {};
-    ['favorites', 'review', 'consulted', 'errorArchive'].forEach((category) => {
-      const itemMap = mergeStudentMap(
-        localBankStudy[category],
-        cloudBankStudy[category],
-        'the same ' + category + ' marker changed on both devices',
-        category === 'errorArchive'
-      );
-      conflicts.push(...itemMap.conflicts);
-      merged.bankStudy[category] = itemMap.value;
-    });
-
-    const defaultSrsConfig = { preset: 'default', batchLimit: 15, includeUncertain: true };
-    const normalizeSrsConfig = (value) => ({
-      preset: value && validPresets.has(value.preset) ? value.preset : 'default',
-      batchLimit: Math.min(100, Math.max(1, Number(value && value.batchLimit) || 15)),
-      includeUncertain: !value || value.includeUncertain !== false
-    });
-    const localPreferences = {
-      theme: local.theme === 'light' ? 'light' : 'dark',
-      srsConfig: normalizeSrsConfig(local.srsConfig || defaultSrsConfig)
+    const absent = Symbol('absent');
+    const same = (a,b) => a === absent || b === absent
+      ? a === b : stableStudentValue(a) === stableStudentValue(b);
+    const choose = (before, here, there, label) => {
+      if (same(here, there)) return here;
+      if (same(before, here)) return there;
+      if (same(before, there)) return here;
+      // Duas alterações diferentes do mesmo item (inclusive remoção versus edição).
+      // Não decidir por relógio do dispositivo nem descartar uma revisão silenciosamente.
+      conflicts.push(label);
+      return absent;
     };
-    const cloudPreferences = {
-      theme: cloud.theme === 'light' ? 'light' : 'dark',
-      srsConfig: normalizeSrsConfig(cloud.srsConfig || defaultSrsConfig)
-    };
-    ['theme', 'srsConfig'].forEach((key) => {
-      if (stableStudentValue(localPreferences[key]) !== stableStudentValue(cloudPreferences[key])) {
-        conflicts.push('the ' + key + ' preference changed');
-      } else {
-        merged[key] = cloudPreferences[key];
+    const indexRecords = (items, label) => {
+      const result = new Map();
+      for (const item of items) {
+        if (!isMap(item) || typeof item.id !== 'string' || !item.id || result.has(item.id)) {
+          conflicts.push(label + ' (ID ausente ou duplicado)');
+          continue;
+        }
+        result.set(item.id, item);
       }
-    });
-
-    merged.schemaVersion = Math.max(Number(local.schemaVersion) || 1, Number(cloud.schemaVersion) || 1);
+      return result;
+    };
+    const combine = (before, here, there, label) => {
+      const result = new Map();
+      const get = (map,key) => map.has(key) ? map.get(key) : absent;
+      for (const key of new Set([...there.keys(), ...here.keys(), ...before.keys()])) {
+        const value = choose(get(before,key), get(here,key), get(there,key), label);
+        if (value !== absent) result.set(key,value);
+      }
+      return result;
+    };
+    const merged = { history:[], activeExams:[], activeExam:null };
+    // Uma sessão é uma entidade única durante todo seu ciclo de vida. Mesclar
+    // separadamente as três coleções confundiria concluir/interromper com excluir.
+    const indexSessions = state => {
+      const result = new Map();
+      for (const [slot,items] of Object.entries({
+        history:state.history, activeExams:state.activeExams, activeExam:state.activeExam ? [state.activeExam] : []
+      })) {
+        for (const [id,record] of indexRecords(items,'sessão inválida')) {
+          if (result.has(id)) conflicts.push('mesma sessão em estados incompatíveis');
+          else result.set(id,{slot,record});
+        }
+      }
+      return result;
+    };
+    for (const {slot,record} of combine(...[base,local,cloud].map(indexSessions),'mesma sessão alterada nos dois dispositivos').values()) {
+      if (slot === 'activeExam') {
+        if (merged.activeExam) conflicts.push('sessão ativa alterada nos dois dispositivos');
+        else merged.activeExam=record;
+      } else merged[slot].push(record);
+    }
+    if (merged.activeExams.length > 30) conflicts.push('limite de 30 sessões interrompidas excedido');
+    const eventLabel='mesmo compromisso alterado nos dois dispositivos';
+    merged.studyEvents=[...combine(...[base,local,cloud].map(s=>indexRecords(s.studyEvents,eventLabel)),eventLabel).values()];
+    const mergeMaps = (b,l,c,label) => Object.fromEntries(combine(...[b,l,c].map(m => new Map(Object.entries(m))),label));
+    merged.srs = mergeMaps(base.srs,local.srs,cloud.srs,'mesma revisão SRS alterada nos dois dispositivos');
+    merged.bankStudy = Object.fromEntries(categories.map(k => [
+      k, mergeMaps(base.bankStudy[k],local.bankStudy[k],cloud.bankStudy[k],'mesmo registro de estudo ('+k+') alterado nos dois dispositivos')
+    ]));
+    merged.theme = choose(base.theme,local.theme,cloud.theme,'preferência de tema alterada');
+    merged.srsConfig = {};
+    for (const key of ['preset','batchLimit','includeUncertain']) {
+      merged.srsConfig[key] = choose(base.srsConfig[key],local.srsConfig[key],cloud.srsConfig[key],'preferência SRS alterada nos dois dispositivos');
+    }
+    if (conflicts.length) return fail(conflicts);
+    merged.schemaVersion = 1;
     merged.uiThemeVersion = 2;
     merged.updatedAt = Math.max(Date.now(), Number(local.updatedAt) || 0, Number(cloud.updatedAt) || 0) + 1;
-
-    return conflicts.length
-      ? { ok: false, conflicts: Array.from(new Set(conflicts)), data: null }
-      : { ok: true, conflicts: [], data: merged };
+    return { ok:true, conflicts:[], data:merged };
   }
 
   function measureJsonBytes(value) {
