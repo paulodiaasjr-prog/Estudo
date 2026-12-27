@@ -188,3 +188,7 @@ A conta deve ser reservada aos testes automatizados. O teste altera o preset de 
 - Execução verificada: https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52098915623.
 - O job E2E continuou skipped, corretamente, pois a configuração protegida da conta de automação ainda não foi fornecida.
 
+#### Preparação para a primeira execução E2E
+
+O responsável pelo projeto informou que concluiu o cadastro das Repository Variables e Repository Secrets requeridos. A primeira execução subsequente do workflow será usada para validar os nomes e a presença das configurações sem exibir valores sensíveis; somente após a etapa de validação do job o Playwright poderá abrir o preview e executar escritas na conta dedicada de QA.
+
