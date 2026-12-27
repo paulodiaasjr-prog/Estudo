@@ -5067,8 +5067,9 @@
         '<div class="form-group"><label class="form-label" for="bankExplorerPersonalFilter">Meu estudo</label><select class="select" id="bankExplorerPersonalFilter"><option value="">Todas as questões</option><option value="favorites" ' + (bankExplorerPersonalFilter==='favorites'?'selected':'') + '>Favoritas</option><option value="review" ' + (bankExplorerPersonalFilter==='review'?'selected':'') + '>Para revisar</option><option value="consulted" ' + (bankExplorerPersonalFilter==='consulted'?'selected':'') + '>Já consultadas</option><option value="unseen" ' + (bankExplorerPersonalFilter==='unseen'?'selected':'') + '>Ainda não consultadas</option><option value="selected" ' + (bankExplorerPersonalFilter==='selected'?'selected':'') + '>Selecionadas para o simulado</option></select></div></div>';
       html += '<div class="bank-explorer-pagination bank-general-result-count"><span class="text-muted" style="font-size:11px;">' + filtered.length + ' de ' + allQuestions.length + ' questões correspondem aos filtros' + (bankGeneralExpanded && filtered.length ? ' · Exibindo ' + (start+1) + '–' + Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length) : '') + '</span><label class="text-muted" style="font-size:11px;">' + BANK_EXPLORER_PAGE_SIZE + ' por página</label></div>';
       html += '<div class="bank-general-exposure-cut"><div class="bank-general-exposure-rule"></div><div class="bank-general-exposure-control"><div><strong>' + (bankGeneralExpanded ? 'Listagem de questões aberta' : 'Questões ocultas para reduzir a poluição visual') + '</strong><span>' + (bankGeneralExpanded ? 'A listagem pode ser recolhida a qualquer momento.' : 'Os filtros e a seleção manual permanecem disponíveis. Exiba as questões quando desejar consultá-las.') + '</span></div><button class="btn btn-primary btn-sm" type="button" data-toggle-bank-questions aria-expanded="' + (bankGeneralExpanded?'true':'false') + '">' + (bankGeneralExpanded ? 'Ocultar questões' : 'Exibir questões (' + filtered.length + ')') + '</button></div></div>';
-      if (bankGeneralExpanded) html += '<div class="bank-origin-detail-list" style="margin-top:10px;">';
-      html += visible.map((q,index)=>{
+      if (bankGeneralExpanded) {
+        html += '<div class="bank-origin-detail-list" style="margin-top:10px;">';
+        html += visible.map((q,index)=>{
         const id=bankStudyQuestionKey(q), expanded=bankExplorerExpanded.has(id), revealed=bankExplorerRevealed.has(id), manual=bankManualSelection.has(id);
         const letters=['A','B','C','D','E'];
         let card='<article class="bank-explorer-question"><div class="bank-explorer-question-row">';
@@ -5100,7 +5101,6 @@
         }
         return card+'</article>';
       }).join('') || '<p class="text-muted" style="font-size:12px;padding:12px;">Nenhuma questão corresponde aos filtros selecionados.</p>';
-      if (bankGeneralExpanded) {
         html += '</div><div class="bank-explorer-pagination"><span class="text-muted" style="font-size:11px;">Página ' + bankExplorerPage + ' de ' + totalPages + '</span><div class="bank-explorer-pagination-controls">' +
           '<button class="btn btn-sm" type="button" data-explorer-page="prev" ' + (bankExplorerPage<=1?'disabled':'') + '>Anterior</button>' +
           '<button class="btn btn-sm" type="button" data-explorer-page="next" ' + (bankExplorerPage>=totalPages?'disabled':'') + '>Próxima</button></div></div>';
@@ -6964,7 +6964,7 @@
         const materialBtn = e.target.closest('[data-open-solve-origin]');
         if (!materialBtn) return;
         const origin = materialBtn.dataset.openSolveOrigin;
-        if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
+        if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded=false; }
         // A consulta detalhada pertence à área Resolver questões e é igual para estudantes e administradores.
         renderBankOriginQuestions(origin);
         $('bankOriginQuestionsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -7083,7 +7083,7 @@
         const viewBtn = e.target.closest('[data-view-origin]');
         if (viewBtn) {
           const origin = viewBtn.dataset.viewOrigin;
-          if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); }
+          if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded=false; }
           showView('solve');
           renderBankOriginQuestions(origin);
           $('bankOriginQuestionsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
