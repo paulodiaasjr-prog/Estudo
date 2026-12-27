@@ -1,0 +1,21 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+const start = html.indexOf('    async function finishExam(');
+const end = html.indexOf('\n    }', start);
+test('timer completion and pending manual confirmation record only once', async () => {
+  const db = {activeExam:{id:'qa',questions:[{gabarito:'A'}],answers:{0:'A'},certainty:{}},history:[]};
+  let confirm, reviews=0, saves=0;
+  const finish = vm.runInNewContext('(' + html.slice(start,end+6).trim() + ')', {db,showConfirmModal:()=>new Promise(resolve=>{confirm=resolve}),stopTimer:()=>{},srsRecord:()=>reviews++,currentResultId:null,persistDb:()=>saves++,showView:()=>{},showToast:()=>{}});
+  const manual = finish(false);
+  await finish(true);
+  confirm(true);
+  await manual;
+  assert.equal(db.history.length,1);
+  assert.equal(reviews,1);
+  assert.equal(saves,1);
+  assert.equal(db.activeExam,null);
+});
