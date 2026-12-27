@@ -616,3 +616,265 @@ test('R-09: quota na troca preserva snapshot volátil somente para a identidade 
   assert.ok(t.c.readUserCache().data.studyEvents.some(e=>e.id==='quota-edit-a'));
   assert.equal(t.c.readUserCache().pending,true);
 });
+
+// === Revisão independente de a3b5107: reprodução dos defeitos D1–D6 antes da correção ===
+
+test('R-04 (D1): RPC iniciada por A com obtenção assíncrona de token no SDK não pode enviar payload de A com JWT de B', async () => {
+  const makeJwt = (sub) => {
+    const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub, role: 'authenticated' })}.sig`;
+  };
+  const t = setup({ includeAuth: true });
+  const tokenGate = deferred();
+  const networkCalls = [];
+  let activeSdkToken = makeJwt('user-a');
+  let capturedGlobalFetch = null;
+
+  const baseFetch = async (url, init) => {
+    networkCalls.push({ url: String(url), init });
+    return { ok: true, status: 200, json: async () => [{ ok: true, stale: false, revision: 5 }] };
+  };
+
+  t.c.AbortController = AbortController;
+  t.c.Headers = Headers;
+  t.c.atob = (s) => Buffer.from(s, 'base64').toString('binary');
+  t.c.fetch = baseFetch;
+  t.c.SUPABASE_CONFIG = { supabaseUrl: 'http://127.0.0.1:54321', supabaseAnonKey: 'anon-qa-key' };
+  t.c.window = {
+    supabase: {
+      createClient: (_url, _key, opts = {}) => {
+        capturedGlobalFetch = opts?.global?.fetch || null;
+        const effectiveFetch = capturedGlobalFetch || baseFetch;
+        return {
+          auth: {
+            onAuthStateChange: () => {},
+            getSession: async () => ({ data: { session: { user: { id: 'user-a', email: 'a@example.test' }, access_token: activeSdkToken } }, error: null })
+          },
+          rpc: (name, args) => {
+            let signal = null;
+            const builder = {
+              abortSignal(s) { signal = s; return builder; },
+              then(resolve, reject) {
+                return (async () => {
+                  // Simula fetchWithAuth do @supabase/supabase-js@2 aguardando _getAccessToken() assíncrono
+                  await tokenGate.promise;
+                  const headers = new Headers({
+                    apikey: 'anon-qa-key',
+                    Authorization: 'Bearer ' + activeSdkToken,
+                    'Content-Type': 'application/json'
+                  });
+                  try {
+                    const res = await effectiveFetch('http://127.0.0.1:54321/rest/v1/rpc/' + name, {
+                      method: 'POST', headers, body: JSON.stringify(args), signal
+                    });
+                    const data = await res.json();
+                    return { data, error: null };
+                  } catch (err) {
+                    return { data: null, error: err };
+                  }
+                })().then(resolve, reject);
+              }
+            };
+            return builder;
+          }
+        };
+      }
+    }
+  };
+  vm.runInContext(slice('    async function initializeAuthentication(', '    function handleAuthSession('), t.c);
+
+  // Inicializa cliente via initializeAuthentication (capturando global.fetch se configurado)
+  t.c.activeUser = null; t.c.hydratedUserId = null; t.c.userStorageKey = null;
+  await t.c.initializeAuthentication();
+  t.c.cloudReady = true; t.c.stateRevision = 4; t.c.hydratedUserId = 'user-a';
+  t.c.db = makeState([{ id: 'secret-a', title: 'Privado de A' }], 200);
+
+  // Conta A dispara save_estudo_state enquanto _getAccessToken() está pendente
+  const pushA = t.c.pushStudentState();
+  await tick();
+
+  // Sessão muda para Conta B no SDK ANTES de _getAccessToken() resolver!
+  activeSdkToken = makeJwt('user-b');
+  await t.c.handleAuthSession({ user: { id: 'user-b', email: 'b@example.test' }, access_token: activeSdkToken }, 'SIGNED_IN');
+  assert.equal(t.c.activeUser.id, 'user-b');
+
+  // Agora o _getAccessToken() atrasado da chamada de A resolve com o JWT de B!
+  tokenGate.resolve();
+  await pushA;
+
+  assert.equal(networkCalls.length, 0, 'payload da conta A jamais pode chegar à rede com o JWT da conta B');
+});
+
+test('R-09 (D2): recuperação após erro 401/JWT retoma gravação pendente automaticamente ao receber TOKEN_REFRESHED da mesma conta', async () => {
+  const t = setup({ includeAuth: true, stateRevision: 4 });
+  t.c.db.studyEvents.push({ id: 'after-401-recovery' });
+  const p1 = t.c.pushStudentState();
+  await tick();
+  assert.equal(t.rpcCalls.length, 1);
+
+  t.rpcCalls[0].resolve({ data: null, error: { message: 'JWT expired', status: 401 } });
+  await p1;
+  assert.equal(t.c.hasPendingCloudSync, true);
+  assert.equal(t.c.cloudSyncFailed, true);
+  assert.equal(t.timers.length, 0, 'erro 401 não deve agendar loop de 20s');
+
+  const genBefore = t.c.authGeneration;
+  await t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'TOKEN_REFRESHED');
+  await tick(); await tick();
+  assert.equal(t.c.authGeneration, genBefore, 'TOKEN_REFRESHED não pode invalidar geração');
+  assert.equal(t.rpcCalls.length, 2, 'TOKEN_REFRESHED após 401 deve retomar envio pendente');
+
+  t.rpcCalls[1].resolve({ data: [{ ok: true, stale: false, revision: 5 }], error: null });
+  await tick(); await tick();
+  assert.equal(t.c.stateRevision, 5);
+  assert.equal(t.c.hasPendingCloudSync, false);
+  assert.equal(t.log.pills.at(-1)?.txt, 'Sincronizado');
+});
+
+test('R-04 (D3): signOut pendente da geração anterior não trava logout nem limpa discardIntent de nova sessão', async () => {
+  const t = setup({ includeAuth: true });
+  const oldOut = t.c.signOutUser();
+  await tick();
+  assert.equal(t.signOutCalls.length, 1);
+
+  // Sessão antiga encerra e nova sessão da mesma conta entra antes de oldOut resolver
+  await t.c.handleAuthSession(null, 'SIGNED_OUT');
+  await t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'SIGNED_IN');
+  assert.equal(t.c.activeUser.id, 'user-a');
+
+  // Novo logout na nova sessão não pode ficar travado por signOutUser.inFlight da geração antiga
+  const newOut = t.c.signOutUser();
+  await tick();
+  assert.equal(t.signOutCalls.length, 2, 'logout da nova sessão não pode ficar bloqueado por signOut tardio antigo');
+
+  // Retorno tardio do signOut antigo não pode limpar estado/intent do novo logout
+  t.signOutCalls[0].resolve({ error: null });
+  await oldOut;
+  assert.equal(t.c.activeUser?.id, 'user-a', 'logout antigo não pode derrubar nova sessão');
+
+  t.signOutCalls[1].resolve({ error: null });
+  await newOut;
+  assert.equal(t.c.activeUser, null);
+});
+
+test('R-09 (D4): fallback volátil não afirma preservação em disco offline, não suja volatileCaches pós-ACK e alerta na troca A->B sob quota', async () => {
+  // D4a: reabertura offline usando cache volátil não pode afirmar preservação no dispositivo
+  const t1 = setup({ includeAuth: true, includeCloudLoad: true });
+  assert.equal(t1.c.writeLocalNow(), true);
+  t1.setQuota(true);
+  t1.c.db.studyEvents.push({ id: 'volatile-only-a' });
+  t1.c.persistDb(false);
+  const switchB = t1.c.handleAuthSession({ user: { id: 'user-b', email: 'b@example.test' } }, 'SIGNED_IN');
+  await tick(); await tick();
+  t1.getCalls[0].resolve({ data: { data: makeState([], 10), revision: 1, updated_at: '2026-12-27T10:00:00Z' }, error: null });
+  await switchB;
+  // D4c: troca A->B sob quota deve alertar via toast (porque #authGate é ocultado ao carregar B)
+  assert.ok(t1.log.toasts.some((m) => /conta anterior.*cache|apenas nesta aba/i.test(m)), 'troca A->B sob falha de quota deve emitir aviso visível ao usuário');
+
+  // Agora volta para A com falha de rede no GET (reabertura offline com snapshot apenas volátil)
+  const backA = t1.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'SIGNED_IN');
+  await tick(); await tick();
+  t1.getCalls.at(-1).reject(new TypeError('Failed to fetch'));
+  await backA;
+  assert.equal(t1.c.loadFromCloud.lastOfflineOutcome, 'cache_write_failed', 'snapshot apenas volátil não pode reportar preserved em disco');
+  assert.doesNotMatch(t1.log.pills.at(-1)?.txt || '', /cache deste dispositivo/i);
+  assert.doesNotMatch(t1.log.toasts.at(-1) || '', /dados locais deste dispositivo foram preservados/i);
+
+  // D4b: após ACK remoto confirmado (pending: false) sob quota, não manter entrada volátil pendente
+  const t2 = setup({ writeOk: true, stateRevision: 4 });
+  t2.c.db.studyEvents.push({ id: 'confirmed-under-quota' });
+  const p = t2.c.pushStudentState();
+  await tick();
+  t2.setQuota(true);
+  t2.rpcCalls[0].resolve({ data: [{ ok: true, stale: false, revision: 5 }], error: null });
+  await p;
+  assert.equal(t2.c.hasPendingCloudSync, false);
+  assert.equal(t2.c.writeLocalNow.volatileCaches?.has(t2.c.userStorageKey) || false, false,
+    'estado já confirmado na nuvem não deve manter entrada em volatileCaches');
+});
+
+test('R-04 (D5): encerramento ou troca de conta durante hidratação inicial não apaga cache pendente/conflitante no disco', async () => {
+  const t = setup({ includeAuth: true, includeCloudLoad: true, userId: null });
+  // Pré-popula localStorage da conta B com alterações offline pendentes e conflito manual
+  const pendingCacheB = {
+    __estudoCache: true,
+    revision: 3,
+    pending: true,
+    restorePending: true,
+    data: makeState([{ id: 'offline-b-precious', title: 'Progresso offline B' }], 999),
+    syncConflict: { remoteData: {}, remoteRevision: 4, manualOnly: true, detectedAt: '2026-12-27T10:00:00Z' },
+    savedAt: '2026-12-27T10:00:00Z'
+  };
+  t.storage.set(t.c.STORAGE_KEY + ':user-b', JSON.stringify(pendingCacheB));
+
+  // Inicia login na conta B -> loadFromCloud de B entra em voo (hydratedUserId ainda é null!)
+  const loginB = t.c.handleAuthSession({ user: { id: 'user-b', email: 'b@example.test' } }, 'SIGNED_IN');
+  await tick(); await tick();
+  assert.equal(t.c.activeUser?.id, 'user-b');
+  assert.equal(t.c.hydratedUserId, null);
+  assert.equal(t.getCalls.length, 1);
+
+  // Antes de loadFromCloud de B responder, a sessão expira (SIGNED_OUT)!
+  const signOutB = t.c.handleAuthSession(null, 'SIGNED_OUT');
+  t.getCalls[0].resolve({ data: null, error: null });
+  await loginB;
+  await signOutB;
+
+  const after = t.readKey('user-b');
+  assert.ok(after, 'SIGNED_OUT durante hidratação não pode apagar cache pendente de B no localStorage');
+  assert.equal(after.pending, true);
+  assert.equal(after.restorePending, true);
+  assert.ok(after.data.studyEvents.some((e) => e.id === 'offline-b-precious'), 'dados offline de B não podem ser sobrescritos nem apagados');
+});
+
+test('R-04 (D6): mutação administrativa (deleteEditedBankQuestion) e cronômetro validam identidade/geração contra troca de conta', async () => {
+  // 1) deleteEditedBankQuestion após troca de conta durante showConfirmModal não pode deletar na biblioteca
+  const t = setup({ includeAuth: true });
+  let deleteCalls = 0;
+  t.c.isAdmin = true;
+  t.c.editingBankQuestionId = 'q-1';
+  t.c.db.bank = [{ bankId: 'q-1', enunciado: 'Q1' }];
+  t.c.closeEditQuestion = () => {};
+  t.c.renderBankView = () => {};
+  t.c.renderAdminView = () => {};
+  t.c.supabaseClient.from = () => ({
+    delete: () => ({
+      eq: async () => { deleteCalls++; return { error: null }; }
+    })
+  });
+  vm.runInContext(slice('    async function deleteEditedBankQuestion(', '    // ==================== EXAM ENGINE ===================='), t.c);
+
+  const delP = t.c.deleteEditedBankQuestion();
+  await tick();
+  assert.equal(t.confirmCalls.length, 1);
+  // Conta troca durante modal de confirmação (nova conta não-admin)
+  t.c.activeUser = { id: 'user-b' };
+  t.c.authGeneration = 2;
+  t.c.isAdmin = false;
+  t.confirmCalls[0].resolve(true);
+  await delP;
+  assert.equal(deleteCalls, 0, 'exclusão administrativa confirmada pela conta A não pode executar após troca de sessão');
+
+  // 2) startTimer congela sob conflictResolutionOperation e para se authGeneration mudar
+  let tickFn = null, cleared = 0, now = 1000;
+  t.c.activeUser = { id: 'user-a' };
+  t.c.authGeneration = 5;
+  t.c.Date = { now: () => now };
+  t.c.timerPaused = false; t.c.timerInterval = null; t.c.lastTickTs = 0;
+  t.c.tickPersistCounter = 0; t.c.timerCloudPersistCounter = 0;
+  t.c.updateTimerDisplay = () => {}; t.c.finishExam = () => {};
+  t.c.setInterval = (fn) => { tickFn = fn; return 9; };
+  t.c.clearInterval = () => { cleared++; };
+  vm.runInContext(slice('    function startTimer(', '    function updateTimerDisplay('), t.c);
+  t.c.db.activeExam = { id: 'ex-1', mode: 'estudo', elapsedSec: 12, currentIndex: 0, timePerQ: { 0: 12 } };
+  t.c.startTimer();
+  t.c.conflictResolutionOperation = { phase: 'rpc' };
+  now += 20000; tickFn();
+  assert.equal(t.c.db.activeExam.elapsedSec, 12, 'cronômetro deve congelar durante conflictResolutionOperation');
+  t.c.conflictResolutionOperation = null;
+  t.c.authGeneration = 6;
+  now += 20000; tickFn();
+  assert.equal(t.c.db.activeExam.elapsedSec, 12, 'cronômetro de geração anterior não pode mutar nova geração');
+  assert.ok(cleared >= 1);
+});
+
