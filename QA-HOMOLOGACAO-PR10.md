@@ -145,3 +145,74 @@ Nenhuma limpeza destrutiva foi executada. Os registros não foram removidos para
 - Branch consolidada permanece separada da `main`.
 - A `main` e a produção não foram alteradas por esta homologação.
 - Não mesclar nem promover a produção até que os itens pendentes sejam avaliados e a decisão de liberação seja tomada.
+
+## 10. Aditivo de homologação — etapa corretiva e matriz de módulos (2026-12-27)
+
+### 10.1 Ambiente corretivo
+
+- Branch: `integration/consolidacao-etapas-1-3-main`.
+- Commit do código corretivo testado: `049b9b132808ff4205dfc494e80ef4de0fea7172`.
+- Prévia Cloudflare corretiva: https://3256325a-estudo.paulo-diaas-jr.workers.dev.
+- A URL de prévia citada nas seções históricas anteriores (`5e5f371f...`) pertence a uma implantação anterior e não deve ser usada para esta etapa.
+- Dispositivos A e B foram autenticados na mesma conta dedicada de QA no preview corretivo. Os painéis abriram sem erro e exibiram os mesmos indicadores de conta.
+- A prévia continua isolada do ambiente de produção. A branch permanece separada de `main`.
+
+### 10.2 Entrega corretiva de sincronização
+
+A branch contém os seguintes ajustes:
+
+1. Extração das rotinas puras de combinação/medição de estado para `public/sync-core.js`, com suíte Node em `tests/sync-core.test.cjs` e comando `npm test`.
+2. Limite uniforme de 8 MiB no salvamento comum e na resolução de conflitos, com aviso preventivo no cliente a partir de 6 MiB e preservação do cache local quando excedido.
+3. Recuperação de leitura remota para conflitos que inicialmente não conseguem consultar a versão da nuvem; o estado local permanece preservado até a comparação ser refeita.
+4. Nova RPC `resolve_estudo_sync_conflict_v2`, mantendo a RPC anterior por compatibilidade. A nova assinatura recebe separadamente o snapshot original do dispositivo e o estado final combinado, evitando registrar o estado mesclado como se fosse a versão bruta do dispositivo.
+5. Atualização do `supabase/schema.sql` e da documentação da camada Supabase.
+
+Migração corretiva aplicada no projeto remoto: versão `20261227100336`, nome `stage3_sync_integrity_guardrails`.
+
+Nota de execução: a suíte Node de 12 casos está versionada, mas não foi reexecutada localmente nesta rodada; portanto, este aditivo não declara uma execução nova de `npm test`.
+
+### 10.3 Testes transacionais de integridade no Supabase
+
+Os testes foram executados com identidade autenticada de QA, dentro de transações revertidas:
+
+- Revisão remota obsoleta: a função retornou a condição `stale` e não autorizou a resolução.
+- Escolha `merged`: os snapshots originais `cloud` e `device` foram preservados separadamente; o estado final combinado foi gravado no estado corrente temporário da transação.
+- Escolha `device`: as duas origens foram preservadas e o snapshot local foi o estado corrente temporário.
+- Escolha `cloud`: as duas origens foram preservadas e o estado remoto permaneceu como estado corrente temporário.
+- Payload acima de 8 MiB: rejeitado tanto no caminho de salvamento quanto no snapshot de conflito.
+
+Após cada transação, a consulta externa confirmou que não houve persistência de dados sintéticos. Estado da conta ao final: revisão `377`, SRS `longterm`, 9 registros de histórico, 9 compromissos e 7 versões históricas.
+
+**Limite:** os testes acima cobrem a lógica transacional da RPC; não equivalem a acionar cada botão do modal de conflito pela interface.
+
+### 10.4 Matriz de smoke test dos módulos — somente leitura
+
+Executada na prévia corretiva em sessão autenticada. Resultado: **6/6 módulos carregados, sem mensagens de erro visíveis**.
+
+| Módulo | Resultado | Evidência observada |
+|---|---|---|
+| Visão geral | PASS | Dashboard, KPIs, atividade recente e foco recomendado carregados; 28 questões respondidas, 82% de acerto e 401 questões no banco. |
+| Resolver questões | PASS | Banco de 401 questões em 6 materiais; filtros de pesquisa/material/tópico/dificuldade/estudo carregados. Nenhuma sessão iniciada. |
+| Revisões | PASS | Painel “Revisão espaçada” carregado; preset `longterm`, lote 15, opção de incluir acertos com Chute/Dúvida marcada; 2 revisões pendentes. |
+| Desempenho | PASS | KPIs, gráficos por semana/material, 9 sessões e comparador de sessões carregados. |
+| Planejamento | PASS | Calendário de dezembro/2026 carregado; painel do dia e formulário de compromisso exibidos sem interação. |
+| Backup e dados | PASS | Histórico de 7 versões carregado; controles de backup/restauração exibidos, sem acionamento. |
+
+A pílula de sincronização permaneceu em `Sincronizado` durante a navegação. Nenhuma questão foi respondida; nenhum simulado foi iniciado; SRS, filtros e compromissos não foram alterados; nenhum backup foi exportado/importado; nenhuma versão foi restaurada ou apagada.
+
+### 10.5 Conflito visual entre dispositivos — ainda pendente
+
+- O dispositivo A e o dispositivo B foram confirmados autenticados na mesma conta, no mesmo preview.
+- A tentativa de preparar uma alteração local pendente exigia colocar o navegador em offline real. A ferramenta de navegador não expôs DevTools, CDP ou controles equivalentes de rede.
+- Por segurança, a tentativa foi encerrada antes de alterar o seletor SRS; não foi simulada desconexão apenas por evento JavaScript.
+- Nesta rodada, não foi possível manter um dispositivo com cache pendente enquanto o outro atualizava a nuvem; por isso, o modal e os cliques nas opções “Manter esta versão” e “Manter versão da nuvem” **continuam sem aprovação visual**.
+- Os caminhos `device`, `cloud` e `merged` foram cobertos na camada SQL em transações revertidas, conforme a seção 10.3.
+
+### 10.6 Situação após este aditivo
+
+- Smoke test de navegação dos seis módulos: aprovado.
+- Integridade transacional da nova RPC e preservação separada dos snapshots: aprovada em testes revertidos.
+- Conflito visual/manual entre dois navegadores: pendente por limitação de controle de rede no navegador automatizado.
+- Mobile, acessibilidade ampla, hardening Supabase e baseline formal de bootstrap: permanecem pendentes.
+- PR #10 continua aberto em draft; não foi mesclado. `main` e produção permanecem inalteradas.
+
