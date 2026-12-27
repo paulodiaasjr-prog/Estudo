@@ -2695,7 +2695,7 @@
 
       <div class="card">
         <div class="card-title"><span>Zona de perigo</span></div>
-        <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Apaga o histórico, a sessão em andamento, as revisões, o calendário e as preferências desta conta. A biblioteca compartilhada não será alterada.</p>
+        <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Apaga o histórico, as sessões em andamento, as revisões, o calendário e os registros pessoais de estudo desta conta. O tema, a configuração do SRS e a biblioteca compartilhada serão preservados.</p>
         <button class="btn btn-danger btn-sm" id="btnWipeAll">Apagar Todos os Dados</button>
       </div>
     </section>
@@ -7560,7 +7560,7 @@
       });
 
       $('btnWipeAll').addEventListener('click', async () => {
-        if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, a sessão ativa, o SRS, o calendário e as preferências desta conta? A biblioteca compartilhada será preservada.', 'Apagar tudo', true))) return;
+        if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, as sessões ativas, as revisões, o calendário e os registros pessoais de estudo desta conta? O tema, a configuração do SRS e a biblioteca compartilhada serão preservados.', 'Apagar tudo', true))) return;
         db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
         persistDb(true);
         showView('home');
