@@ -7482,9 +7482,26 @@
       });
 
       const bfi = $('backupFileInput');
-      $('btnImportBackupMerge').addEventListener('click', () => { backupImportMode = 'merge'; bfi.click(); });
+      let backupOwner = null;
+      const canModifyBackup = () => {
+        if (!activeUser || !cloudReady || cloudStale || pendingSyncConflict) {
+          showToast('Conclua o carregamento ou resolva o conflito de sincronização antes de alterar os dados.');
+          return false;
+        }
+        return true;
+      };
+      const captureBackupOwner = () => ({ id: activeUser.id, generation: authGeneration });
+      const isBackupOwner = owner => Boolean(owner && activeUser && owner.id === activeUser.id && owner.generation === authGeneration);
+      $('btnImportBackupMerge').addEventListener('click', () => {
+        if (!canModifyBackup()) return;
+        backupOwner = captureBackupOwner(); backupImportMode = 'merge'; bfi.click();
+      });
       $('btnImportBackupReplace').addEventListener('click', async () => {
+        if (!canModifyBackup()) return;
+        const owner = captureBackupOwner();
         if (!(await showConfirmModal('Restaurar backup', 'Substituir TODOS os dados atuais pelo arquivo de backup?', 'Substituir', true))) return;
+        if (!isBackupOwner(owner) || !canModifyBackup()) return;
+        backupOwner = owner;
         backupImportMode = 'replace';
         bfi.click();
       });
@@ -7492,13 +7509,17 @@
       bfi.addEventListener('change', async (e) => {
         const file = e.target.files[0];
         bfi.value = '';
-        if (!file) return;
+        const owner = backupOwner;
+        const mode = backupImportMode;
+        backupOwner = null;
+        if (!file || !isBackupOwner(owner) || !canModifyBackup()) return;
         try {
           const parsed = JSON.parse(await file.text());
+          if (!isBackupOwner(owner) || !canModifyBackup()) return;
           if (!parsed || typeof parsed !== 'object') throw new Error('Arquivo de backup inválido.');
           let omittedSavedSessions = 0;
 
-          if (backupImportMode === 'replace') {
+          if (mode === 'replace') {
             applyLoadedDb(parsed);
           } else {
             const existingIds = new Set(db.history.map((h) => h.id));
@@ -7580,7 +7601,10 @@
       });
 
       $('btnWipeAll').addEventListener('click', async () => {
+        if (!canModifyBackup()) return;
+        const owner = captureBackupOwner();
         if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, as sessões ativas, as revisões, o calendário e os registros pessoais de estudo desta conta? O tema, a configuração do SRS e a biblioteca compartilhada serão preservados.', 'Apagar tudo', true))) return;
+        if (!isBackupOwner(owner) || !canModifyBackup()) return;
         db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
         persistDb(true);
         showView('home');
