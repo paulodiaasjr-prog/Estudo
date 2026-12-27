@@ -232,3 +232,90 @@ test('Mesclagem automática de compromissos independentes', ({browser}) => run(b
 test('Falha de leitura online, cache e retentativa com revisão nova', ({browser}) => run(browser, 'merged', true));
 test('Manter esta versão, conferir snapshots e restaurar a nuvem', ({browser}) => run(browser, 'device', false));
 test('Manter versão da nuvem e conferir snapshots', ({browser}) => run(browser, 'cloud', false));
+
+// Importação exclusivamente na stack descartável: nunca substituir dados da conta hospedada.
+test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa real', async ({browser}) => {
+  test.skip(!localQA, 'Importação de backup reservada à stack Supabase descartável.');
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const marker = 'QA-BACKUP-' + randomUUID();
+  let initial;
+  const file = value => ({name:'qa-pessoal.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(value))});
+  async function upload(value, replace = false) {
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator(replace ? '#btnImportBackupReplace' : '#btnImportBackupMerge').click();
+    if (replace) await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file(value));
+  }
+  try {
+    await login(a); await login(b);
+    initial = await cache(a);
+    check(equal(initial.data,(await reload(b,initial.owner)).data), 'Bases QA diferentes');
+    await view(a,'backup');
+    await upload({history:[],activeExam:null},true);
+    await expect(a.locator('#toast')).toContainText('Backup não aplicado');
+    check(equal(await cache(a),initial), 'Backup incompleto alterou o cache');
+    check((await reload(b,initial.owner)).revision===initial.revision, 'Backup incompleto alterou revisão');
+    const day = await a.evaluate(() => {
+      const d=new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+    });
+    const event = {id:'qa-backup-'+randomUUID(),title:marker,date:day,type:'goal',completed:false,notes:'',createdAt:Date.now()};
+    const payload = {studyEvents:[event]};
+    await a.evaluate(() => {
+      const original=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value) {
+        if (key.startsWith('estudo_student_cache_v1:')) throw new DOMException('QA quota','QuotaExceededError');
+        return original.call(this,key,value);
+      };
+      window.__qaRestoreStorage=()=>{Storage.prototype.setItem=original; delete window.__qaRestoreStorage;};
+    });
+    try {
+      await upload(payload);
+      await expect(a.locator('#toast')).toContainText('Backup não aplicado');
+      check(equal(await cache(a),initial),'Falha de quota modificou cache');
+    } finally {
+      await a.evaluate(() => window.__qaRestoreStorage());
+    }
+    check((await reload(b,initial.owner)).revision===initial.revision,'Falha de quota alterou revisão');
+    let failures=0;
+    const rpcFilter='**/rest/v1/rpc/save_estudo_state';
+    await a.route(rpcFilter, route => {
+      failures++;
+      return route.fulfill({status:503,json:{message:'QA falha temporária de gravação'}});
+    });
+    await upload(payload);
+    await expect.poll(async () => {
+      const c=await cache(a);
+      return failures>0 && c.pending && c.revision===initial.revision &&
+        c.data.studyEvents.some(e=>e.id===event.id);
+    }).toBe(true);
+    const pending=await cache(a);
+    check(equal({...pending.data,updatedAt:initial.data.updatedAt,studyEvents:pending.data.studyEvents.filter(e=>e.id!==event.id)},initial.data),
+      'O candidato modificou dados alheios à importação');
+    check((await reload(b,initial.owner)).revision===initial.revision,'Falha simulada alterou o remoto');
+    await a.unroute(rpcFilter);
+    await observe(a,'estudo_student_states',()=>a.reload());
+    await synced(a);
+    const recovered=await cache(a);
+    check(!recovered.pending && recovered.owner===initial.owner && recovered.revision===initial.revision+1 && equal(recovered.data,pending.data),'Retentativa não convergiu');
+    const remote=await reload(b,initial.owner);
+    check(equal(remote.data,recovered.data) && remote.revision===recovered.revision,'Cache e nuvem divergiram');
+    // Substituição com o próprio backup completo mantém todos os dados; apenas o timestamp/revisão avança.
+    await view(a,'backup');
+    const beforeReplace=await cache(a);
+    const result=await observe(a,'rpc/save_estudo_state',()=>upload(beforeReplace.data,true));
+    check(result.rows[0]?.ok===true,'RPC não confirmou substituição completa');
+    await synced(a);
+    const after=await reload(b,initial.owner);
+    check(after.revision===beforeReplace.revision+1 &&
+      equal({...after.data,updatedAt:beforeReplace.data.updatedAt},beforeReplace.data),'Round-trip completo alterou o conteúdo');
+    console.log('Backup QA: rejeições atômicas, pendência, retentativa e round-trip, revisões',initial.revision,recovered.revision,after.revision);
+  } finally {
+    try {
+      await a.context().close();
+      if (initial) await cleanup(b,initial,[marker]);
+    } finally {
+      await b.context().close();
+    }
+  }
+});
