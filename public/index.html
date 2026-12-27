@@ -7573,7 +7573,8 @@
 
       // Keyboard Shortcuts
       document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankOriginQuestionsPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); const input = $('bankExplorerSearch'); if (input) input.focus({ preventScroll: true }); return; }
+        if (['authGate', 'syncConflictModal', 'confirmModal'].some(id => !$(id).classList.contains('hidden'))) return;
+        if (!['helpModal', 'redoModal', 'editQuestionModal'].some(id => !$(id).classList.contains('hidden')) && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankOriginQuestionsPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); const input = $('bankExplorerSearch'); if (input) input.focus({ preventScroll: true }); return; }
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         // Não sequestrar atalhos do navegador (Ctrl/Cmd+C, Ctrl+F...) nem repetir ao segurar a tecla
