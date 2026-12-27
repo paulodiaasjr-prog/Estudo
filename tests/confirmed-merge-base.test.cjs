@@ -54,7 +54,7 @@ test('token refresh for hydrated account cannot invalidate in-flight comparison 
 test('timer does not mutate conflicted session or trigger a competing cloud load',()=>{
   let time=1000,tick,checkpoints=0,finishes=0;
   const c={db:{activeExam:{id:'s',mode:'prova',timerType:'down',countdownSec:60,elapsedSec:40,currentIndex:0,timePerQ:{0:40}},updatedAt:0},
-    timerPaused:false,cloudStale:true,pendingSyncConflict:{},cloudReady:false,HAS_SUPABASE_SYNC:true,
+    timerPaused:false,restoreOperation:null,cloudStale:true,pendingSyncConflict:{},cloudReady:false,HAS_SUPABASE_SYNC:true,
     Date:{now:()=>time},stopTimer:()=>{},setInterval:fn=>{tick=fn;return 1},updateTimerDisplay:()=>{},
     timerInterval:null,lastTickTs:0,tickPersistCounter:0,timerCloudPersistCounter:0,hasPendingCloudSync:false,
     writeLocalNow:()=>checkpoints++,finishExam:()=>finishes++,showToast:()=>{},

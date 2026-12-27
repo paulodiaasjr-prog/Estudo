@@ -363,3 +363,84 @@ test('Exclusão offline de compromisso não reaparece ao combinar inclusão inde
     }
   }
 });
+
+test('Restauração: confirmação obsoleta e resposta perdida preservam progresso local', async ({browser}) => {
+  test.skip(!localQA, 'Restauração concorrente reservada à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  const marker='QA-RESTORE-'+randomUUID();
+  let initial, release, restored, restores=0, saves=0;
+  const gate=new Promise(r=>{release=r;});
+  const filter='**/rest/v1/rpc/restore_estudo_state_version';
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    const snapshots=await versions(a);
+    check(snapshots.length>0,'Fixture sem versões preservadas');
+    const target=snapshots[0];
+    const button=a.locator('[data-restore-version="'+target.id+'"]');
+    a.on('request',req=>{
+      if(req.method()==='POST' && req.url().endsWith('/rpc/restore_estudo_state_version')) restores++;
+      if(req.method()==='POST' && req.url().endsWith('/rpc/save_estudo_state')) saves++;
+    });
+    await button.click();
+    // Simular handler disparado enquanto confirmação está aberta (corrida local).
+    await a.locator('#btnTheme').evaluate(el=>el.click());
+    await synced(a);
+    await a.locator('#btnConfirmOk').click();
+    await expect(a.locator('#toast')).toContainText('O progresso mudou durante a confirmação');
+    check(restores===0,'Confirmação obsoleta disparou restauração');
+    const toggled=await reload(b,initial.owner);
+    check(toggled.revision===initial.revision+1 && toggled.data.theme!==initial.data.theme,'Alteração local não confirmada');
+    await a.locator('#btnTheme').click(); await synced(a);
+    const base=await reload(b,initial.owner);
+    check(equal({...base.data,updatedAt:initial.data.updatedAt},initial.data),'Recomposição antes da restauração falhou');
+    // Executar a RPC real em loopback e reter a resposta para reproduzir
+    // uma alteração local após o servidor já ter restaurado a versão.
+    await a.route(filter,async route=>{
+      check(new URL(route.request().url()).origin==='http://127.0.0.1:54321','RPC fora do ambiente descartável');
+      const response=await route.fetch();
+      const body=await response.json();
+      restored=Array.isArray(body)?body[0]:body;
+      await gate;
+      // O servidor confirmou a operação, mas o navegador recebe erro de transporte.
+      await route.fulfill({status:503,json:{message:'QA resposta da restauração perdida'}});
+    });
+    await expect(button).toBeEnabled(); await button.click();
+    await a.locator('#btnConfirmOk').click();
+    await expect.poll(()=>Boolean(restored?.ok)).toBe(true);
+    check(restored.revision===base.revision+1,'RPC não avançou a revisão esperada');
+    const beforeEdit=await cache(a);
+    check(beforeEdit.restorePending===true && beforeEdit.pending && beforeEdit.revision===base.revision,'Intenção não persistida antes da RPC');
+    const savesBefore=saves;
+    await view(a,'plan'); await add(a,marker);
+    await expect.poll(async()=>{
+      const c=await cache(a);
+      return c.restorePending===true && c.pending && c.data.studyEvents.some(e=>e.title===marker);
+    }).toBe(true);
+    const device=await cache(a);
+    check(saves===savesBefore,'Gravação concorrente à restauração');
+    const remote=await reload(b,initial.owner);
+    check(remote.revision===restored.revision && equal(remote.data,restored.state_data),'Estado restaurado não confirmado no servidor');
+    release();
+    await expect(a.locator('#btnRetrySyncConflict')).toBeEnabled();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled();
+    const uncertain=await cache(a);
+    check(uncertain.syncConflict?.manualOnly===true && equal(device.data,uncertain.data),'Falha de resposta descartou o progresso local');
+    await a.unroute(filter);
+    await a.locator('#btnRetrySyncConflict').click();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#syncConflictModal')).toBeVisible();
+    const chosen=await observe(a,'rpc/resolve_estudo_sync_conflict_v2',()=>a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    const final=await reload(b,initial.owner);
+    check(chosen.rows[0]?.ok && final.revision===restored.revision+1 && equal(final.data,device.data),
+      'Escolha local não preservou dados após resposta perdida');
+    console.log('Restauração concorrente QA: confirmação bloqueada, resposta perdida, versão local recuperada; revisão',final.revision);
+  } finally {
+    release();
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,[marker]);
+    } finally { await b.context().close(); }
+  }
+});

@@ -22,7 +22,7 @@ function setup() {
   let clicks = 0, saves = 0, confirm, quota = false;
   const ctx = {
     activeUser:{id:'qa-a'}, authGeneration:1, cloudReady:true, cloudStale:false,
-    pendingSyncConflict:null, backupImportMode:'merge', stateRevision:4, userStorageKey:'qa-cache',
+    pendingSyncConflict:null, restoreOperation:null, backupImportMode:'merge', stateRevision:4, userStorageKey:'qa-cache',
     saveInFlight:false, hasPendingCloudSync:false, localDebounceTimer:null, saveDebounceTimer:null,
     db:{...full(),bank:[question],studyEvents:[event('keep')]},
     SRS_PRESETS:{default:[],intensive:[],longterm:[]}, LETTERS:['A','B','C','D','E'],
