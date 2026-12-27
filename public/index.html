@@ -6156,7 +6156,8 @@
         const archivedAt = Number(archive && archive.archivedAt) || 0;
         const lastErrorAt = Date.parse(source.lastErrorAt || '') || 0;
         const isArchived = Boolean(archivedAt && archivedAt >= lastErrorAt);
-        const status = isArchived ? 'archived' : source.lastAttemptCorrect ? 'corrected' : 'pending';
+        const isConfidentlyCorrect = Boolean(source.lastAttemptCorrect) && !['Chute', 'Dúvida'].includes(source.lastAttemptCertainty || '');
+        const status = isArchived ? 'archived' : isConfidentlyCorrect ? 'corrected' : 'pending';
         return {
           ...source,
           ans: source.lastAttemptAnswer || 'Em branco',
@@ -6282,7 +6283,7 @@
 
     async function archiveAllCorrectedErrorQuestions() {
       const corrected = getHistoricalWrongItems(false).filter((item) => {
-        if (!item.lastAttemptCorrect || !item.errorCount) return false;
+        if (!item.lastAttemptCorrect || !item.errorCount || ['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')) return false;
         const archive = db.bankStudy.errorArchive[item.key];
         const archivedAt = Number(archive && archive.archivedAt) || 0;
         return !archivedAt || (Date.parse(item.lastErrorAt || '') || 0) > archivedAt;
@@ -6382,7 +6383,7 @@
 
       const allErrors = getHistoricalWrongItems(false);
       const correctedPending = allErrors.filter((item) => {
-        if (!item.lastAttemptCorrect) return false;
+        if (!item.lastAttemptCorrect || ['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')) return false;
         const archive = db.bankStudy.errorArchive[item.key];
         return !archive || (Date.parse(item.lastErrorAt || '') || 0) > (Number(archive.archivedAt) || 0);
       }).length;
@@ -6396,7 +6397,7 @@
         const archive = db.bankStudy.errorArchive[item.key];
         return !archive || (Number(archive.archivedAt) || 0) < (Date.parse(item.lastErrorAt || '') || 0);
       }).length;
-      const correctedCount = allErrors.filter((item) => item.lastAttemptCorrect).length;
+      const correctedCount = allErrors.filter((item) => item.lastAttemptCorrect && !['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')).length;
       const archivedCount = allErrors.filter((item) => {
         const archive = db.bankStudy.errorArchive[item.key];
         return archive && (Number(archive.archivedAt) || 0) >= (Date.parse(item.lastErrorAt || '') || 0);
@@ -6421,8 +6422,8 @@
         const expanded = errorNotebookExpanded.has(item.key);
         const lastWrong = item.lastWrongAnswer || 'Em branco';
         const latestAnswer = item.lastAttemptAnswer || 'Em branco';
-        const statusLabel = item.isArchived ? 'Arquivada' : item.ok ? 'Corrigida posteriormente' : 'Erro pendente';
-        const statusClass = item.isArchived ? 'badge-topic' : item.ok ? 'badge-success' : 'badge-danger';
+        const statusLabel = item.isArchived ? 'Arquivada' : item.status === 'corrected' ? 'Corrigida posteriormente' : item.ok ? 'Acerto com Chute/Dúvida — manter em revisão' : 'Erro pendente';
+        const statusClass = item.isArchived ? 'badge-topic' : item.status === 'corrected' ? 'badge-success' : item.ok ? 'badge-warning' : 'badge-danger';
         let card = '<article class="card error-notebook-item">';
         card += '<div class="error-notebook-row">';
         card += '<button class="error-notebook-trigger" type="button" data-error-toggle="' + escapeHtml(item.key) +
