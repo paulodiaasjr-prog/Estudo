@@ -34,55 +34,7 @@ jobs:
           s=p.read_text()
           s=re.sub(r'(?m)^site_url\s*=.*$', 'site_url = "http://127.0.0.1:4173"', s)
           s=re.sub(r'(?m)^additional_redirect_urls\s*=.*$', 'additional_redirect_urls = ["http://127.0.0.1:4173"]', s)
-          s,n=re.subn(r'(?m)^minimum_password_length\s*=.*
-          PY
-          mkdir -p supabase/migrations
-          cp "$GITHUB_WORKSPACE/supabase/bootstrap/00-initial.sql" supabase/migrations/20261226000000_bootstrap.sql
-          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
-          supabase migration new state_rpc_only
-          candidate="$(find supabase/migrations -maxdepth 1 -name '*_state_rpc_only.sql' -print -quit)"
-          test -n "$candidate"
-          cp "$GITHUB_WORKSPACE/supabase/qa/candidate-state-rpc-only.sql" "$candidate"
-          supabase start > "$RUNNER_TEMP/estudo-start.log" 2>&1 || { echo '::error::Falha ao iniciar a stack local'; tail -n 30 "$RUNNER_TEMP/estudo-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
-          supabase status -o env > "$RUNNER_TEMP/estudo-native.env"
-          chmod 600 "$RUNNER_TEMP/estudo-native.env"
-      - name: Instalar Playwright
-        run: |
-          npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
-      - name: Homologar Auth, RPC e sincronização
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/estudo-native.env"
-          test "$API_URL" = 'http://127.0.0.1:54321'
-          : "${ANON_KEY:?ANON_KEY ausente}" "${SERVICE_ROLE_KEY:?SERVICE_ROLE_KEY ausente}"
-          echo "::add-mask::$ANON_KEY"
-          echo "::add-mask::$SERVICE_ROLE_KEY"
-          export QA_ANON_KEY="$ANON_KEY" QA_SERVICE_KEY="$SERVICE_ROLE_KEY"
-          export ESTUDO_E2E_URL=http://127.0.0.1:4173 ESTUDO_E2E_LOCAL=true ESTUDO_E2E_ALLOW_WRITES=true
-          export ESTUDO_E2E_EMAIL=sync-qa@example.test
-          export ESTUDO_E2E_PASSWORD="QaA!$(openssl rand -hex 24)"
-          echo "::add-mask::$ESTUDO_E2E_PASSWORD"
-          node -e 'require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.QA_ANON_KEY})+";\n")'
-          python -m http.server 4173 --bind 127.0.0.1 --directory public >/dev/null 2>&1 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
-          npm test
-          set +e
-          node supabase/qa/native-auth.cjs
-          native=$?
-          unset QA_SERVICE_KEY SERVICE_ROLE_KEY
-          npm run test:e2e
-          sync=$?
-          set -e
-          test "$native" = 0 && test "$sync" = 0
-      - name: Encerrar stack local
-        if: always()
-        run: |
-          cd "$RUNNER_TEMP/estudo-native" && supabase stop --no-backup
-, 'minimum_password_length = 12', s)
+          s,n=re.subn(r'(?m)^minimum_password_length\s*=.*$', 'minimum_password_length = 12', s)
           assert n == 1, "minimum_password_length não encontrada na configuração local"
           p.write_text(s)
           PY
