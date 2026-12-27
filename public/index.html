@@ -5598,6 +5598,8 @@
         if (!(await showConfirmModal('Finalizar simulado', msg, 'Finalizar'))) return;
       }
 
+      // A confirmação é assíncrona: o timer ou outra ação pode ter encerrado a sessão.
+      if (db.activeExam !== ex || ex.finishedAt || db.history.some(h => h.id === ex.id)) return;
       stopTimer();
       ex.finishedAt = new Date().toISOString();
       db.history.push(ex);
