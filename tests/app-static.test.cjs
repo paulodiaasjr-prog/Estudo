@@ -8,12 +8,12 @@ const indexPath = path.join(__dirname, '..', 'public', 'index.html');
 const html = fs.readFileSync(indexPath, 'utf8');
 
 function getScriptBlocks(source) {
-  return [...source.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script\\s*>/gi)].map((match, index) => ({
+  return [...source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].map((match, index) => ({
     index,
     attributes: match[1] || '',
     body: match[2] || '',
-    src: (match[1].match(/\\bsrc=["']([^"']+)["']/i) || [])[1] || null,
-    type: (match[1].match(/\\btype=["']([^"']+)["']/i) || [])[1] || 'text/javascript'
+    src: (match[1].match(/\bsrc=["']([^"']+)["']/i) || [])[1] || null,
+    type: (match[1].match(/\btype=["']([^"']+)["']/i) || [])[1] || 'text/javascript'
   }));
 }
 
@@ -34,8 +34,8 @@ test('all classic inline JavaScript blocks compile without syntax errors', () =>
 
   classicBlocks.forEach((block) => {
     assert.doesNotThrow(
-      () => new vm.Script(block.body, { filename: `public/index.html:inline-script-${block.index + 1}` }),
-      `Inline script ${block.index + 1} contains a JavaScript syntax error`
+      () => new vm.Script(block.body, { filename: 'public/index.html:inline-script-' + (block.index + 1) }),
+      'Inline script ' + (block.index + 1) + ' contains a JavaScript syntax error'
     );
   });
 });
