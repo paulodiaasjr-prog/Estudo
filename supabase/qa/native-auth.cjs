@@ -1,0 +1,107 @@
+const { chromium } = require('@playwright/test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+
+const api = 'http://127.0.0.1:54321';
+const app = 'http://127.0.0.1:4173';
+const mail = 'http://127.0.0.1:54324';
+const anon = process.env.QA_ANON_KEY;
+const admin = process.env.QA_SERVICE_KEY;
+const emailA = process.env.ESTUDO_E2E_EMAIL;
+const passA = process.env.ESTUDO_E2E_PASSWORD;
+const emailB = 'recovery-' + randomUUID() + '@example.test';
+const passB = 'QaB!' + randomUUID();
+const newPass = 'QaC!' + randomUUID();
+const state = () => ({schemaVersion:1,history:[],activeExam:null,activeExams:[],theme:'dark',uiThemeVersion:2,updatedAt:1,srs:{},srsConfig:{preset:'default',batchLimit:15,includeUncertain:true},studyEvents:[],bankStudy:{favorites:{},review:{},consulted:{},errorArchive:{}}});
+function check(ok, name) { if (!ok) throw new Error(name); }
+async function req(path, method='GET', data, token=anon, key=anon) {
+  const response = await fetch(api+path,{method,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'},body:data===undefined?undefined:JSON.stringify(data)});
+  let body;
+  try { body=await response.json(); } catch { body=null; }
+  return {ok:response.ok,status:response.status,body};
+}
+async function register(email,password) {
+  const v = await req('/auth/v1/admin/users','POST',{email,password,email_confirm:true},admin,admin);
+  check(v.ok,'criação da identidade QA falhou');
+  return v.body.id;
+}
+async function login(email,password) {
+  return req('/auth/v1/token?grant_type=password','POST',{email,password});
+}
+async function save(token,data,revision) {
+  return req('/rest/v1/rpc/save_estudo_state','POST',{p_data:data,p_expected_revision:revision},token);
+}
+async function main(){
+  check(anon && admin && emailA.endsWith('@example.test') && passA,'configuração QA inválida');
+  const a=await register(emailA,passA), b=await register(emailB,passB);
+  const ar=await login(emailA,passA), br=await login(emailB,passB);
+  check(ar.ok&&br.ok,'login Auth nativo');
+  const at=ar.body.access_token, bt=br.body.access_token;
+  check((await save(at,state(),0)).body?.[0]?.ok,'salvamento A');
+  check((await save(bt,state(),0)).body?.[0]?.ok,'salvamento B');
+  const direct=await req('/rest/v1/estudo_student_states?user_id=eq.'+a,'PATCH',{data:{tamper:true}},at);
+  check(!direct.ok,'PATCH direto permitido');
+  check(!(await req('/rest/v1/estudo_student_states','POST',{user_id:a,data:{}},at)).ok,'INSERT direto permitido');
+  check((await save(at,state(),0)).body?.[0]?.stale,'revisão antiga aceita');
+  const tooBig=await save(at,{oversize:'x'.repeat(8388608)},1);
+  check(!tooBig.ok,'payload excessivo aceito');
+  const resolved=await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v2','POST',{p_choice:'device',p_local_data:state(),p_final_data:null,p_expected_remote_revision:1,p_local_revision:1},at);
+  check(resolved.body?.[0]?.ok,'conflito nativo A');
+  const own=await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60},at);
+  check(own.ok && own.body.length===2,'snapshots nativos A');
+  const foreign=await req('/rest/v1/estudo_student_states?user_id=eq.'+a,'GET',undefined,bt);
+  check(foreign.ok && foreign.body.length===0,'leitura cruzada permitida');
+  const foreignHistory=await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60},bt);
+  check(foreignHistory.ok&&foreignHistory.body.length===0,'histórico cruzado permitido');
+  const restore=await req('/rest/v1/rpc/restore_estudo_state_version','POST',{p_version_id:own.body[0].id,p_expected_revision:1},bt);
+  check(!restore.ok,'restauração cruzada permitida');
+  check(!(await req('/rest/v1/estudo_student_state_versions','GET',undefined,at)).ok,'acesso direto a snapshots');
+  check(!(await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60})).ok,'histórico anônimo permitido');
+  check(!(await req('/rest/v1/rpc/publish_estudo_questions','POST',{p_questions:[]},bt)).ok,'publicação não-admin permitida');
+  const aFinal=await req('/rest/v1/estudo_student_states?user_id=eq.'+a,'GET',undefined,at);
+  check(aFinal.body[0].revision===2,'revisão A inesperada');
+  console.log('PASS PostgREST e Auth reais: duas identidades, isolamento, RPC, revisão, payload, histórico e grants.');
+  const browser=await chromium.launch();
+  try {
+    const p=await browser.newPage();
+    await p.route('**/*', route=>{
+      const u=new URL(route.request().url());
+      return ['127.0.0.1','localhost','cdn.jsdelivr.net'].includes(u.hostname)?route.continue():route.abort();
+    });
+    await p.goto(app);
+    await p.locator('#authEmail').fill(emailB);
+    const recovery=p.waitForResponse(r=>r.url().startsWith(api+'/auth/v1/recover'));
+    await p.locator('#authForgot').click();
+    check((await recovery).ok(),'solicitação de recuperação falhou');
+    let message;
+    for(let i=0;i<30&&!message;i++){
+      const list=await (await fetch(mail+'/api/v1/messages')).json();
+      message=list.messages?.find(m=>m.To?.some(x=>x.Address===emailB));
+      if(!message) await new Promise(r=>setTimeout(r,1000));
+    }
+    check(message,'e-mail de recuperação não chegou ao Mailpit');
+    const msg=await (await fetch(mail+'/api/v1/message/'+message.ID)).json();
+    const html=msg.HTML||msg.Text||'';
+    const link=html.match(/https?:\/\/(?:127\.0\.0\.1|localhost):54321\/auth\/v1\/verify\?[^"'\s<>]+/)?.[0]?.replaceAll('&amp;','&');
+    check(link,'link local de recuperação ausente');
+    await p.goto(link);
+    await p.locator('#authTitle').filter({hasText:'Definir nova senha'}).waitFor({timeout:30000});
+    await p.locator('#authPassword').fill(newPass);
+    const updated=p.waitForResponse(r=>r.url()===api+'/auth/v1/user'&&r.request().method()==='PUT');
+    await p.locator('#authSubmit').click();
+    check((await updated).ok(),'atualização da senha falhou');
+    check(!(await login(emailB,passB)).ok,'senha anterior ainda aceita');
+    const fresh=await browser.newPage();
+    await fresh.route('**/*', route=>['127.0.0.1','cdn.jsdelivr.net'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+    await fresh.goto(app);
+    await fresh.locator('#authEmail').fill(emailB);
+    await fresh.locator('#authPassword').fill(newPass);
+    await fresh.locator('#authSubmit').click();
+    await fresh.locator('.app-shell').waitFor({state:'visible',timeout:45000});
+    await fresh.locator('#syncStatus').filter({hasText:'Sincronizado'}).waitFor();
+    const data=await fresh.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('estudo_student_cache_v1:')).map(k=>[k,JSON.parse(localStorage[k]).revision]));
+    check(data.length===1&&data[0][0].endsWith(b)&&data[0][1]===1,'identidade/progresso após recuperação');
+    console.log('PASS recuperação: e-mail capturado, nova senha, senha antiga recusada e progresso preservado.');
+  } finally { await browser.close(); }
+}
+main().catch(e=>{console.error('Falha QA nativa:',e.message.split('\n')[0].replace(/https?:\/\/\S+/g,'[URL omitida]'));process.exitCode=1;});
