@@ -1441,16 +1441,20 @@
   .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
   .home-week-bar-col label,.home-week-bar-col small { color:var(--muted-2); }
   .home-empty-state strong { color:var(--text); }
-  .analytics-main-grid { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr); gap:14px; align-items:stretch; margin-bottom:14px; }
+  .analytics-main-grid { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(320px,1fr); gap:14px; align-items:start; margin-bottom:14px; }
   .analytics-main-grid > .card { min-width:0; margin-bottom:0; }
-  .analytics-chart-card,.analytics-material-card { min-height:330px; padding:19px 20px; }
+  .analytics-chart-card,.analytics-material-card { min-height:0; height:auto; padding:17px 18px; }
+  .analytics-chart-card { align-self:start; }
+  .analytics-material-card { align-self:start; }
+  #evolutionChartWrap { min-height:0; }
+  .analytics-material-card .material-performance-list { max-height:285px; overflow-y:auto; }
   .analytics-card-subtitle { margin-top:4px; color:var(--muted-2); font-size:11px; font-weight:400; }
   .period-label { display:inline-flex; align-items:center; border:1px solid var(--border-soft); border-radius:18px; padding:6px 10px; color:var(--muted-2); background:#202527; font-size:10px; white-space:nowrap; }
   .analytics-kpis .kpi { min-height:105px; padding:16px 18px; }
   .analytics-kpis .kpi-value { font-size:25px; margin-top:8px; }
-  .weekly-performance-chart { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; min-width:350px; padding:12px 2px 0; }
+  .weekly-performance-chart { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; min-width:300px; padding:9px 2px 0; }
   .weekly-performance-week { display:flex; min-width:0; flex-direction:column; align-items:center; }
-  .weekly-performance-bars { height:188px; width:100%; display:flex; align-items:flex-end; justify-content:center; gap:7px; padding:0 4px 8px; border-bottom:1px solid var(--border-soft); }
+  .weekly-performance-bars { height:112px; width:100%; display:flex; align-items:flex-end; justify-content:center; gap:7px; padding:0 4px 8px; border-bottom:1px solid var(--border-soft); }
   .weekly-performance-bar { width:min(25px,34%); min-height:0; height:var(--bar-height); border-radius:5px 5px 0 0; position:relative; transition:height .2s ease; }
   .weekly-performance-bar.correct { background:#879e8b; }
   .weekly-performance-bar.wrong { background:#455153; }
@@ -2077,7 +2081,36 @@
       .error-notebook-row-actions .btn { width:100%; min-height:40px; }
     }
 
-  </style>
+  
+  .analytics-history-card { margin:0 0 14px; padding:17px 18px; }
+  .analytics-history-heading { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-bottom:11px; }
+  .analytics-history-heading p { color:var(--muted-2); font-size:11px; margin:4px 0 0; }
+  .analytics-session-list { display:flex; flex-direction:column; max-height:430px; overflow-y:auto; }
+  .analytics-session-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:14px; padding:11px 3px; border-bottom:1px solid var(--border-soft); }
+  .analytics-session-row:last-child { border-bottom:0; }
+  .analytics-session-main { min-width:0; }
+  .analytics-session-title { color:var(--text); font-size:12px; font-weight:700; line-height:1.45; overflow-wrap:anywhere; }
+  .analytics-session-meta { margin-top:4px; color:var(--muted-2); font-size:10px; line-height:1.45; }
+  .analytics-session-score { display:flex; min-width:62px; flex-direction:column; align-items:flex-end; gap:2px; }
+  .analytics-session-score strong { color:var(--success); font-size:15px; }
+  .analytics-session-score span { color:var(--muted-2); font-size:9px; white-space:nowrap; }
+  .analytics-session-open { white-space:nowrap; min-height:36px; }
+  .analytics-history-empty { display:flex; flex-direction:column; gap:5px; padding:16px; border:1px dashed var(--border-soft); border-radius:9px; }
+  .analytics-history-empty strong { color:var(--text); font-size:12px; }
+  .analytics-history-empty span { color:var(--muted-2); font-size:11px; }
+  [data-theme="light"] .analytics-session-row { border-color:#d9e1db; }
+  [data-theme="light"] .analytics-session-title { color:#26362b; }
+  [data-theme="light"] .analytics-session-meta, [data-theme="light"] .analytics-session-score span { color:#657268; }
+  @media(max-width:680px) {
+    .analytics-session-row { grid-template-columns:minmax(0,1fr) auto; gap:7px 10px; }
+    .analytics-session-score { grid-column:2; grid-row:1; }
+    .analytics-session-open { grid-column:1 / -1; width:100%; }
+    .analytics-history-heading { align-items:flex-start; }
+    .analytics-chart-card,.analytics-material-card { min-height:0; }
+    .weekly-performance-bars { height:96px; }
+  }
+
+</style>
 </head>
 <body>
   <section id="authGate" class="auth-gate no-print" aria-label="Acesso ao ESTUDO">
@@ -2483,6 +2516,14 @@
           <div id="globalWeakTopics"></div>
         </div>
       </div>
+
+      <section class="card analytics-history-card" aria-labelledby="analyticsHistoryTitle">
+        <div class="analytics-history-heading">
+          <div><div class="card-title" id="analyticsHistoryTitle" style="margin:0;">Histórico de sessões</div><p>Abra o relatório completo de qualquer simulado ou caderno concluído.</p></div>
+          <span class="period-label" id="analyticsHistoryCount">0 sessões</span>
+        </div>
+        <div id="analyticsHistoryList" class="analytics-session-list"></div>
+      </section>
 
       <div class="card analytics-comparator-card">
         <div class="card-title"><div><span>Comparador de sessões</span><div class="analytics-card-subtitle">Compare resultados, tempo e evolução entre duas sessões.</div></div></div>
@@ -5933,6 +5974,7 @@
 
       renderEvolutionSvg(hist);
       renderMaterialPerformance(hist);
+      renderAnalyticsSessionHistory(hist);
 
       const opts = hist.map((h, i) => `<option value="${escapeHtml(h.id)}">#${i + 1} — ${escapeHtml(h.title)} (${formatDate(h.finishedAt)})</option>`).join('');
       $('cmpSelectA').innerHTML = opts;
@@ -6027,6 +6069,35 @@
       '</div>';
     }
 
+
+    function renderAnalyticsSessionHistory(history) {
+      const host = $('analyticsHistoryList');
+      const count = $('analyticsHistoryCount');
+      if (!host) return;
+      const sessions = (Array.isArray(history) ? history : []).slice().sort((a,b) =>
+        (Date.parse(b.finishedAt || b.startedAt || '') || 0) - (Date.parse(a.finishedAt || a.startedAt || '') || 0)
+      );
+      if (count) count.textContent = sessions.length + (sessions.length === 1 ? ' sessão' : ' sessões');
+      if (!sessions.length) {
+        host.innerHTML = '<div class="analytics-history-empty"><strong>Nenhuma sessão concluída ainda.</strong><span>Quando você finalizar um simulado ou caderno, o relatório individual aparecerá aqui.</span></div>';
+        return;
+      }
+      host.innerHTML = sessions.map((record,index) => {
+        const metrics = computeMetrics(record);
+        const answered = metrics.correct + metrics.wrong;
+        const mode = record.mode === 'prova' ? 'Modo prova' : 'Modo estudo';
+        const date = formatDate(record.finishedAt || record.startedAt);
+        return '<article class="analytics-session-row">' +
+          '<div class="analytics-session-main">' +
+            '<div class="analytics-session-title">' + escapeHtml(record.title || 'Sessão de questões') + '</div>' +
+            '<div class="analytics-session-meta">' + escapeHtml(date) + ' · ' + mode + ' · ' + metrics.total + ' questões · ' + answered + '/' + metrics.total + ' respondidas</div>' +
+          '</div>' +
+          '<div class="analytics-session-score"><strong>' + metrics.pct + '%</strong><span>' + metrics.correct + '/' + metrics.total + ' acertos</span></div>' +
+          '<button class="btn btn-sm btn-soft-primary analytics-session-open" type="button" data-analytics-report="' + escapeHtml(record.id) + '">Abrir relatório</button>' +
+        '</article>';
+      }).join('');
+    }
+
     function renderMaterialPerformance(history) {
       const host = $('globalWeakTopics');
       if (!host) return;
@@ -6104,8 +6175,8 @@
       const maxValue = Math.max(1, ...buckets.map((b) => Math.max(b.correct, b.wrong)));
       const fmtDay = (d) => String(d.getDate()).padStart(2, '0');
       host.innerHTML = `<div class="weekly-performance-chart">${buckets.map((b) => {
-        const correctHeight = b.correct ? Math.max(5, Math.round((b.correct / maxValue) * 150)) : 0;
-        const wrongHeight = b.wrong ? Math.max(5, Math.round((b.wrong / maxValue) * 150)) : 0;
+        const correctHeight = b.correct ? Math.max(5, Math.round((b.correct / maxValue) * 86)) : 0;
+        const wrongHeight = b.wrong ? Math.max(5, Math.round((b.wrong / maxValue) * 86)) : 0;
         return `<div class="weekly-performance-week">
           <div class="weekly-performance-bars">
             <div class="weekly-performance-bar correct" style="--bar-height:${correctHeight}px;" title="${b.correct} acertos">${b.correct ? `<span>${b.correct}</span>` : ''}</div>
@@ -7272,6 +7343,14 @@
       });
 
       // Analytics Comparator
+      $('view-analytics').addEventListener('click', (e) => {
+        const report = e.target.closest('[data-analytics-report]');
+        if (!report) return;
+        const record = db.history.find((item) => item.id === report.dataset.analyticsReport);
+        if (!record) { showToast('O relatório desta sessão não foi encontrado no histórico.'); return; }
+        currentResultId = record.id;
+        showView('results');
+      });
       $('btnAnalyzePerformance').addEventListener('click', () => {
         performanceAnalysisVisible = !performanceAnalysisVisible;
         renderPerformanceAnalysis();
