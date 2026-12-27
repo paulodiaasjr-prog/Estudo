@@ -39,7 +39,10 @@ jobs:
           mkdir -p supabase/migrations
           cp "$GITHUB_WORKSPACE/supabase/bootstrap/00-initial.sql" supabase/migrations/20261226000000_bootstrap.sql
           cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
-          cp "$GITHUB_WORKSPACE/supabase/qa/candidate-state-rpc-only.sql" supabase/migrations/20261227999999_candidate.sql
+          supabase migration new state_rpc_only
+          candidate="$(find supabase/migrations -maxdepth 1 -name '*_state_rpc_only.sql' -print -quit)"
+          test -n "$candidate"
+          cp "$GITHUB_WORKSPACE/supabase/qa/candidate-state-rpc-only.sql" "$candidate"
           supabase start > "$RUNNER_TEMP/estudo-start.log" 2>&1 || { echo '::error::Falha ao iniciar a stack local'; tail -n 30 "$RUNNER_TEMP/estudo-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
           supabase status -o env > "$RUNNER_TEMP/estudo-native.env"
           chmod 600 "$RUNNER_TEMP/estudo-native.env"

@@ -57,3 +57,10 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-only.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+      - name: Reversão controlada e reaplicação descartável
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-state-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-direct-write.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-only.sql

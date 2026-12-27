@@ -1,0 +1,35 @@
+name: ESTUDO — verificação pré-implantação somente leitura
+on:
+  push:
+    branches: ['qa/etapa-5.3-supabase']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  published:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Identidade dos assets públicos e contrato de gravação
+        shell: bash
+        run: |
+          set -euo pipefail
+          origin=https://estudo.paulo-diaas-jr.workers.dev
+          mkdir -p "$RUNNER_TEMP/estudo-readonly"
+          curl --fail --silent --show-error --max-time 30 --proto '=https' "$origin/" -o "$RUNNER_TEMP/estudo-readonly/index.html"
+          curl --fail --silent --show-error --max-time 30 --proto '=https' "$origin/config.js" -o "$RUNNER_TEMP/estudo-readonly/config.js"
+          git rev-parse HEAD
+          cmp public/index.html "$RUNNER_TEMP/estudo-readonly/index.html"
+          cmp public/config.js "$RUNNER_TEMP/estudo-readonly/config.js"
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path("public/index.html").read_text()
+          calls=list(re.finditer(r"\.from\(['\"]estudo_student_states['\"]\)",s))
+          assert calls and all(re.match(r"\s*\.select\(",s[m.end():]) for m in calls), "Contrato de estado direto inesperado"
+          assert re.search(r"\.rpc\(['\"]save_estudo_state['\"]",s), "RPC de gravação ausente"
+          print("PASS: assets de produção iguais aos de main; leitura via tabela e gravação via RPC.")
+          PY
