@@ -3677,8 +3677,20 @@
       if (!pendingSyncConflict || !activeUser || !supabaseClient || !navigator.onLine || syncConflictRefreshInFlight || resolving) return false;
       const ownerId = activeUser.id;
       const generation = authGeneration;
-      const localRevision = Number(pendingSyncConflict.localRevision) || stateRevision;
-      const manualOnly = Boolean(pendingSyncConflict.manualOnly);
+      const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
+      const initialConflict = pendingSyncConflict;
+      const localRevision = Number(initialConflict.localRevision) || stateRevision;
+      const refreshToken = (retryPendingSyncConflict.token = (retryPendingSyncConflict.token || 0) + 1);
+      const isCurrentRefresh = () => Boolean(
+        activeUser &&
+        activeUser.id === ownerId &&
+        authGeneration === generation &&
+        (Number(globalThis.__estudoSyncEpoch) || 0) === requestEpoch &&
+        retryPendingSyncConflict.token === refreshToken &&
+        !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) &&
+        restoreOperation?.phase !== 'rpc' &&
+        pendingSyncConflict === initialConflict
+      );
       syncConflictRefreshInFlight = true;
       setSyncPill('saving', 'Atualizando comparação...');
       $('btnRetrySyncConflict').disabled = true;
@@ -3688,15 +3700,16 @@
           .select('data, revision, updated_at')
           .eq('user_id', ownerId)
           .maybeSingle();
-        if (!activeUser || activeUser.id !== ownerId || generation !== authGeneration ||
-          (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation)) return false;
+        if (!isCurrentRefresh()) return false;
         if (error) throw error;
         if (!remote) throw new Error('A versão remota da conta não está disponível para comparação.');
+        const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly);
         registerSyncConflict(remote.data || {}, Number(remote.revision) || 0, remote.updated_at || null, localRevision, true, manualOnly);
         return true;
       } catch (err) {
-        if (activeUser && activeUser.id === ownerId && generation === authGeneration && pendingSyncConflict) {
-          pendingSyncConflict = { ...pendingSyncConflict, canResolve: false };
+        if (isCurrentRefresh()) {
+          const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly);
+          pendingSyncConflict = { ...pendingSyncConflict, canResolve: false, manualOnly };
           hasPendingCloudSync = true;
           cloudStale = true;
           cloudReady = false;
@@ -3711,8 +3724,13 @@
         }
         return false;
       } finally {
-        syncConflictRefreshInFlight = false;
-        if (pendingSyncConflict) showSyncConflictModal(Boolean(pendingSyncConflict.canResolve));
+        if (retryPendingSyncConflict.token === refreshToken) syncConflictRefreshInFlight = false;
+        if (pendingSyncConflict && activeUser?.id === ownerId && authGeneration === generation &&
+          (Number(globalThis.__estudoSyncEpoch) || 0) === requestEpoch &&
+          retryPendingSyncConflict.token === refreshToken &&
+          !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation)) {
+          showSyncConflictModal(Boolean(pendingSyncConflict.canResolve));
+        }
       }
     }
 
@@ -3721,13 +3739,16 @@
       if (syncConflictMergeInFlight || resolving || (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !activeUser || !navigator.onLine || !cloudStale) return;
       const ownerId = activeUser.id;
       const generation = authGeneration;
+      const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
       const conflict = pendingSyncConflict;
       syncConflictMergeInFlight = true;
       try {
         if (saveInFlightPromise) {
           try { await saveInFlightPromise; } catch (_) {}
         }
-        if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation || pendingSyncConflict !== conflict ||
+        if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation ||
+          (Number(globalThis.__estudoSyncEpoch) || 0) !== requestEpoch ||
+          pendingSyncConflict !== conflict ||
           (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) ||
           (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !navigator.onLine || !cloudStale) return;
         const localSnapshot = JSON.parse(JSON.stringify(serializeStudentState()));
@@ -3769,6 +3790,14 @@
       const isSameOwner = () => Boolean(activeUser && activeUser.id === ownerId);
       const isCurrent = () => Boolean(conflictResolutionOperation === operation && isSameOwner() && authGeneration === generation);
       const releaseLock = () => { if (conflictResolutionOperation === operation) conflictResolutionOperation = null; };
+      const invalidatePendingReads = () => {
+        globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+        if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+        syncConflictRefreshInFlight = false;
+      };
+      // Invalida imediatamente consultas remotas já em trânsito (loadFromCloud / retryPendingSyncConflict)
+      // para que nenhuma resposta anterior à resolução sobrescreva ou rebaixe a decisão.
+      invalidatePendingReads();
 
       $('btnKeepLocalVersion').disabled = true;
       $('btnUseCloudVersion').disabled = true;
@@ -3817,8 +3846,17 @@
 
         const remoteRevision = Number(conflict.remoteRevision) || 0;
         const localRevision = Number(conflict.localRevision) || 0;
+        // Persistir o marcador resolutionPending antes de enviar a RPC (mesmo contrato de A-14):
+        // se o cache falhar por quota, abortar sem enviar ao servidor.
         operation.phase = 'rpc';
-        writeLocalNow();
+        if (!writeLocalNow()) {
+          operation.phase = 'done';
+          releaseLock();
+          setSyncPill('error', 'Conflito — cache local não atualizado');
+          showToast('Resolução não iniciada: não foi possível proteger o cache pessoal antes do envio. Libere espaço ou exporte um backup.');
+          return false;
+        }
+        invalidatePendingReads();
         setSyncPill('saving', 'Resolvendo conflito...');
 
         const { data, error } = await supabaseClient.rpc('resolve_estudo_sync_conflict_v2', {
@@ -3832,6 +3870,7 @@
           operation.phase = 'done';
           releaseLock();
           if (isSameOwner() && pendingSyncConflict === conflict) {
+            invalidatePendingReads();
             pendingSyncConflict = { ...conflict, canResolve: false, manualOnly: true };
             hasPendingCloudSync = true;
             cloudStale = true;
@@ -3853,6 +3892,7 @@
             }
             operation.phase = 'done';
             releaseLock();
+            invalidatePendingReads();
             registerSyncConflict(
               result.latest_data && typeof result.latest_data === 'object' && !Array.isArray(result.latest_data) ? result.latest_data : {},
               staleRevision,
@@ -3879,6 +3919,7 @@
           // R-03: alterações locais feitas durante a RPC nunca são sobrescritas por applyLoadedDb.
           operation.phase = 'done';
           releaseLock();
+          invalidatePendingReads();
           registerSyncConflict(finalState, newRevision, new Date().toISOString(), localRevision, true, true);
           showToast('Seu progresso mudou durante a resolução. Compare as versões antes de escolher.');
           return false;
@@ -3886,6 +3927,7 @@
 
         operation.phase = 'done';
         releaseLock();
+        invalidatePendingReads();
         applyLoadedDb(finalState);
         stateRevision = newRevision;
         rememberConfirmedMergeBase(finalState, stateRevision);
@@ -3916,6 +3958,7 @@
           releaseLock();
           if (hadSentRpc) {
             // A falha de transporte não prova que o servidor deixou de executar a resolução.
+            invalidatePendingReads();
             pendingSyncConflict = {
               ...conflict,
               canResolve: false,
@@ -3941,6 +3984,7 @@
           operation.phase = 'done';
           releaseLock();
           if (hadSentRpc && isSameOwner() && pendingSyncConflict === conflict) {
+            invalidatePendingReads();
             pendingSyncConflict = { ...conflict, canResolve: false, manualOnly: true };
             hasPendingCloudSync = true;
             cloudStale = true;
@@ -4032,6 +4076,8 @@
           showToast('Restauração não iniciada: não foi possível proteger o cache pessoal.');
           return;
         }
+        globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+        if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
         setSyncPill('saving', 'Restaurando versão...');
         const { data, error } = await supabaseClient.rpc('restore_estudo_state_version', {
           p_version_id: versionId, p_expected_revision: operation.revision
@@ -4046,6 +4092,8 @@
           throw new Error('Resposta inesperada ao restaurar a versão.');
         if (result.stale || !unchanged() || hasPendingCloudSync || cloudStale || pendingSyncConflict) {
           operation.phase = 'done';
+          globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+          if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
           registerSyncConflict(result.state_data, revision, new Date().toISOString(), operation.revision, true, true);
           showToast('Seu progresso mudou durante a restauração. Compare as versões antes de escolher.');
           return;
@@ -4059,6 +4107,8 @@
         cloudReady = true;
         cloudSyncFailed = false;
         operation.phase = 'done';
+        globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+        if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
         const saved = writeLocalNow();
         refreshCurrentView();
         setSyncPill('synced', 'Sincronizado');
@@ -4070,6 +4120,8 @@
         if (operation.phase === 'rpc') {
           // A falha de transporte não prova que o servidor deixou de executar.
           operation.phase = 'done';
+          globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+          if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
           registerSyncConflict({}, operation.revision, null, operation.revision, false, true);
           showToast('Não foi possível confirmar a restauração. Seu progresso local foi preservado; consulte a nuvem novamente.');
         } else {
@@ -4081,6 +4133,8 @@
           // mesma identidade tiver ocorrido, tratar a RPC como não confirmada.
           if (operation.phase === 'rpc') {
             operation.phase = 'done';
+            globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+            if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
             registerSyncConflict({}, operation.revision, null, operation.revision, false, true);
           }
           restoreOperation = null;
@@ -4091,12 +4145,13 @@
     }
 
     // Carregamento remoto em voo único: chamadas concorrentes (retry, 'online',
-    // flush, troca de sessão) para a mesma conta/geração compartilham a mesma consulta.
+    // flush, troca de sessão) para a mesma conta/geração/época compartilham a mesma consulta.
     async function loadFromCloud(options = {}) {
-      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation?.phase === 'rpc';
+      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || restoreOperation?.phase === 'rpc' || resolvingConflict) return false;
       const generation = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
-      const key = activeUser.id + '|' + generation + '|' + (options.forceRemote ? 'r' : 'c');
+      const currentEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
+      const key = activeUser.id + '|' + generation + '|' + currentEpoch + '|' + (options.forceRemote ? 'r' : 'c');
       const current = loadFromCloud.inFlight;
       if (current && current.key === key) return current.promise;
       const entry = { key };
@@ -4106,26 +4161,46 @@
     }
 
     async function loadFromCloudOnce(options = {}) {
-      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation?.phase === 'rpc';
+      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || restoreOperation?.phase === 'rpc' || resolvingConflict) return false;
       clearTimeout(cloudLoadRetryTimer);
       const requestUserId = activeUser.id;
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
       const startUpdatedAt = db.updatedAt;
       const startSnapshot = JSON.stringify(serializeStudentState());
       const hasPendingBeforeLoad = Boolean(hasPendingCloudSync || pendingSyncConflict);
       const wasHydratedForUser = Boolean(typeof hydratedUserId !== 'undefined' && hydratedUserId === requestUserId);
       const cached = options.forceRemote ? null : readUserCache();
-      const hasUncertainRestore = Boolean(cached?.restorePending || cached?.resolutionPending || cached?.syncConflict?.manualOnly || pendingSyncConflict?.manualOnly);
-      const hasPriorConflict = Boolean(cached?.syncConflict || pendingSyncConflict);
       const localRevision = (wasHydratedForUser || Number(stateRevision) > 0) ? (Number(stateRevision) || 0) : (Number(cached?.revision) || 0);
+      // Revalida intenções manuais e conflitos dinamicamente após o await (defesa em profundidade
+      // contra mutações em memória ou no cache ocorridas enquanto a leitura estava em trânsito).
+      const hasUncertainNow = () => {
+        const freshCached = options.forceRemote ? null : readUserCache();
+        return Boolean(
+          cached?.restorePending || cached?.resolutionPending || cached?.syncConflict?.manualOnly ||
+          freshCached?.restorePending || freshCached?.resolutionPending || freshCached?.syncConflict?.manualOnly ||
+          pendingSyncConflict?.manualOnly
+        );
+      };
+      const hasConflictNow = () => {
+        const freshCached = options.forceRemote ? null : readUserCache();
+        return Boolean(cached?.syncConflict || freshCached?.syncConflict || pendingSyncConflict);
+      };
       // Preserva a memória se houve edição durante o GET ou já existiam alterações locais
       // pendentes/mais recentes em memória antes da consulta (ex.: cache desatualizado por quota).
       const editedDuringLoad = () => db.updatedAt !== startUpdatedAt || JSON.stringify(serializeStudentState()) !== startSnapshot;
       const hasLocalMemoryAheadOfCache = () => hasPendingBeforeLoad ||
         (wasHydratedForUser && Boolean(cached?.data) && (Number(db.updatedAt) || 0) > (Number(cached.data.updatedAt) || 0));
       const preserveMemory = () => editedDuringLoad() || hasLocalMemoryAheadOfCache() || Boolean(pendingSyncConflict);
-      const isCurrentRequest = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
+      const isCurrentRequest = () => Boolean(
+        activeUser &&
+        activeUser.id === requestUserId &&
+        authGeneration === requestGeneration &&
+        (Number(globalThis.__estudoSyncEpoch) || 0) === requestEpoch &&
+        !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) &&
+        restoreOperation?.phase !== 'rpc'
+      );
       loadFromCloud.lastOfflineOutcome = null;
       cloudReady = false;
       setSyncPill('saving', 'Carregando sua conta...');
@@ -4134,10 +4209,12 @@
           .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle();
         if (!isCurrentRequest()) return false;
         if (error) throw error;
+        const uncertainNow = hasUncertainNow();
+        const conflictNow = hasConflictNow();
         if (preserveMemory()) {
           const remoteRevision = remote ? Number(remote.revision) || 0 : 0;
           hasPendingCloudSync = true;
-          if (hasUncertainRestore) {
+          if (uncertainNow) {
             // A-14 / R-03: restauração ou resolução de resultado incerto nunca autoriza push nem mesclagem automática.
             if (remote) {
               registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, true);
@@ -4145,7 +4222,7 @@
               registerSyncConflict({}, 0, null, localRevision, false, true);
               return false;
             }
-          } else if (hasPriorConflict || (remote && remoteRevision !== localRevision)) {
+          } else if (conflictNow || (remote && remoteRevision !== localRevision)) {
             if (remote) {
               registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, false);
             } else {
@@ -4165,10 +4242,10 @@
         }
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
-          if (cached && (cached.restorePending || cached.resolutionPending || cached.syncConflict?.manualOnly || (cached.pending && (cached.syncConflict || Number(cached.revision) !== remoteRevision)))) {
+          if (cached && (uncertainNow || (cached.pending && (conflictNow || Number(cached.revision) !== remoteRevision)))) {
             applyLoadedDb(cached.data);
             const cachedRevision = Number(cached.revision) || 0;
-            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(cached.restorePending || cached.resolutionPending || cached.syncConflict?.manualOnly));
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow));
           } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
             rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             applyLoadedDb(cached.data); stateRevision = remoteRevision;
@@ -4184,8 +4261,8 @@
         } else {
           const initial = cached && cached.data ? cached.data : null;
           if (initial) applyLoadedDb(initial); else applyLoadedDb({});
-          if (cached?.restorePending || cached?.resolutionPending || cached?.syncConflict?.manualOnly) {
-            registerSyncConflict({}, 0, null, Number(cached.revision) || 0, false, true);
+          if (uncertainNow) {
+            registerSyncConflict({}, 0, null, Number(cached?.revision) || 0, false, true);
             return false;
           }
           stateRevision = 0; cloudStale = false; cloudReady = true;
@@ -4202,9 +4279,11 @@
       } catch (err) {
         if (!isCurrentRequest()) return false;
         console.warn('Falha ao carregar dados da conta:', err);
+        const uncertainNow = hasUncertainNow();
+        const conflictNow = hasConflictNow();
         if (preserveMemory()) {
           hasPendingCloudSync = true; cloudReady = false; cloudSyncFailed = true;
-          if (hasUncertainRestore || hasPriorConflict) {
+          if (uncertainNow || conflictNow) {
             const existing = pendingSyncConflict || cached?.syncConflict || null;
             pendingSyncConflict = {
               remoteData: existing?.remoteData || {},
@@ -4213,7 +4292,7 @@
               localRevision,
               detectedAt: existing?.detectedAt || new Date().toISOString(),
               canResolve: false,
-              manualOnly: Boolean(hasUncertainRestore)
+              manualOnly: Boolean(uncertainNow)
             };
             cloudStale = true;
           }
@@ -4237,7 +4316,7 @@
           if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict) rememberConfirmedMergeBase(cached.data, stateRevision);
           hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
           loadFromCloud.lastOfflineOutcome = 'preserved';
-          if (cached.syncConflict || cached.restorePending || cached.resolutionPending) {
+          if (conflictNow || uncertainNow) {
             pendingSyncConflict = {
               remoteData: cached.syncConflict?.remoteData || {},
               remoteRevision: Number(cached.syncConflict?.remoteRevision) || 0,
@@ -4245,7 +4324,7 @@
               localRevision: Number(cached.revision) || 0,
               detectedAt: cached.syncConflict?.detectedAt || new Date().toISOString(),
               canResolve: false,
-              manualOnly: Boolean(cached.restorePending || cached.resolutionPending || cached.syncConflict?.manualOnly)
+              manualOnly: Boolean(uncertainNow)
             };
             cloudStale = true;
             if (pendingSyncConflict.manualOnly) $('syncConflictDescription').textContent = 'A operação anterior não pôde ser confirmada. Seu progresso local foi preservado; consulte a nuvem antes de escolher.';
@@ -4505,6 +4584,9 @@
       currentResultId = null; stateRevision = 0; hydratedUserId = null; confirmedMergeBase = null;
       pendingSyncConflict = null;
       restoreOperation = null; conflictResolutionOperation = null; versionHistoryRequest++;
+      globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+      if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+      if (typeof syncConflictRefreshInFlight !== 'undefined') syncConflictRefreshInFlight = false;
       isAdmin = false; adminStatusConfirmed = false;
       if (typeof loadAdminStatus === 'function') loadAdminStatus.requestId = (loadAdminStatus.requestId || 0) + 1;
       $('navAdmin')?.classList.add('hidden');
