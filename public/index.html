@@ -2863,6 +2863,7 @@
     let activeUser = null;
     let userStorageKey = null;
     let isAdmin = false;
+    let adminStatusConfirmed = false;
     let stateRevision = 0;
     let confirmedMergeBase = null;
     let authMode = 'login';
@@ -3934,11 +3935,29 @@
       }
     }
 
+    // Carregamento remoto em voo único: chamadas concorrentes (retry, 'online',
+    // flush, troca de sessão) para a mesma conta/geração compartilham a mesma consulta.
     async function loadFromCloud(options = {}) {
+      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || restoreOperation?.phase === 'rpc') return false;
+      const generation = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const key = activeUser.id + '|' + generation + '|' + (options.forceRemote ? 'r' : 'c');
+      const current = loadFromCloud.inFlight;
+      if (current && current.key === key) return current.promise;
+      const entry = { key };
+      entry.promise = loadFromCloudOnce(options).finally(() => { if (loadFromCloud.inFlight === entry) loadFromCloud.inFlight = null; });
+      loadFromCloud.inFlight = entry;
+      return entry.promise;
+    }
+
+    async function loadFromCloudOnce(options = {}) {
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || restoreOperation?.phase === 'rpc') return false;
       clearTimeout(cloudLoadRetryTimer);
       const requestUserId = activeUser.id;
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const startUpdatedAt = db.updatedAt;
+      // Houve edição local enquanto a consulta estava em andamento? Nesse caso a memória
+      // é a fonte da verdade e jamais deve ser sobrescrita por remoto/cache obsoletos.
+      const editedDuringLoad = () => db.updatedAt !== startUpdatedAt;
       const isCurrentRequest = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
       cloudReady = false;
       setSyncPill('saving', 'Carregando sua conta...');
@@ -3948,6 +3967,21 @@
           .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle();
         if (!isCurrentRequest()) return false;
         if (error) throw error;
+        if (editedDuringLoad()) {
+          const remoteRevision = remote ? Number(remote.revision) || 0 : 0;
+          hasPendingCloudSync = true;
+          if (remote && remoteRevision !== stateRevision) {
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, stateRevision, true, false);
+          } else {
+            if (remote) rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
+            else { stateRevision = 0; rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0); }
+            cloudStale = false; cloudReady = true; pendingSyncConflict = null;
+            writeLocalNow(); await pushStudentState();
+          }
+          if (!isCurrentRequest()) return false;
+          refreshCurrentView();
+          return true;
+        }
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
           if (cached && (cached.restorePending || (cached.pending && (cached.syncConflict || Number(cached.revision) !== remoteRevision)))) {
@@ -3987,6 +4021,12 @@
       } catch (err) {
         if (!isCurrentRequest()) return false;
         console.warn('Falha ao carregar dados da conta:', err);
+        if (editedDuringLoad()) {
+          hasPendingCloudSync = true; cloudReady = false; cloudSyncFailed = true;
+          writeLocalNow();
+          if (!pendingSyncConflict) setSyncPill('error', 'Offline — alterações salvas neste dispositivo');
+          scheduleCloudLoadRetry(); return false;
+        }
         if (cached && cached.data) {
           applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
           if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict) rememberConfirmedMergeBase(cached.data, stateRevision);
@@ -4161,6 +4201,11 @@
     });
     window.addEventListener('pagehide', flushPendingPersistence);
     window.addEventListener('online', async () => {
+      // Reconfirma permissões administrativas após reconexão (concede só com `true` explícito).
+      if (activeUser && !adminStatusConfirmed) {
+        const generation = authGeneration;
+        try { await loadAdminStatus({ authGeneration: generation }); if (generation === authGeneration) $('profileRole').textContent = isAdmin ? 'Administrador' : 'Estudante'; } catch (e) { console.warn(e); }
+      }
       if (cloudStale && pendingSyncConflict) {
         await retryPendingSyncConflict();
         return;
@@ -4467,10 +4512,16 @@
       if (!supabaseClient || !activeUser) return false;
       const requestUserId = activeUser.id;
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
-      const { data, error } = await supabaseClient.rpc('is_estudo_admin');
+      let data = null, failed = false;
+      try {
+        const result = await supabaseClient.rpc('is_estudo_admin');
+        if (result?.error) failed = true; else data = result?.data;
+      } catch (err) { failed = true; }
       if (activeUser?.id !== requestUserId || authGeneration !== requestGeneration) return false;
-      if (error) throw error;
-      isAdmin = data === true;
+      // Fail-closed: sem confirmação explícita (offline/erro), nenhum privilégio administrativo.
+      // O acesso offline aos dados pessoais não depende desta consulta.
+      adminStatusConfirmed = !failed;
+      isAdmin = !failed && data === true;
       $('navAdmin').classList.toggle('hidden', !isAdmin);
       document.querySelectorAll('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin));
       return isAdmin;

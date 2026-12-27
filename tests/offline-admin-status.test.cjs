@@ -34,11 +34,11 @@ test('R-02: resposta de identidade obsoleta é descartada sem alterar privilégi
   assert.equal(await t.c.loadAdminStatus({authGeneration:1}),false);assert.equal(t.c.isAdmin,false);
 });
 test('R-02: reabertura offline abre o app com dados locais, sem exibir a tela de login',async()=>{
-  const el=new Map(),g=id=>el.get(id)||(el.set(id,{textContent:'',classList:{add(){},remove(){}}}),el.get(id));
+  const el=new Map(),g=id=>el.get(id)||(el.set(id,{textContent:'',classList:{add(){},remove(){},toggle(){}}}),el.get(id));
   let gate=0,shown=[];
-  const c={activeUser:null,hydratedUserId:null,authMode:'login',authGeneration:1,saveInFlightPromise:null,hasPendingCloudSync:false,cloudStale:false,
+  const c={activeUser:null,userStorageKey:null,stateRevision:0,cloudReady:false,hydratedUserId:null,authMode:'login',authGeneration:1,saveInFlightPromise:null,hasPendingCloudSync:false,cloudStale:false,
     restoreOperation:null,cloudSyncFailed:true,isAdmin:false,STORAGE_KEY:'estudo',localStorage:{removeItem(){}},
-    resetStudentStateInMemory(){},$:g,document:{querySelector:()=>g('shell')},setAuthFeedback(){},
+    resetStudentStateInMemory(){},$:g,document:{querySelector:()=>g('shell'),querySelectorAll:()=>[]},setAuthFeedback(){},
     loadFromCloud:async()=>false,loadLibrary:async()=>{},applyTheme(){},updateBankBadge(){},refreshCurrentView(){},
     showView:v=>shown.push(v),showToast(){},showAuthGate:()=>{gate++},console:{error(){},warn(){}}};
   vm.createContext(c);
