@@ -271,7 +271,8 @@ test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa r
     });
     try {
       await upload(payload);
-      await expect(a.locator('#toast')).toContainText('Backup não aplicado');
+      // Não aceitar a mensagem do teste anterior enquanto file.text() ainda aguarda.
+      await expect(a.locator('#toast')).toContainText('Backup não aplicado: QA quota');
       check(equal(await cache(a),initial),'Falha de quota modificou cache');
     } finally {
       await a.evaluate(() => window.__qaRestoreStorage());
