@@ -2057,6 +2057,26 @@
       .analytics-insights-heading .btn { width:100%; }
     }
 
+  
+    .error-notebook-filters { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }
+    .error-notebook-row { display:flex; align-items:stretch; gap:8px; }
+    .error-notebook-row .error-notebook-trigger { width:auto; min-width:0; flex:1; }
+    .error-notebook-row-actions { display:flex; align-items:center; padding:8px 10px 8px 0; }
+    .error-notebook-row-actions .btn { white-space:nowrap; }
+    .error-notebook-summary { display:flex; align-items:center; gap:9px 16px; flex-wrap:wrap; margin-bottom:13px; padding:11px 13px; border:1px solid var(--border); border-radius:9px; background:var(--surface-2); color:var(--text-muted); font-size:.74rem; }
+    .error-notebook-summary strong { color:var(--text); }
+    .error-notebook-summary-note { flex:1 1 100%; line-height:1.45; }
+    [data-theme="light"] .error-notebook-summary { background:#f1f5f2; border-color:#d6e0d8; color:#4f5d53; }
+    [data-theme="light"] .error-notebook-summary strong { color:#253a2b; }
+    [data-theme="light"] .error-notebook-row-actions .btn-soft-danger { color:#763c35; background:#f8e9e7; border-color:#dfb4ae; }
+    @media(max-width:1050px) { .error-notebook-filters { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+    @media(max-width:680px) {
+      .error-notebook-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .error-notebook-row { align-items:stretch; flex-direction:column; }
+      .error-notebook-row-actions { padding:0 12px 12px; }
+      .error-notebook-row-actions .btn { width:100%; min-height:40px; }
+    }
+
   </style>
 </head>
 <body>
@@ -2487,10 +2507,11 @@
           <span>Caderno de erros</span>
           <div class="error-notebook-actions">
             <button class="btn btn-soft-primary btn-sm" id="btnExportErrorHistoryPdf" type="button">Exportar histórico de erros (PDF)</button>
+            <button class="btn btn-sm" id="btnArchiveCorrectedErrors" type="button">Arquivar corrigidas</button>
             <button class="btn btn-primary btn-sm" id="btnPracticeErrors" type="button">Treinar questões filtradas</button>
           </div>
         </div>
-        <div class="grid-4" style="margin-bottom:1rem;">
+        <div class="error-notebook-filters" style="margin-bottom:1rem;">
           <select id="errFilterType" class="select">
             <option value="errors">Apenas Erradas</option>
             <option value="errors_guesses">Erradas + Acertos por Chute/Dúvida</option>
@@ -2512,6 +2533,13 @@
             <option value="Troca de conceito">Troca de conceito</option>
             <option value="Tempo/Chute">Tempo/Chute</option>
             <option value="unclassified">Sem causa classificada</option>
+          </select>
+          <select id="errFilterStatus" class="select">
+            <option value="active" selected>Ativas (pendentes + corrigidas)</option>
+            <option value="pending">Somente erros pendentes</option>
+            <option value="corrected">Somente corrigidas</option>
+            <option value="archived">Arquivadas</option>
+            <option value="all">Todas as questões</option>
           </select>
         </div>
         <div id="errorNotebookList"></div>
@@ -6337,32 +6365,74 @@
           escapeHtml(origin) + '</option>'
         ).join('');
 
+      const allErrors = getHistoricalWrongItems(false);
+      const correctedPending = allErrors.filter((item) => {
+        if (!item.lastAttemptCorrect) return false;
+        const archive = db.bankStudy.errorArchive[item.key];
+        return !archive || (Date.parse(item.lastErrorAt || '') || 0) > (Number(archive.archivedAt) || 0);
+      }).length;
+      const archiveButton = $('btnArchiveCorrectedErrors');
+      if (archiveButton) {
+        archiveButton.textContent = 'Arquivar corrigidas (' + correctedPending + ')';
+        archiveButton.disabled = correctedPending === 0;
+      }
+
+      const activeCount = allErrors.filter((item) => {
+        const archive = db.bankStudy.errorArchive[item.key];
+        return !archive || (Number(archive.archivedAt) || 0) < (Date.parse(item.lastErrorAt || '') || 0);
+      }).length;
+      const correctedCount = allErrors.filter((item) => item.lastAttemptCorrect).length;
+      const archivedCount = allErrors.filter((item) => {
+        const archive = db.bankStudy.errorArchive[item.key];
+        return archive && (Number(archive.archivedAt) || 0) >= (Date.parse(item.lastErrorAt || '') || 0);
+      }).length;
+
       const items = getFilteredErrorItems();
       const list = $('errorNotebookList');
+      const summary = '<div class="error-notebook-summary">' +
+        '<span><strong>' + activeCount + '</strong> ativas</span>' +
+        '<span><strong>' + correctedCount + '</strong> corrigidas em tentativa posterior</span>' +
+        '<span><strong>' + archivedCount + '</strong> arquivadas</span>' +
+        '<span class="error-notebook-summary-note">Os registros das sessões permanecem no histórico. Arquivar altera apenas esta lista de acompanhamento.</span>' +
+        '</div>';
+
       if (!items.length) {
-        list.innerHTML = '<p style="color:var(--text-muted);font-size:0.88rem;margin:0;">Nenhuma questão encontrada para os filtros atuais.</p>';
+        list.innerHTML = summary + '<p style="color:var(--text-muted);font-size:0.88rem;margin:0;">Nenhuma questão encontrada para os filtros atuais.</p>';
         return;
       }
-      list.innerHTML = items.map((item) => {
+
+      list.innerHTML = summary + items.map((item) => {
         const q = item.q || {};
         const expanded = errorNotebookExpanded.has(item.key);
-        const answer = item.ans || 'Em branco';
+        const lastWrong = item.lastWrongAnswer || 'Em branco';
+        const latestAnswer = item.lastAttemptAnswer || 'Em branco';
+        const statusLabel = item.isArchived ? 'Arquivada' : item.ok ? 'Corrigida posteriormente' : 'Erro pendente';
+        const statusClass = item.isArchived ? 'badge-topic' : item.ok ? 'badge-success' : 'badge-danger';
         let card = '<article class="card error-notebook-item">';
+        card += '<div class="error-notebook-row">';
         card += '<button class="error-notebook-trigger" type="button" data-error-toggle="' + escapeHtml(item.key) +
           '" aria-expanded="' + (expanded ? 'true' : 'false') + '">';
         card += '<span class="error-notebook-trigger-main"><span class="error-notebook-badges">';
-        card += '<span class="badge ' + (item.ok ? 'badge-warning' : 'badge-danger') + '">' +
-          (item.ok ? 'Acerto com ' + escapeHtml(item.cert || 'incerteza') : 'Erro · marcou ' + escapeHtml(answer)) + '</span>';
-        card += '<span class="badge diff-' + escapeHtml(q.dificuldade || 'Intermediária') + '">' +
-          escapeHtml(q.dificuldade || 'Intermediária') + '</span>';
+        card += '<span class="badge ' + statusClass + '">' + statusLabel + '</span>';
+        if (item.errorCount) card += '<span class="badge badge-topic">' + item.errorCount + ' erro(s) registrado(s)</span>';
+        else card += '<span class="badge badge-warning">Acerto com ' + escapeHtml(item.lastAttemptCertainty || 'incerteza') + '</span>';
+        card += '<span class="badge diff-' + escapeHtml(q.dificuldade || 'Intermediária') + '">' + escapeHtml(q.dificuldade || 'Intermediária') + '</span>';
         card += '<span class="badge badge-topic">' + escapeHtml(item.material) + '</span>';
-        if (item.cause) card += '<span class="badge badge-topic">Causa: ' + escapeHtml(item.cause) + '</span>';
+        if (item.lastErrorCause) card += '<span class="badge badge-topic">Causa: ' + escapeHtml(item.lastErrorCause) + '</span>';
         card += '</span><span class="error-notebook-preview">' + escapeHtml(q.enunciado || '').slice(0, 260) +
           ((q.enunciado || '').length > 260 ? '…' : '') + '</span>';
-        card += '<span class="error-notebook-meta">' + escapeHtml(item.simTitle || 'Sessão sem título') +
-          ' · ' + escapeHtml(formatDate(item.date)) + '</span></span>';
+        card += '<span class="error-notebook-meta">' + item.attemptCount + ' tentativa(s) · ' +
+          (item.errorCount ? 'Último erro: ' + escapeHtml(formatDate(item.lastErrorAt)) + ' · ' : '') +
+          'Última tentativa: ' + escapeHtml(formatDate(item.lastAttemptAt)) + '</span></span>';
         card += '<span class="error-notebook-expand">' + (expanded ? 'Ocultar questão' : 'Abrir questão') +
           '<span aria-hidden="true">' + (expanded ? '−' : '+') + '</span></span></button>';
+        card += '<div class="error-notebook-row-actions">';
+        if (item.isArchived) {
+          card += '<button class="btn btn-sm btn-soft-primary" type="button" data-error-restore="' + escapeHtml(item.key) + '">Restaurar</button>';
+        } else {
+          card += '<button class="btn btn-sm btn-soft-danger" type="button" data-error-archive="' + escapeHtml(item.key) + '">Arquivar</button>';
+        }
+        card += '</div></div>';
 
         if (expanded) {
           card += '<div class="error-notebook-content">';
@@ -6370,21 +6440,30 @@
           const alternatives = q.alternativas || {};
           card += LETTERS.map((letter) => {
             const correct = letter === q.gabarito;
-            const selectedWrong = letter === item.ans && !item.ok;
+            const selectedWrong = item.errorCount > 0 && letter === lastWrong && lastWrong !== 'Em branco';
             return '<div class="bank-explorer-option ' + (correct ? 'is-correct' : '') +
               (selectedWrong ? ' is-wrong' : '') + '"><strong>' + letter + ')</strong><span>' +
               escapeHtml(alternatives[letter] || 'Alternativa não cadastrada') +
               (correct ? ' <strong>· Gabarito</strong>' : '') +
-              (selectedWrong ? ' <strong>· Sua resposta</strong>' : '') + '</span></div>';
+              (selectedWrong ? ' <strong>· Última resposta incorreta</strong>' : '') + '</span></div>';
           }).join('');
-          card += '<div class="error-notebook-feedback"><strong>Gabarito: ' + escapeHtml(q.gabarito || '—') +
-            '</strong> · Sua resposta: ' + escapeHtml(answer) + '</div>';
+          card += '<div class="error-notebook-feedback"><strong>Gabarito: ' + escapeHtml(q.gabarito || '—') + '</strong>';
+          if (item.errorCount) card += '<br>Última resposta incorreta: ' + escapeHtml(lastWrong);
+          card += '<br>Tentativa mais recente: ' + escapeHtml(latestAnswer) +
+            (item.ok ? ' · <strong>Correta</strong>' : ' · <strong>Incorreta ou em branco</strong>') + '</div>';
+          if (item.errorCount) {
+            card += '<div class="error-notebook-meta" style="margin-top:10px;">Primeiro erro: ' +
+              escapeHtml(formatDate(item.firstErrorAt)) + ' · Erro mais recente: ' +
+              escapeHtml(formatDate(item.lastErrorAt)) + ' · Erros acumulados: ' + item.errorCount +
+              ' · Sessões envolvidas: ' + item.sessions.size + '</div>';
+          }
           card += '<div class="pegadinha-box" style="margin-top:.55rem;"><strong>Pegadinha FGV:</strong> ' +
             escapeHtml(q.pegadinha_fgv || 'Não cadastrada.') + '</div>';
           card += '<div class="comment-box" style="margin-top:.55rem;"><strong>Comentário:</strong>' +
             renderParagraphs(q.comentario || 'Não cadastrado.') + '</div>';
-          if (item.note) card += '<div class="comment-box" style="margin-top:.55rem;border-color:var(--primary);"><strong>Minha anotação:</strong>' +
-            renderParagraphs(item.note) + '</div>';
+          if (item.lastErrorNote) card += '<div class="comment-box" style="margin-top:.55rem;border-color:var(--primary);"><strong>Anotação da última tentativa incorreta:</strong>' +
+            renderParagraphs(item.lastErrorNote) + '</div>';
+          if (item.lastAttemptCertainty) card += '<div class="error-notebook-meta" style="margin-top:8px;">Certeza na tentativa mais recente: ' + escapeHtml(item.lastAttemptCertainty) + '</div>';
           card += srsControlsHtml(item.key) + '</div>';
         }
         return card + '</article>';
