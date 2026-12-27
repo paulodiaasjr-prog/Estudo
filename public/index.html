@@ -2537,6 +2537,7 @@
           <select id="errFilterStatus" class="select">
             <option value="active" selected>Ativas (pendentes + corrigidas)</option>
             <option value="pending">Somente erros pendentes</option>
+            <option value="uncertain">Acertos com Chute/Dúvida</option>
             <option value="corrected">Somente corrigidas</option>
             <option value="archived">Arquivadas</option>
             <option value="all">Todas as questões</option>
@@ -5942,7 +5943,7 @@
       const button = $('btnAnalyzePerformance');
       if (!panel || !button) return;
       panel.classList.toggle('hidden', !performanceAnalysisVisible);
-      button.textContent = performanceAnalysisVisible ? 'Atualizar análise' : 'Analisar resultados';
+      button.textContent = performanceAnalysisVisible ? 'Ocultar análise' : 'Analisar resultados';
       if (!performanceAnalysisVisible) return;
 
       const records = (Array.isArray(db.history) ? db.history : []).slice().sort((a,b) =>
@@ -6156,8 +6157,9 @@
         const archivedAt = Number(archive && archive.archivedAt) || 0;
         const lastErrorAt = Date.parse(source.lastErrorAt || '') || 0;
         const isArchived = Boolean(archivedAt && archivedAt >= lastErrorAt);
-        const isConfidentlyCorrect = Boolean(source.lastAttemptCorrect) && !['Chute', 'Dúvida'].includes(source.lastAttemptCertainty || '');
-        const status = isArchived ? 'archived' : isConfidentlyCorrect ? 'corrected' : 'pending';
+        const uncertainCorrect = Boolean(source.lastAttemptCorrect) && ['Chute', 'Dúvida'].includes(source.lastAttemptCertainty || '');
+        const isConfidentlyCorrect = Boolean(source.lastAttemptCorrect) && !uncertainCorrect;
+        const status = isArchived ? 'archived' : uncertainCorrect ? 'uncertain' : isConfidentlyCorrect ? 'corrected' : 'pending';
         return {
           ...source,
           ans: source.lastAttemptAnswer || 'Em branco',
@@ -6182,6 +6184,7 @@
         if (fCause !== 'all' && fCause !== 'unclassified' && item.cause !== fCause) return false;
         if (fStatus === 'active' && item.status === 'archived') return false;
         if (fStatus === 'pending' && item.status !== 'pending') return false;
+        if (fStatus === 'uncertain' && item.status !== 'uncertain') return false;
         if (fStatus === 'corrected' && item.status !== 'corrected') return false;
         if (fStatus === 'archived' && item.status !== 'archived') return false;
         return true;
@@ -6294,7 +6297,7 @@
       }
       const confirmed = await showConfirmModal(
         'Arquivar questões corrigidas',
-        'Serão arquivadas ' + corrected.length + ' questão(ões) que já foram erradas, mas tiveram uma resposta correta em tentativa posterior. O histórico de sessões, respostas e anotações não será apagado. Deseja continuar?',
+        'Serão arquivadas ' + corrected.length + ' questão(ões), independentemente dos filtros atuais, que já foram erradas, mas tiveram uma resposta posterior correta sem Chute/Dúvida. O histórico de sessões, respostas e anotações não será apagado. Deseja continuar?',
         'Arquivar ' + corrected.length + ' questões'
       );
       if (!confirmed) return;
@@ -6398,6 +6401,7 @@
         return !archive || (Number(archive.archivedAt) || 0) < (Date.parse(item.lastErrorAt || '') || 0);
       }).length;
       const correctedCount = allErrors.filter((item) => item.lastAttemptCorrect && !['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')).length;
+      const uncertainCount = allErrors.filter((item) => item.lastAttemptCorrect && ['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')).length;
       const archivedCount = allErrors.filter((item) => {
         const archive = db.bankStudy.errorArchive[item.key];
         return archive && (Number(archive.archivedAt) || 0) >= (Date.parse(item.lastErrorAt || '') || 0);
@@ -6407,7 +6411,8 @@
       const list = $('errorNotebookList');
       const summary = '<div class="error-notebook-summary">' +
         '<span><strong>' + activeCount + '</strong> ativas</span>' +
-        '<span><strong>' + correctedCount + '</strong> corrigidas em tentativa posterior</span>' +
+        '<span><strong>' + correctedCount + '</strong> corrigidas</span>' +
+        '<span><strong>' + uncertainCount + '</strong> acertos incertos</span>' +
         '<span><strong>' + archivedCount + '</strong> arquivadas</span>' +
         '<span class="error-notebook-summary-note">Os registros das sessões permanecem no histórico. Arquivar altera apenas esta lista de acompanhamento.</span>' +
         '</div>';
@@ -6422,8 +6427,8 @@
         const expanded = errorNotebookExpanded.has(item.key);
         const lastWrong = item.lastWrongAnswer || 'Em branco';
         const latestAnswer = item.lastAttemptAnswer || 'Em branco';
-        const statusLabel = item.isArchived ? 'Arquivada' : item.status === 'corrected' ? 'Corrigida posteriormente' : item.ok ? 'Acerto com Chute/Dúvida — manter em revisão' : 'Erro pendente';
-        const statusClass = item.isArchived ? 'badge-topic' : item.status === 'corrected' ? 'badge-success' : item.ok ? 'badge-warning' : 'badge-danger';
+        const statusLabel = item.isArchived ? 'Arquivada' : item.status === 'corrected' ? 'Corrigida posteriormente' : item.status === 'uncertain' ? 'Acerto com Chute/Dúvida — manter em revisão' : 'Erro pendente';
+        const statusClass = item.isArchived ? 'badge-topic' : item.status === 'corrected' ? 'badge-success' : item.status === 'uncertain' ? 'badge-warning' : 'badge-danger';
         let card = '<article class="card error-notebook-item">';
         card += '<div class="error-notebook-row">';
         card += '<button class="error-notebook-trigger" type="button" data-error-toggle="' + escapeHtml(item.key) +
@@ -7258,7 +7263,7 @@
 
       // Analytics Comparator
       $('btnAnalyzePerformance').addEventListener('click', () => {
-        performanceAnalysisVisible = true;
+        performanceAnalysisVisible = !performanceAnalysisVisible;
         renderPerformanceAnalysis();
         $('performanceAnalysisPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
