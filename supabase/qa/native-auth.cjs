@@ -37,6 +37,12 @@ async function main(){
   const ar=await login(emailA,passA), br=await login(emailB,passB);
   check(ar.ok&&br.ok,'login Auth nativo');
   const at=ar.body.access_token, bt=br.body.access_token;
+  const weakSignup=await req('/auth/v1/signup','POST',{email:'weak-'+randomUUID()+'@example.test',password:'Weak1234'});
+  check(!weakSignup.ok,'cadastro com senha de 8 caracteres aceito');
+  const weakChange=await req('/auth/v1/user','PUT',{password:'Weak1234'},bt);
+  check(!weakChange.ok,'alteração para senha de 8 caracteres aceita');
+  check((await login(emailB,passB)).ok,'tentativa rejeitada alterou senha original');
+  console.log('PASS política nativa: senhas com 8 caracteres recusadas no cadastro e na alteração.');
   check((await save(at,state(),0)).body?.[0]?.ok,'salvamento A');
   check((await save(bt,state(),0)).body?.[0]?.ok,'salvamento B');
   const direct=await req('/rest/v1/estudo_student_states?user_id=eq.'+a,'PATCH',{data:{tamper:true}},at);
@@ -69,6 +75,11 @@ async function main(){
       return ['127.0.0.1','localhost','cdn.jsdelivr.net'].includes(u.hostname)?route.continue():route.abort();
     });
     await p.goto(app);
+    check(await p.locator('#authPassword').getAttribute('minlength')===null,'login impõe nova política a senha existente');
+    await p.locator('#authModeToggle').click();
+    check(await p.locator('#authPassword').getAttribute('minlength')==='12','cadastro não indica mínimo novo');
+    await p.locator('#authModeToggle').click();
+    check(await p.locator('#authPassword').getAttribute('minlength')===null,'login não restaurou regra');
     await p.locator('#authEmail').fill(emailB);
     const recovery=p.waitForResponse(r=>r.url().startsWith(api+'/auth/v1/recover'));
     await p.locator('#authForgot').click();
@@ -86,6 +97,7 @@ async function main(){
     check(link,'link local de recuperação ausente');
     await p.goto(link);
     await p.locator('#authTitle').filter({hasText:'Definir nova senha'}).waitFor({timeout:30000});
+    check(await p.locator('#authPassword').getAttribute('minlength')==='12','recuperação não indica mínimo novo');
     await p.locator('#authPassword').fill(newPass);
     const updated=p.waitForResponse(r=>r.url()===api+'/auth/v1/user'&&r.request().method()==='PUT');
     await p.locator('#authSubmit').click();
