@@ -6106,37 +6106,45 @@
       const fDiff = $('errFilterDiff').value;
       const fOrigin = $('errFilterOrigin').value;
       const fCause = $('errFilterCause').value;
-      const bankLookup = buildBankOriginLookup();
+      const fStatus = $('errFilterStatus') ? $('errFilterStatus').value : 'active';
 
-      // Vale a tentativa MAIS RECENTE de cada questão: quem já acertou com segurança sai do caderno.
-      const latest = new Map();
-      db.history
-        .slice()
-        .sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')))
-        .forEach((h) => {
-          (h.questions || []).forEach((q, idx) => {
-            const key = normalizeKey(q.enunciado);
-            const ans = h.answers[idx];
-            latest.set(key, {
-              key, q, ans: ans || 'Em branco', ok: ans === q.gabarito,
-              cert: h.certainty[idx] || '', cause: h.errorCauses[idx] || '', note: h.notes[idx] || '',
-              simTitle: h.title, material: resolveMaterialOrigin(q, h.title, bankLookup), date: h.finishedAt
-            });
-          });
-        });
-
-      return Array.from(latest.values()).filter((it) => {
-        const matchType = fType === 'errors' ? !it.ok : (!it.ok || it.cert === 'Chute' || it.cert === 'Dúvida');
-        if (!matchType) return false;
-        if (fDiff !== 'all' && it.q.dificuldade !== fDiff) return false;
-        if (fOrigin !== 'all' && it.material !== fOrigin) return false;
-        if (fCause === 'unclassified') return it.cause === '';
-        if (fCause !== 'all' && it.cause !== fCause) return false;
+      return getHistoricalWrongItems(fType === 'errors_guesses').map((source) => {
+        const archive = db.bankStudy.errorArchive[source.key];
+        const archivedAt = Number(archive && archive.archivedAt) || 0;
+        const lastErrorAt = Date.parse(source.lastErrorAt || '') || 0;
+        const isArchived = Boolean(archivedAt && archivedAt >= lastErrorAt);
+        const status = isArchived ? 'archived' : source.lastAttemptCorrect ? 'corrected' : 'pending';
+        return {
+          ...source,
+          ans: source.lastAttemptAnswer || 'Em branco',
+          ok: Boolean(source.lastAttemptCorrect),
+          cert: source.lastAttemptCertainty || '',
+          cause: source.lastErrorCause || '',
+          note: source.lastErrorNote || '',
+          simTitle: source.lastAttemptSession || source.lastErrorSession || 'Sessão sem título',
+          material: source.material,
+          date: source.lastAttemptAt || source.lastErrorAt,
+          isArchived,
+          status
+        };
+      }).filter((item) => {
+        const matchesType = fType === 'errors'
+          ? item.errorCount > 0
+          : (item.errorCount > 0 || item.hasUncertainCorrect);
+        if (!matchesType) return false;
+        if (fDiff !== 'all' && item.q.dificuldade !== fDiff) return false;
+        if (fOrigin !== 'all' && item.material !== fOrigin) return false;
+        if (fCause === 'unclassified' && item.cause !== '') return false;
+        if (fCause !== 'all' && fCause !== 'unclassified' && item.cause !== fCause) return false;
+        if (fStatus === 'active' && item.status === 'archived') return false;
+        if (fStatus === 'pending' && item.status !== 'pending') return false;
+        if (fStatus === 'corrected' && item.status !== 'corrected') return false;
+        if (fStatus === 'archived' && item.status !== 'archived') return false;
         return true;
       });
     }
 
-    function getHistoricalWrongItems() {
+    function getHistoricalWrongItems(includeUncertainOnly = false) {
       const bankLookup = buildBankOriginLookup();
       const records = (Array.isArray(db.history) ? db.history : []).slice().sort((a, b) => {
         const at = Date.parse(a.finishedAt || a.startedAt || '') || 0;
@@ -6144,9 +6152,11 @@
         return at - bt;
       });
       const byQuestion = new Map();
+
       records.forEach((record) => {
         const questions = Array.isArray(record.questions) ? record.questions : [];
         const answers = record.answers && typeof record.answers === 'object' ? record.answers : {};
+        const certainty = record.certainty && typeof record.certainty === 'object' ? record.certainty : {};
         const causes = record.errorCauses && typeof record.errorCauses === 'object' ? record.errorCauses : {};
         const notes = record.notes && typeof record.notes === 'object' ? record.notes : {};
         const when = record.finishedAt || record.startedAt || '';
@@ -6155,25 +6165,44 @@
           const key = bankStudyQuestionKey(question);
           const answer = answers[index] || '';
           const isCorrect = Boolean(answer) && answer === question.gabarito;
+          const certaintyValue = certainty[index] || '';
           let item = byQuestion.get(key);
-          if (!item && !isCorrect) {
+          if (!item) {
             item = {
-              key, q: question, material: resolveMaterialOrigin(question, record.title, bankLookup),
-              errorCount: 0, firstErrorAt: when, lastErrorAt: when,
-              firstErrorSession: record.title || 'Sessão sem título',
-              lastErrorSession: record.title || 'Sessão sem título',
-              lastWrongAnswer: answer || 'Em branco', lastErrorCause: causes[index] || '',
-              lastErrorNote: notes[index] || '', lastAttemptAt: when, lastAttemptCorrect: false,
+              key,
+              q: question,
+              material: resolveMaterialOrigin(question, record.title, bankLookup),
+              errorCount: 0,
+              attemptCount: 0,
+              firstErrorAt: '',
+              lastErrorAt: '',
+              firstErrorSession: '',
+              lastErrorSession: '',
+              lastWrongAnswer: '',
+              lastErrorCause: '',
+              lastErrorNote: '',
+              lastAttemptAt: when,
+              lastAttemptSession: record.title || 'Sessão sem título',
+              lastAttemptCorrect: isCorrect,
+              lastAttemptAnswer: answer || 'Em branco',
+              lastAttemptCertainty: certaintyValue,
+              hasUncertainCorrect: false,
               sessions: new Set()
             };
             byQuestion.set(key, item);
           }
-          if (!item) return;
+
           item.q = question;
           item.material = resolveMaterialOrigin(question, record.title, bankLookup);
+          item.attemptCount++;
           item.lastAttemptAt = when;
+          item.lastAttemptSession = record.title || 'Sessão sem título';
           item.lastAttemptCorrect = isCorrect;
+          item.lastAttemptAnswer = answer || 'Em branco';
+          item.lastAttemptCertainty = certaintyValue;
           item.sessions.add(String(record.id || when || record.title || 'Sessão sem título'));
+          if (isCorrect && (certaintyValue === 'Chute' || certaintyValue === 'Dúvida')) item.hasUncertainCorrect = true;
+
           if (!isCorrect) {
             item.errorCount++;
             if (!item.firstErrorAt) {
@@ -6188,7 +6217,50 @@
           }
         });
       });
-      return Array.from(byQuestion.values());
+
+      return Array.from(byQuestion.values()).filter((item) =>
+        item.errorCount > 0 || (includeUncertainOnly && item.hasUncertainCorrect)
+      );
+    }
+
+    function archiveErrorQuestion(key, reason = 'manual') {
+      if (!key) return false;
+      db.bankStudy.errorArchive[key] = { archivedAt: Date.now(), reason: reason === 'corrected' ? 'corrected' : 'manual' };
+      persistDb(true);
+      return true;
+    }
+
+    function restoreErrorQuestion(key) {
+      if (!key || !db.bankStudy.errorArchive[key]) return false;
+      delete db.bankStudy.errorArchive[key];
+      persistDb(true);
+      return true;
+    }
+
+    async function archiveAllCorrectedErrorQuestions() {
+      const corrected = getHistoricalWrongItems(false).filter((item) => {
+        if (!item.lastAttemptCorrect || !item.errorCount) return false;
+        const archive = db.bankStudy.errorArchive[item.key];
+        const archivedAt = Number(archive && archive.archivedAt) || 0;
+        return !archivedAt || (Date.parse(item.lastErrorAt || '') || 0) > archivedAt;
+      });
+      if (!corrected.length) {
+        showToast('Não há questões corrigidas pendentes de arquivamento.');
+        return;
+      }
+      const confirmed = await showConfirmModal(
+        'Arquivar questões corrigidas',
+        'Serão arquivadas ' + corrected.length + ' questão(ões) que já foram erradas, mas tiveram uma resposta correta em tentativa posterior. O histórico de sessões, respostas e anotações não será apagado. Deseja continuar?',
+        'Arquivar ' + corrected.length + ' questões'
+      );
+      if (!confirmed) return;
+      const archivedAt = Date.now();
+      corrected.forEach((item) => {
+        db.bankStudy.errorArchive[item.key] = { archivedAt, reason: 'corrected' };
+      });
+      persistDb(true);
+      renderErrorNotebook();
+      showToast(corrected.length + ' questão(ões) corrigida(s) arquivada(s). O histórico foi preservado.');
     }
 
     function exportHistoricalErrorReport() {
