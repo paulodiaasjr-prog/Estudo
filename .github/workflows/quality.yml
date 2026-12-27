@@ -1,0 +1,36 @@
+name: ESTUDO — qualidade e regressão
+
+on:
+  push:
+    branches:
+      - main
+      - "integration/**"
+  pull_request:
+    branches:
+      - main
+      - "integration/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: estudo-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync-core-tests:
+    name: Testes unitários — sincronização
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Executar testes automatizados
+        run: npm test
