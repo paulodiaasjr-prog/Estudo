@@ -1,0 +1,12 @@
+# Local secrets and environment variables
+.env
+.env.*
+!.env.example
+
+# Supabase local development state
+supabase/.temp/
+supabase/.branches/
+
+# Local dependencies and build outputs
+node_modules/
+dist/
