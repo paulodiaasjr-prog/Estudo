@@ -95,6 +95,7 @@ function setup({
     SRS_PRESETS: { default: [], intensive: [], longterm: [] },
     syncCore,
     activeUser: { id: 'user-a' },
+    STORAGE_KEY: 'estudo_student_cache_v1',
     userStorageKey: 'estudo_student_cache_v1:user-a',
     authGeneration: 1,
     hydratedUserId: 'user-a',

@@ -535,3 +535,84 @@ test('R-04: writeLocalNow recusa gravar quando userStorageKey não corresponde a
   assert.equal(t.c.writeLocalNow(), false, 'não pode gravar dados de user-a na chave de user-b');
   assert.equal(t.readKey('user-b'), null);
 });
+
+test('R-04: troca de identidade isola imediatamente A mesmo com RPC pendente', async () => {
+  const t = setup({ includeAuth: true });
+  t.c.db.studyEvents.push({id:'unsent-a'});
+  const oldSave = t.c.pushStudentState();
+  await tick();
+  assert.equal(t.rpcCalls.length,1);
+  t.c.db.studyEvents.push({id:'during-save-a'});
+  t.c.persistDb(false);
+  const transition = t.c.handleAuthSession({user:{id:'user-b'}},'SIGNED_IN');
+  assert.equal(t.c.activeUser,null,'a fronteira deve ser síncrona');
+  assert.equal(t.c.cloudReady,false);
+  t.c.persistDb(true);
+  await tick();
+  assert.equal(t.rpcCalls.length,1,'nenhum segundo envio de A após a notificação');
+  assert.ok(t.readKey('user-a').data.studyEvents.some(e=>e.id==='during-save-a'));
+  assert.equal(await transition,true);
+  assert.equal(t.c.activeUser.id,'user-b');
+  assert.equal(t.c.db.studyEvents.length,0);
+  t.rpcCalls[0].resolve({data:[{ok:true,stale:false,revision:5}],error:null});
+  await oldSave;
+  assert.equal(t.c.stateRevision,0);
+});
+
+test('R-04: edição durante confirmação ou RPC de logout invalida descarte anterior', async () => {
+  for (const duringRpc of [false,true]) {
+    const t = setup({includeAuth:true,cloudReady:false});
+    t.c.hasPendingCloudSync=true;
+    t.c.loadFromCloud=async()=>false;
+    const out=t.c.signOutUser();
+    await tick();
+    assert.equal(t.confirmCalls.length,1);
+    if (duringRpc) {
+      t.confirmCalls[0].resolve(true);
+      await tick();
+      assert.equal(t.signOutCalls.length,1);
+    }
+    t.c.db.studyEvents.push({id:'new-edit'});
+    t.c.persistDb(false);
+    if (duringRpc) {
+      await t.c.handleAuthSession(null,'SIGNED_OUT');
+      t.signOutCalls[0].resolve({error:null});
+      await out;
+      assert.ok(t.readKey('user-a').data.studyEvents.some(e=>e.id==='new-edit'));
+    } else {
+      t.confirmCalls[0].resolve(true);
+      await out;
+      assert.equal(t.signOutCalls.length,0);
+      assert.equal(t.c.activeUser.id,'user-a');
+    }
+  }
+});
+
+test('R-04: logout antigo não encerra nova sessão da mesma identidade', async () => {
+  const t=setup({includeAuth:true});
+  const out=t.c.signOutUser();
+  await tick();
+  assert.equal(t.signOutCalls.length,1);
+  await t.c.handleAuthSession(null,'SIGNED_OUT');
+  await t.c.handleAuthSession({user:{id:'user-a'}},'SIGNED_IN');
+  t.c.db.studyEvents.push({id:'new-generation'});
+  t.c.persistDb(false);
+  t.signOutCalls[0].resolve({error:null});
+  await out;
+  assert.equal(t.c.activeUser.id,'user-a');
+  assert.ok(t.c.db.studyEvents.some(e=>e.id==='new-generation'));
+});
+
+test('R-09: quota na troca preserva snapshot volátil somente para a identidade original', async () => {
+  const t=setup({includeAuth:true});
+  t.c.writeLocalNow();
+  t.setQuota(true);
+  t.c.db.studyEvents.push({id:'quota-edit-a'});
+  t.c.persistDb(false);
+  await t.c.handleAuthSession({user:{id:'user-b'}},'SIGNED_IN');
+  assert.equal(t.c.readUserCache(),null);
+  assert.equal(t.readKey('user-a').data.studyEvents.some(e=>e.id==='quota-edit-a'),false);
+  await t.c.handleAuthSession({user:{id:'user-a'}},'SIGNED_IN');
+  assert.ok(t.c.readUserCache().data.studyEvents.some(e=>e.id==='quota-edit-a'));
+  assert.equal(t.c.readUserCache().pending,true);
+});

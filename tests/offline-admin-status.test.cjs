@@ -70,7 +70,7 @@ test('R-02: reabertura offline abre o app com dados locais, sem exibir a tela de
     showView:v=>shown.push(v),showToast:m=>toasts.push(m),showAuthGate:()=>{gate++},console:{error(){},warn(){}}};
   vm.createContext(c);
   vm.runInContext(slice('    async function loadAdminStatus(','    function renderAdminView(')+
-    slice('    async function processAuthSession(','    async function submitAuthForm('),c);
+    slice('    function checkpointAuthTransition(','    async function submitAuthForm('),c);
   c.supabaseClient={rpc:async()=>{throw new TypeError('Failed to fetch')}};
   assert.equal(await c.processAuthSession({user:{id:'a',email:'x@y'}},'INITIAL_SESSION',1),true);
   assert.equal(gate,0);assert.deepEqual(shown,['home']);assert.equal(c.isAdmin,false);
@@ -135,7 +135,7 @@ test('R-02: transição de identidade e showAuthGate resetam isAdmin, adminStatu
   const rpcCalls=[];
   const c={activeUser:{id:'admin-a'},userStorageKey:'k:admin-a',hydratedUserId:'admin-a',authMode:'login',authGeneration:1,
     saveInFlightPromise:null,hasPendingCloudSync:false,cloudStale:false,cloudReady:true,cloudSyncFailed:false,saveQueued:false,
-    restoreOperation:null,pendingSyncConflict:null,confirmedMergeBase:{},versionHistoryRequest:0,currentResultId:null,stateRevision:3,
+    restoreOperation:null,conflictResolutionOperation:null,pendingSyncConflict:null,writeLocalNow(){return true},signOutUser(){},confirmedMergeBase:{},versionHistoryRequest:0,currentResultId:null,stateRevision:3,
     isAdmin:true,adminStatusConfirmed:true,STORAGE_KEY:'estudo',db:{bank:[]},
     retryTimer:null,cloudLoadRetryTimer:null,saveDebounceTimer:null,localDebounceTimer:null,
     clearTimeout(){},stopTimer(){},applyTheme(){},updateBankBadge(){},refreshCurrentView(){},showView(){},showToast(){},setAuthFeedback(){},
@@ -156,7 +156,7 @@ test('R-02: transição de identidade e showAuthGate resetam isAdmin, adminStatu
   vm.createContext(c);
   vm.runInContext(
     slice('    function resetStudentStateInMemory(','    async function initializeAuthentication(')+
-    slice('    async function processAuthSession(','    async function submitAuthForm(')+
+    slice('    function checkpointAuthTransition(','    async function submitAuthForm(')+
     slice('    async function loadAdminStatus(','    function renderAdminView('),
     c
   );
@@ -210,7 +210,7 @@ test('R-02: processAuthSession não afirma preservação local no toast se grava
     supabaseClient:{rpc:async()=>{throw new Error('offline')}}};
   vm.createContext(c);
   vm.runInContext(slice('    async function loadAdminStatus(','    function renderAdminView(')+
-    slice('    async function processAuthSession(','    async function submitAuthForm('),c);
+    slice('    function checkpointAuthTransition(','    async function submitAuthForm('),c);
   assert.equal(await c.processAuthSession({user:{id:'a',email:'x@y'}},'INITIAL_SESSION',1),true);
   assert.equal(toasts.length,1);
   assert.doesNotMatch(toasts[0],/foram preservados/i);

@@ -3504,7 +3504,9 @@
     }
 
     function readUserCache() {
-      if (!userStorageKey) return null;
+      if (!activeUser || userStorageKey !== STORAGE_KEY + ':' + activeUser.id) return null;
+      const emergency = writeLocalNow.volatileCaches?.get(userStorageKey);
+      if (emergency) return JSON.parse(emergency);
       try {
         const raw = localStorage.getItem(userStorageKey);
         if (!raw) return null;
@@ -3534,8 +3536,7 @@
       const restorePending = restoreOperation?.phase === 'rpc' && restoreOperation.ownerId === activeUser.id;
       const resolutionPending = typeof conflictResolutionOperation !== 'undefined' &&
         conflictResolutionOperation?.phase === 'rpc' && conflictResolutionOperation.ownerId === activeUser.id;
-      try {
-        localStorage.setItem(userStorageKey, JSON.stringify({
+      const snapshot = JSON.stringify({
           __estudoCache: true,
           revision: stateRevision,
           pending: Boolean(hasPendingCloudSync || restorePending || resolutionPending),
@@ -3550,10 +3551,16 @@
             detectedAt: pendingSyncConflict.detectedAt || new Date().toISOString()
           } : null,
           savedAt: new Date().toISOString()
-        }));
+        });
+      try {
+        localStorage.setItem(userStorageKey, snapshot);
+        writeLocalNow.volatileCaches?.delete(userStorageKey);
         quotaWarned = false;
         return true;
       } catch (e) {
+        // Último recurso por identidade, apenas nesta aba. Nunca substituir o cache
+        // persistente anterior nem entregar dados desta conta a outra identidade.
+        (writeLocalNow.volatileCaches ||= new Map()).set(userStorageKey, snapshot);
         console.warn('Erro ao salvar o cache pessoal:', e);
         if (!quotaWarned) {
           quotaWarned = true;
@@ -4552,7 +4559,7 @@
     }
 
     window.addEventListener('beforeunload', (e) => {
-      if (hasPendingCloudSync || restoreOperation?.phase === 'rpc' || conflictResolutionOperation?.phase === 'rpc') {
+      if (hasPendingCloudSync || restoreOperation?.phase === 'rpc' || conflictResolutionOperation?.phase === 'rpc' || writeLocalNow.volatileCaches?.size) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -4672,6 +4679,7 @@
       if (!$('confirmModal').classList.contains('hidden')) $('btnConfirmCancel').click();
       $('syncConflictModal')?.classList.add('hidden');
       cloudReady = false; cloudStale = false; hasPendingCloudSync = false; cloudSyncFailed = false; saveQueued = false;
+      saveInFlight = false; saveInFlightPromise = null;
       applyTheme(); updateBankBadge();
     }
 
@@ -4710,7 +4718,7 @@
         });
         supabaseClient.auth.onAuthStateChange((event, session) => {
           // Evita aguardar operações de rede dentro do callback síncrono de Auth.
-          queueMicrotask(() => handleAuthSession(session, event));
+          handleAuthSession(session, event).catch((err) => console.warn('Falha na transição de autenticação:', err));
         });
         const { data, error } = await supabaseClient.auth.getSession();
         if (error) throw error;
@@ -4735,39 +4743,52 @@
         activeUser = session.user;
         return Promise.resolve(true);
       }
+      // A notificação é a fronteira de identidade: isolar imediatamente, sem
+      // aguardar RPCs antigas nem a fila de hidratação.
       const generation = ++authGeneration;
+      const transitionMessage = checkpointAuthTransition(session?.user?.id || null, eventName, generation);
       authPendingCount++;
       authQueue = authQueue.catch((err) => console.warn('Falha anterior na fila de autenticação:', err)).then(() => {
         if (generation !== authGeneration) return false;
-        return processAuthSession(session, eventName, generation);
+        return processAuthSession(session, eventName, generation, transitionMessage);
       }).finally(() => { authPendingCount--; });
       return authQueue;
     }
 
-    async function processAuthSession(session, eventName, generation) {
-      const incomingUserId = session && session.user ? session.user.id : null;
-      const hasActiveConflict = () => typeof pendingSyncConflict !== 'undefined' && Boolean(pendingSyncConflict);
-      const hasUncertainRpc = () => restoreOperation?.phase === 'rpc' ||
-        (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation?.phase === 'rpc');
-      const hasPendingLocalDebounce = () => typeof localDebounceTimer !== 'undefined' && Boolean(localDebounceTimer);
-      let flushedBeforeTransition = true;
-      if (activeUser && activeUser.id !== incomingUserId) {
-        // Antes de encerrar ou trocar de conta, grava imediatamente edições ainda no debounce
-        // na chave da conta atual e cancela timers pendentes para evitar perda ou contaminação.
-        if (typeof clearTimeout === 'function') {
-          if (typeof localDebounceTimer !== 'undefined') { clearTimeout(localDebounceTimer); localDebounceTimer = null; }
-          if (typeof saveDebounceTimer !== 'undefined') { clearTimeout(saveDebounceTimer); saveDebounceTimer = null; }
-          if (typeof retryTimer !== 'undefined') { clearTimeout(retryTimer); retryTimer = null; }
-        }
-        if ((hasPendingCloudSync || cloudStale || hasActiveConflict() || hasUncertainRpc() || hasPendingLocalDebounce()) &&
-          typeof writeLocalNow === 'function') {
-          flushedBeforeTransition = writeLocalNow() !== false;
-        }
-        if (saveInFlightPromise) {
-          try { await saveInFlightPromise; } catch (_) {}
-          if (generation !== authGeneration) return false;
-        }
+    function checkpointAuthTransition(incomingUserId, eventName, generation) {
+      if (!activeUser || (activeUser.id === incomingUserId && eventName !== 'PASSWORD_RECOVERY')) return null;
+      const oldStorageKey = userStorageKey;
+      const intent = signOutUser.discardIntent;
+      const exactDiscard = eventName === 'SIGNED_OUT' && !incomingUserId &&
+        intent?.discard === true && intent.ownerId === activeUser.id && intent.generation === generation - 1 &&
+        intent.snapshot === JSON.stringify(serializeStudentState());
+      const editedAfterConsent = intent?.ownerId === activeUser.id && intent.generation === generation - 1 &&
+        intent.snapshot !== JSON.stringify(serializeStudentState());
+      if (editedAfterConsent) hasPendingCloudSync = true;
+      const pending = Boolean(hasPendingCloudSync || cloudStale || pendingSyncConflict ||
+        restoreOperation?.phase === 'rpc' || conflictResolutionOperation?.phase === 'rpc' || localDebounceTimer ||
+        writeLocalNow.volatileCaches?.has(oldStorageKey));
+      let saved = true;
+      if (pending && !exactDiscard) saved = writeLocalNow() !== false;
+      else if (oldStorageKey) {
+        try {
+          localStorage.removeItem(oldStorageKey);
+          writeLocalNow.volatileCaches?.delete(oldStorageKey);
+        } catch (_) {}
       }
+      const message = exactDiscard
+        ? 'Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.'
+        : pending ? (saved
+          ? 'Sua sessão foi encerrada. Alterações pendentes foram mantidas no cache deste dispositivo para sincronizar quando você entrar novamente.'
+          : 'Sua sessão foi encerrada. Não foi possível gravar o cache; alterações estão apenas nesta aba. Entre novamente com a mesma conta antes de fechá-la.')
+        : 'Você saiu da sua conta.';
+      showAuthGate(message);
+      return message;
+    }
+
+    async function processAuthSession(session, eventName, generation, transitionMessage = null) {
+      if (generation !== authGeneration) return false;
+      if (transitionMessage === null) transitionMessage = checkpointAuthTransition(session?.user?.id || null, eventName, generation);
       if (eventName === 'PASSWORD_RECOVERY' && session && session.user) {
         if (!activeUser || activeUser.id !== session.user.id) resetStudentStateInMemory();
         activeUser = session.user; userStorageKey = STORAGE_KEY + ':' + session.user.id;
@@ -4776,17 +4797,7 @@
         return true;
       }
       if (!session || !session.user) {
-        const oldStorageKey = userStorageKey;
-        const hadPendingData = Boolean(hasPendingCloudSync || cloudStale || hasActiveConflict() || hasUncertainRpc());
-        if (oldStorageKey && !hadPendingData) {
-          try { localStorage.removeItem(oldStorageKey); } catch (_) {}
-        }
-        const gateMessage = hadPendingData
-          ? (flushedBeforeTransition
-            ? 'Sua sessão foi encerrada. Alterações pendentes foram mantidas no cache deste dispositivo para sincronizar quando você entrar novamente.'
-            : 'Sua sessão foi encerrada, mas não foi possível atualizar o cache deste dispositivo. Entre novamente para verificar seu progresso.')
-          : (eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
-        showAuthGate(gateMessage);
+        if (transitionMessage === null) showAuthGate(eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
         return true;
       }
       const user = session.user;
@@ -4794,13 +4805,7 @@
         activeUser = user;
         return true;
       }
-      if (!activeUser || activeUser.id !== user.id) {
-        const previousCacheKey = userStorageKey;
-        if (previousCacheKey && !hasPendingCloudSync && !cloudStale && !hasActiveConflict() && !hasUncertainRpc()) {
-          try { localStorage.removeItem(previousCacheKey); } catch (_) {}
-        }
-        resetStudentStateInMemory();
-      }
+      if (!activeUser || activeUser.id !== user.id) resetStudentStateInMemory();
       activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
       stateRevision = 0; cloudStale = false; cloudReady = false; hasPendingCloudSync = false;
       isAdmin = false; adminStatusConfirmed = false;
@@ -4893,52 +4898,34 @@
       if (conflictResolutionOperation) { showToast('Aguarde a conclusão da resolução do conflito antes de sair.'); return; }
       const ownerId = activeUser.id;
       const generation = authGeneration;
-      const cacheKeyToClear = userStorageKey;
       const isCurrentLogout = () => Boolean(activeUser && activeUser.id === ownerId && authGeneration === generation);
       signOutUser.inFlight = true;
       try {
         await flushPendingPersistence();
         if (!isCurrentLogout()) return;
-        let confirmedDiscardPending = false;
         if (hasPendingCloudSync || cloudStale || pendingSyncConflict) {
+          const snapshot = JSON.stringify(serializeStudentState());
           const proceed = await showConfirmModal('Sair com alterações pendentes?',
             'Há dados pessoais que ainda não foram confirmados na nuvem. O cache local deste navegador será apagado após a saída. Exporte um backup antes de continuar para não perder alterações que ainda não foram sincronizadas.',
             'Sair e apagar cache local', true);
           if (!proceed || !isCurrentLogout()) return;
-          confirmedDiscardPending = true;
+          if (snapshot !== JSON.stringify(serializeStudentState())) {
+            showToast('Seu progresso mudou durante a confirmação. Revise as alterações antes de sair.');
+            return;
+          }
+          signOutUser.discardIntent = { ownerId, generation, snapshot, discard: true };
         }
-        const snapshotBeforeSignOut = JSON.stringify(serializeStudentState());
-        const updatedAtBeforeSignOut = db.updatedAt;
+        if (!signOutUser.discardIntent) signOutUser.discardIntent = { ownerId, generation, snapshot: JSON.stringify(serializeStudentState()), discard: false };
         const { error } = await supabaseClient.auth.signOut();
         if (error) throw error;
-        if (activeUser && activeUser.id !== ownerId) return;
-        // Se onAuthStateChange('SIGNED_OUT') já processou a saída durante o await,
-        // activeUser já é null e a memória já foi limpa por showAuthGate().
-        if (!activeUser) {
-          if (confirmedDiscardPending) {
-            try { if (cacheKeyToClear) localStorage.removeItem(cacheKeyToClear); localStorage.removeItem(STORAGE_KEY); }
-            catch (storageError) { console.warn('Não foi possível limpar o cache local após sair:', storageError); }
-            showAuthGate('Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.');
-          }
-          return;
-        }
-        const editedDuringSignOut = !confirmedDiscardPending && (
-          hasPendingCloudSync || cloudStale || Boolean(pendingSyncConflict) ||
-          db.updatedAt !== updatedAtBeforeSignOut || JSON.stringify(serializeStudentState()) !== snapshotBeforeSignOut
-        );
-        if (editedDuringSignOut) {
-          const saved = writeLocalNow() !== false;
-          showAuthGate(saved
-            ? 'Você saiu da sua conta, mas alterações recentes não sincronizadas foram mantidas no cache deste dispositivo.'
-            : 'Você saiu da sua conta, mas alterações recentes não puderam ser salvas no cache deste dispositivo.');
-          return;
-        }
-        try { if (cacheKeyToClear) localStorage.removeItem(cacheKeyToClear); localStorage.removeItem(STORAGE_KEY); }
-        catch (storageError) { console.warn('Não foi possível limpar o cache local após sair:', storageError); }
-        showAuthGate('Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.');
+        // Se o evento já ocorreu, ele é o único responsável pela saída.
+        // Uma conclusão tardia jamais pode encerrar uma nova geração da mesma conta.
+        if (!isCurrentLogout()) return;
+        await handleAuthSession(null, 'SIGNED_OUT');
       } catch (err) {
         if (isCurrentLogout()) showToast('Não foi possível sair da conta: ' + (err.message || err));
       } finally {
+        signOutUser.discardIntent = null;
         signOutUser.inFlight = false;
       }
     }

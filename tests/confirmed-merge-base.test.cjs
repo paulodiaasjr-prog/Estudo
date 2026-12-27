@@ -37,7 +37,7 @@ test('already hydrated same account does not reinitialize offline or conflicted 
       stateRevision:7,cloudReady:false,cloudStale,hasPendingCloudSync:true,pendingSyncConflict:conflict,
       saveInFlightPromise:null};
     vm.createContext(c);
-    vm.runInContext(extract('    async function processAuthSession(', '    async function submitAuthForm('),c);
+    vm.runInContext(extract('    function checkpointAuthTransition(', '    async function submitAuthForm('),c);
     assert.equal(await c.processAuthSession({user:{id:'a',email:'synthetic'}},'TOKEN_REFRESHED',3),true);
     assert.equal(c.stateRevision,7); assert.equal(c.cloudStale,cloudStale);
     assert.equal(c.hasPendingCloudSync,true); assert.equal(c.pendingSyncConflict,conflict);
