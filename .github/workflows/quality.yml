@@ -34,3 +34,52 @@ jobs:
 
       - name: Executar testes automatizados
         run: npm test
+
+  sync-e2e-conflict:
+    name: E2E — conflito entre dois dispositivos
+    if: ${{ vars.ESTUDO_E2E_ENABLED == 'true' }}
+    needs: sync-core-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ESTUDO_E2E_URL: ${{ vars.ESTUDO_E2E_URL }}
+      ESTUDO_E2E_EMAIL: ${{ secrets.ESTUDO_E2E_EMAIL }}
+      ESTUDO_E2E_PASSWORD: ${{ secrets.ESTUDO_E2E_PASSWORD }}
+      ESTUDO_E2E_ALLOW_WRITES: ${{ vars.ESTUDO_E2E_ALLOW_WRITES }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validar configuração protegida de QA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ESTUDO_E2E_URL" || { echo "::error::Defina a variável ESTUDO_E2E_URL com a prévia Cloudflare."; exit 1; }
+          test -n "$ESTUDO_E2E_EMAIL" || { echo "::error::Defina o segredo ESTUDO_E2E_EMAIL."; exit 1; }
+          test -n "$ESTUDO_E2E_PASSWORD" || { echo "::error::Defina o segredo ESTUDO_E2E_PASSWORD."; exit 1; }
+          test "$ESTUDO_E2E_ALLOW_WRITES" = "true" || { echo "::error::Autorize explicitamente as escritas apenas na conta QA."; exit 1; }
+
+      - name: Instalar dependências de teste
+        run: npm install --no-audit --no-fund
+
+      - name: Instalar Chromium e dependências do sistema
+        run: npx playwright install --with-deps chromium
+
+      - name: Executar cenários concorrentes
+        run: npm run test:e2e
+
+      - name: Publicar traces e relatório Playwright
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: estudo-playwright-e2e
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
