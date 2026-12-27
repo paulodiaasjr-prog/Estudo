@@ -631,3 +631,171 @@ test('Reabertura offline e reconexão preservam conflito manual de restauração
   }
 });
 
+test('Resolução de conflito: bloqueia chamadas duplicadas e preserva edição local durante a RPC (R-03)', async ({browser}) => {
+  test.skip(!localQA, 'Resolução concorrente reservada à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  let initial, releaseRpc=()=>{};
+  let resolutions=0, heldResolve=false;
+  const resolveFilter='**/rest/v1/rpc/resolve_estudo_sync_conflict_v2';
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    check(equal(initial.data,(await reload(b,initial.owner)).data),'Bases QA diferentes');
+    const [localPreset, remotePreset]=['default','intensive','longterm'].filter(v=>v!==initial.data.srsConfig.preset);
+    for (const p of [a,b]) await view(p,'errors');
+    await a.context().setOffline(true);
+    await preset(a,localPreset);
+    await expect.poll(async()=>{
+      const c=await cache(a);
+      return c.pending && c.data.srsConfig.preset===localPreset;
+    }).toBe(true);
+    await preset(b,remotePreset);
+    await synced(b);
+    const cloud=await reload(b,initial.owner);
+    check(cloud.revision===initial.revision+1 && cloud.data.srsConfig.preset===remotePreset,'Alteração de B não confirmada');
+
+    await a.context().setOffline(false);
+    await expect(a.locator('#syncConflictModal')).toBeVisible();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+
+    a.on('request',req=>{
+      if(req.method()==='POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+    });
+    let markRpcInFlight;
+    const rpcInFlight=new Promise(r=>{markRpcInFlight=r;});
+    const rpcGate=new Promise(r=>{releaseRpc=r;});
+    await a.route(resolveFilter, async route => {
+      if (!heldResolve) {
+        heldResolve=true;
+        check(new URL(route.request().url()).origin==='http://127.0.0.1:54321','RPC fora do ambiente descartável');
+        const response=await route.fetch();
+        markRpcInFlight();
+        await rpcGate;
+        await route.fulfill({ response });
+        return;
+      }
+      await route.continue();
+    });
+
+    await a.locator('#btnKeepLocalVersion').click();
+    // Tenta disparo concorrente enquanto a 1ª resolução está em voo.
+    await a.locator('#btnUseCloudVersion').evaluate(el=>el.click());
+    await a.locator('#btnKeepLocalVersion').evaluate(el=>el.click());
+    await rpcInFlight;
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeDisabled();
+    check(resolutions===1,'Disparo concorrente produziu RPC duplicada');
+
+    // Altera estado local em memória enquanto a RPC ainda aguarda resposta.
+    await a.locator('#btnTheme').evaluate(el=>el.click());
+    releaseRpc();
+
+    // Resposta ok:true da RPC não pode sobrescrever a edição feita durante a operação; exige escolha manual.
+    await expect(a.locator('#syncConflictModal')).toBeVisible();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await a.waitForTimeout(600);
+    check(resolutions===1,'Edição durante RPC disparou resolução automática');
+    const during=await cache(a);
+    check(during.syncConflict?.manualOnly===true && during.syncConflict?.remoteRevision===cloud.revision+1 &&
+      during.data.theme!==initial.data.theme,'Edição feita durante RPC foi perdida ou manualOnly não foi ativado');
+
+    await a.unroute(resolveFilter);
+    const chosen=await observe(a,'rpc/resolve_estudo_sync_conflict_v2',()=>a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterChoice=await reload(b,initial.owner);
+    check(chosen.rows[0]?.ok && resolutions===2 && afterChoice.revision===cloud.revision+2 &&
+      afterChoice.data.theme!==initial.data.theme && afterChoice.data.srsConfig.preset===localPreset,
+      'Escolha explícita não preservou edição feita durante a RPC');
+    await a.locator('#btnTheme').click();
+    await synced(a);
+    console.log('Resolução concorrente R-03 QA: duplicidade bloqueada e edição durante RPC preservada; revisão',afterChoice.revision);
+  } finally {
+    releaseRpc();
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,[]);
+    } finally { await b.context().close(); }
+  }
+});
+
+test('Resolução de conflito: resposta de rede perdida exige nova consulta remota sem presumir falha (R-03)', async ({browser}) => {
+  test.skip(!localQA, 'Resposta perdida na resolução reservada à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  let initial, committed, resolutions=0, failedOnce=false;
+  const resolveFilter='**/rest/v1/rpc/resolve_estudo_sync_conflict_v2';
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    check(equal(initial.data,(await reload(b,initial.owner)).data),'Bases QA diferentes');
+    const [localPreset, remotePreset]=['default','intensive','longterm'].filter(v=>v!==initial.data.srsConfig.preset);
+    for (const p of [a,b]) await view(p,'errors');
+    await a.context().setOffline(true);
+    await preset(a,localPreset);
+    await expect.poll(async()=>{
+      const c=await cache(a);
+      return c.pending && c.data.srsConfig.preset===localPreset;
+    }).toBe(true);
+    await preset(b,remotePreset);
+    await synced(b);
+    const cloud=await reload(b,initial.owner);
+
+    await a.context().setOffline(false);
+    await expect(a.locator('#syncConflictModal')).toBeVisible();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+
+    a.on('request',req=>{
+      if(req.method()==='POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+    });
+    // O servidor efetivamente comita a resolução, mas a resposta HTTP é perdida (503 simulado).
+    await a.route(resolveFilter, async route => {
+      if (!failedOnce) {
+        failedOnce=true;
+        check(new URL(route.request().url()).origin==='http://127.0.0.1:54321','RPC fora do ambiente descartável');
+        const response=await route.fetch();
+        const body=await response.json();
+        committed=Array.isArray(body)?body[0]:body;
+        await route.fulfill({status:503,json:{message:'QA resposta perdida na resolução'}});
+        return;
+      }
+      await route.continue();
+    });
+
+    await a.locator('#btnKeepLocalVersion').click();
+    await expect(a.locator('#btnRetrySyncConflict')).toBeEnabled();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeDisabled();
+    check(committed?.ok===true && committed.revision===cloud.revision+1 && resolutions===1,
+      'RPC não comitou ou disparou múltiplas vezes antes da resposta perdida');
+    const uncertain=await cache(a);
+    check(uncertain.syncConflict?.manualOnly===true && uncertain.pending,'Resposta perdida não travou manualOnly no cache');
+    const serverAfter=await reload(b,initial.owner);
+    check(serverAfter.revision===cloud.revision+1 && serverAfter.data.srsConfig.preset===localPreset,
+      'Estado comitado no servidor divergente');
+
+    // Nova consulta remota atualiza a comparação sem mesclagem automática e permite escolha explícita.
+    await a.unroute(resolveFilter);
+    await a.locator('#btnRetrySyncConflict').click();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await a.waitForTimeout(600);
+    check(resolutions===1,'Consulta após resposta perdida disparou resolução automática');
+
+    const chosen=await observe(a,'rpc/resolve_estudo_sync_conflict_v2',()=>a.locator('#btnUseCloudVersion').click());
+    await synced(a);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const final=await reload(b,initial.owner);
+    check(chosen.rows[0]?.ok && final.revision===cloud.revision+1 && final.data.srsConfig.preset===localPreset,
+      'Escolha explícita após consulta remota não convergiu');
+    console.log('Resposta perdida R-03 QA: escolhas bloqueadas até nova consulta, manualOnly preservado; revisão',final.revision);
+  } finally {
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,[]);
+    } finally { await b.context().close(); }
+  }
+});
+
+
