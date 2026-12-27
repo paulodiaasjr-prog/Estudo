@@ -48,3 +48,11 @@ test('sync-core loads before the inline application bootstrap', () => {
   assert.notEqual(bootstrapIndex, -1, 'The inline application bootstrap is missing');
   assert.ok(syncCoreIndex < bootstrapIndex, 'sync-core.js must load before the application bootstrap');
 });
+test('the two-device Playwright scenario compiles without syntax errors', () => {
+  const e2ePath = path.join(__dirname, 'e2e', 'sync-conflict.spec.cjs');
+  const e2eSource = fs.readFileSync(e2ePath, 'utf8');
+  assert.doesNotThrow(
+    () => new vm.Script(e2eSource, { filename: 'tests/e2e/sync-conflict.spec.cjs' })
+  );
+});
+
