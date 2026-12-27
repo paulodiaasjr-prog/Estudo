@@ -3506,7 +3506,7 @@
     function readUserCache() {
       if (!activeUser || userStorageKey !== STORAGE_KEY + ':' + activeUser.id) return null;
       const emergency = writeLocalNow.volatileCaches?.get(userStorageKey);
-      if (emergency) return JSON.parse(emergency);
+      if (emergency) return { ...JSON.parse(emergency), __volatile: true };
       try {
         const raw = localStorage.getItem(userStorageKey);
         if (!raw) return null;
@@ -3536,6 +3536,7 @@
       const restorePending = restoreOperation?.phase === 'rpc' && restoreOperation.ownerId === activeUser.id;
       const resolutionPending = typeof conflictResolutionOperation !== 'undefined' &&
         conflictResolutionOperation?.phase === 'rpc' && conflictResolutionOperation.ownerId === activeUser.id;
+      const hasUnconfirmedState = Boolean(hasPendingCloudSync || restorePending || resolutionPending || pendingSyncConflict);
       const snapshot = JSON.stringify({
           __estudoCache: true,
           revision: stateRevision,
@@ -3558,15 +3559,33 @@
         quotaWarned = false;
         return true;
       } catch (e) {
-        // Último recurso por identidade, apenas nesta aba. Nunca substituir o cache
-        // persistente anterior nem entregar dados desta conta a outra identidade.
-        (writeLocalNow.volatileCaches ||= new Map()).set(userStorageKey, snapshot);
+        // Último recurso por identidade, apenas nesta aba, somente quando há dados não confirmados na nuvem.
+        // Nunca substituir o cache persistente anterior nem entregar dados desta conta a outra identidade.
+        if (hasUnconfirmedState) {
+          (writeLocalNow.volatileCaches ||= new Map()).set(userStorageKey, snapshot);
+        } else {
+          writeLocalNow.volatileCaches?.delete(userStorageKey);
+        }
         console.warn('Erro ao salvar o cache pessoal:', e);
         if (!quotaWarned) {
           quotaWarned = true;
           showToast('Não foi possível atualizar o cache deste dispositivo. A sincronização da conta continua indicada no cabeçalho; exporte um backup periódico.');
         }
         return false;
+      }
+    }
+
+    async function runIdentityScoped(ownerId, generation, makeQuery) {
+      const query = makeQuery();
+      if (!query || typeof query.abortSignal !== 'function' || typeof AbortController !== 'function') return await query;
+      const reg = (globalThis.__estudoScopedRequests ||= { controllers: new Set(), signalMeta: new WeakMap() });
+      const controller = new AbortController();
+      reg.controllers.add(controller);
+      reg.signalMeta.set(controller.signal, { ownerId, generation });
+      try {
+        return await query.abortSignal(controller.signal);
+      } finally {
+        reg.controllers.delete(controller);
       }
     }
 
@@ -3705,11 +3724,17 @@
       setSyncPill('saving', 'Atualizando comparação...');
       $('btnRetrySyncConflict').disabled = true;
       try {
-        const { data: remote, error } = await supabaseClient
-          .from('estudo_student_states')
-          .select('data, revision, updated_at')
-          .eq('user_id', ownerId)
-          .maybeSingle();
+        const { data: remote, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient
+            .from('estudo_student_states')
+            .select('data, revision, updated_at')
+            .eq('user_id', ownerId)
+            .maybeSingle())
+          : supabaseClient
+            .from('estudo_student_states')
+            .select('data, revision, updated_at')
+            .eq('user_id', ownerId)
+            .maybeSingle());
         if (!isCurrentRefresh()) return false;
         if (error) throw error;
         if (!remote) throw new Error('A versão remota da conta não está disponível para comparação.');
@@ -3869,13 +3894,16 @@
         invalidatePendingReads();
         setSyncPill('saving', 'Resolvendo conflito...');
 
-        const { data, error } = await supabaseClient.rpc('resolve_estudo_sync_conflict_v2', {
+        const rpcParams = {
           p_choice: rpcChoice,
           p_local_data: localSnapshot,
           p_final_data: finalData,
           p_expected_remote_revision: remoteRevision,
           p_local_revision: localRevision
-        });
+        };
+        const { data, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams))
+          : supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams));
         if (!isCurrent()) {
           operation.phase = 'done';
           releaseLock();
@@ -4023,7 +4051,9 @@
       status.textContent = 'Carregando versões preservadas...';
       list.innerHTML = '';
       try {
-        const { data, error } = await supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 });
+        const { data, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 }))
+          : supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 }));
         if (!isCurrent()) return;
         if (error) throw error;
         const versions = Array.isArray(data) ? data : [];
@@ -4089,9 +4119,10 @@
         globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
         if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
         setSyncPill('saving', 'Restaurando versão...');
-        const { data, error } = await supabaseClient.rpc('restore_estudo_state_version', {
-          p_version_id: versionId, p_expected_revision: operation.revision
-        });
+        const restoreArgs = { p_version_id: versionId, p_expected_revision: operation.revision };
+        const { data, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(operation.ownerId, operation.generation, () => supabaseClient.rpc('restore_estudo_state_version', restoreArgs))
+          : supabaseClient.rpc('restore_estudo_state_version', restoreArgs));
         if (!isCurrent()) return;
         if (error) throw error;
         const result = Array.isArray(data) ? data[0] : data;
@@ -4215,8 +4246,11 @@
       cloudReady = false;
       setSyncPill('saving', 'Carregando sua conta...');
       try {
-        const { data: remote, error } = await supabaseClient.from('estudo_student_states')
-          .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle();
+        const { data: remote, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(requestUserId, requestGeneration, () => supabaseClient.from('estudo_student_states')
+            .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle())
+          : supabaseClient.from('estudo_student_states')
+            .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle());
         if (!isCurrentRequest()) return false;
         if (error) throw error;
         const uncertainNow = hasUncertainNow();
@@ -4328,7 +4362,8 @@
           applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
           if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict) rememberConfirmedMergeBase(cached.data, stateRevision);
           hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
-          loadFromCloud.lastOfflineOutcome = 'preserved';
+          const isVolatileOnly = Boolean(cached.__volatile);
+          loadFromCloud.lastOfflineOutcome = isVolatileOnly ? 'cache_write_failed' : 'preserved';
           if (conflictNow || uncertainNow) {
             pendingSyncConflict = {
               remoteData: cached.syncConflict?.remoteData || {},
@@ -4340,11 +4375,15 @@
               manualOnly: Boolean(uncertainNow)
             };
             cloudStale = true;
-            if (pendingSyncConflict.manualOnly) $('syncConflictDescription').textContent = 'A operação anterior não pôde ser confirmada. Seu progresso local foi preservado; consulte a nuvem antes de escolher.';
-            setSyncPill('error', 'Conflito — aguardando conexão');
+            if (pendingSyncConflict.manualOnly) {
+              $('syncConflictDescription').textContent = isVolatileOnly
+                ? 'A operação anterior não pôde ser confirmada e o cache local não foi gravado no dispositivo. Mantenha esta aba aberta ou exporte um backup até consultar a nuvem.'
+                : 'A operação anterior não pôde ser confirmada. Seu progresso local foi preservado; consulte a nuvem antes de escolher.';
+            }
+            setSyncPill('error', isVolatileOnly ? 'Conflito — apenas nesta aba (cache não gravado)' : 'Conflito — aguardando conexão');
             showSyncConflictModal(false);
           } else {
-            setSyncPill('error', 'Offline — cache deste dispositivo');
+            setSyncPill('error', isVolatileOnly ? 'Offline — apenas nesta aba (cache não gravado)' : 'Offline — cache deste dispositivo');
           }
           scheduleCloudLoadRetry(); return false;
         }
@@ -4412,9 +4451,10 @@
               stateSizeWarningShown = false;
               oversizedStateWarned = false;
             }
-            const { data, error } = await supabaseClient.rpc('save_estudo_state', {
-              p_data: payload, p_expected_revision: expectedRevision
-            });
+            const saveArgs = { p_data: payload, p_expected_revision: expectedRevision };
+            const { data, error } = await (typeof runIdentityScoped === 'function'
+              ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('save_estudo_state', saveArgs))
+              : supabaseClient.rpc('save_estudo_state', saveArgs));
             if (!isCurrentSave()) return;
             if (error) throw error;
 
@@ -4425,11 +4465,17 @@
               cloudStale = true;
               cloudReady = false;
               const localRevision = stateRevision;
-              const { data: remote, error: remoteError } = await supabaseClient
-                .from('estudo_student_states')
-                .select('data, revision, updated_at')
-                .eq('user_id', ownerId)
-                .maybeSingle();
+              const { data: remote, error: remoteError } = await (typeof runIdentityScoped === 'function'
+                ? runIdentityScoped(ownerId, generation, () => supabaseClient
+                  .from('estudo_student_states')
+                  .select('data, revision, updated_at')
+                  .eq('user_id', ownerId)
+                  .maybeSingle())
+                : supabaseClient
+                  .from('estudo_student_states')
+                  .select('data, revision, updated_at')
+                  .eq('user_id', ownerId)
+                  .maybeSingle());
               if (!isCurrentSave()) return;
               if (remoteError) {
                 registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false);
@@ -4654,6 +4700,13 @@
     }
 
     function resetStudentStateInMemory() {
+      const scopedReg = globalThis.__estudoScopedRequests;
+      if (scopedReg?.controllers) {
+        for (const ctrl of Array.from(scopedReg.controllers)) {
+          try { ctrl.abort(); } catch (_) {}
+        }
+        scopedReg.controllers.clear();
+      }
       clearTimeout(retryTimer); retryTimer = null;
       clearTimeout(cloudLoadRetryTimer); cloudLoadRetryTimer = null;
       clearTimeout(saveDebounceTimer); saveDebounceTimer = null;
@@ -4669,6 +4722,7 @@
       globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
       if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
       if (typeof pushStudentState === 'function') pushStudentState.activeOp = null;
+      if (typeof signOutUser === 'function') signOutUser.activeOp = null;
       if (typeof syncConflictRefreshInFlight !== 'undefined') syncConflictRefreshInFlight = false;
       isAdmin = false; adminStatusConfirmed = false;
       if (typeof loadAdminStatus === 'function') loadAdminStatus.requestId = (loadAdminStatus.requestId || 0) + 1;
@@ -4713,8 +4767,53 @@
         return;
       }
       try {
+        const decodeJwtSub = (authHeader) => {
+          if (!authHeader || !/^Bearer\s+/i.test(authHeader)) return null;
+          const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+          const parts = token.split('.');
+          if (parts.length !== 3) return null;
+          try {
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+            const payload = JSON.parse(atob(b64 + pad));
+            return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
+          } catch (_) {
+            return null;
+          }
+        };
+        const baseFetch = typeof fetch === 'function' ? fetch.bind(globalThis) : window.fetch.bind(window);
+        // Garante que nenhuma requisição /rest/v1/ iniciada por uma sessão saia pela rede
+        // após troca/encerramento de identidade ou com JWT de outro titular.
+        const guardedFetch = (input, init = {}) => {
+          const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          if (/\/rest\/v1\//.test(reqUrl)) {
+            const signal = init?.signal || (input && typeof input === 'object' ? input.signal : null);
+            if (signal?.aborted) {
+              const err = new Error('Operação cancelada por mudança de sessão.');
+              err.name = 'AbortError';
+              return Promise.reject(err);
+            }
+            const meta = signal ? globalThis.__estudoScopedRequests?.signalMeta?.get(signal) : null;
+            const headers = new Headers(init?.headers || (input && typeof input === 'object' ? input.headers : undefined));
+            const jwtSub = decodeJwtSub(headers.get('Authorization') || '');
+            if (!activeUser) {
+              return Promise.reject(new Error('Sessão encerrada antes do envio da operação.'));
+            }
+            if (meta && (meta.ownerId !== activeUser.id || meta.generation !== authGeneration)) {
+              return Promise.reject(new Error('Identidade ou geração de sessão alterada antes do envio.'));
+            }
+            if (meta?.ownerId && jwtSub !== meta.ownerId) {
+              return Promise.reject(new Error('Token de autenticação incompatível com a identidade da operação.'));
+            }
+            if (jwtSub && jwtSub !== activeUser.id) {
+              return Promise.reject(new Error('Token de autenticação divergente da sessão ativa.'));
+            }
+          }
+          return baseFetch(input, init);
+        };
         supabaseClient = window.supabase.createClient(url, key, {
-          auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true }
+          auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true },
+          global: { fetch: guardedFetch }
         });
         supabaseClient.auth.onAuthStateChange((event, session) => {
           // Evita aguardar operações de rede dentro do callback síncrono de Auth.
@@ -4731,9 +4830,31 @@
 
     function handleAuthSession(session, eventName = '') {
       // Renovação de token da mesma conta ativa (fora de recovery) não invalida geração
-      // nem descarta progresso local, mesmo durante hidratação ou operação em curso.
+      // nem descarta progresso local, e retoma sincronização pendente após 401/JWT.
       if (eventName === 'TOKEN_REFRESHED' && session?.user && activeUser?.id === session.user.id && authMode !== 'recovery') {
         activeUser = session.user;
+        const refreshedUserId = session.user.id;
+        const refreshedGeneration = authGeneration;
+        const canResumePending = typeof HAS_SUPABASE_SYNC !== 'undefined' && HAS_SUPABASE_SYNC &&
+          !authPendingCount && hydratedUserId === refreshedUserId &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+          (typeof cloudStale === 'undefined' || !cloudStale) &&
+          (typeof pendingSyncConflict === 'undefined' || !pendingSyncConflict) &&
+          (typeof restoreOperation === 'undefined' || restoreOperation?.phase !== 'rpc') &&
+          (typeof conflictResolutionOperation === 'undefined' || !conflictResolutionOperation) &&
+          ((typeof hasPendingCloudSync !== 'undefined' && hasPendingCloudSync) ||
+           (typeof cloudSyncFailed !== 'undefined' && cloudSyncFailed));
+        if (canResumePending) {
+          Promise.resolve().then(() => {
+            if (!activeUser || activeUser.id !== refreshedUserId || authGeneration !== refreshedGeneration) return;
+            if ((typeof cloudStale !== 'undefined' && cloudStale) || (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict)) return;
+            if (typeof cloudReady !== 'undefined' && cloudReady && typeof pushStudentState === 'function') {
+              if (typeof saveInFlight === 'undefined' || !saveInFlight) pushStudentState();
+            } else if (typeof loadFromCloud === 'function') {
+              loadFromCloud({ authGeneration: refreshedGeneration });
+            }
+          });
+        }
         return Promise.resolve(true);
       }
       // Eventos de manutenção de uma sessão hidratada não iniciam nova hidratação
@@ -4757,23 +4878,54 @@
 
     function checkpointAuthTransition(incomingUserId, eventName, generation) {
       if (!activeUser || (activeUser.id === incomingUserId && eventName !== 'PASSWORD_RECOVERY')) return null;
+      const scopedReg = globalThis.__estudoScopedRequests;
+      if (scopedReg?.controllers) {
+        for (const ctrl of Array.from(scopedReg.controllers)) {
+          try { ctrl.abort(); } catch (_) {}
+        }
+        scopedReg.controllers.clear();
+      }
       const oldStorageKey = userStorageKey;
-      const intent = signOutUser.discardIntent;
+      const intent = typeof signOutUser === 'function' ? signOutUser.discardIntent : null;
+      const currentSnapshot = typeof serializeStudentState === 'function' ? JSON.stringify(serializeStudentState()) : null;
       const exactDiscard = eventName === 'SIGNED_OUT' && !incomingUserId &&
         intent?.discard === true && intent.ownerId === activeUser.id && intent.generation === generation - 1 &&
-        intent.snapshot === JSON.stringify(serializeStudentState());
+        currentSnapshot !== null && intent.snapshot === currentSnapshot;
       const editedAfterConsent = intent?.ownerId === activeUser.id && intent.generation === generation - 1 &&
-        intent.snapshot !== JSON.stringify(serializeStudentState());
+        currentSnapshot !== null && intent.snapshot !== currentSnapshot;
       if (editedAfterConsent) hasPendingCloudSync = true;
-      const pending = Boolean(hasPendingCloudSync || cloudStale || pendingSyncConflict ||
-        restoreOperation?.phase === 'rpc' || conflictResolutionOperation?.phase === 'rpc' || localDebounceTimer ||
-        writeLocalNow.volatileCaches?.has(oldStorageKey));
+      const wasHydrated = typeof hydratedUserId !== 'undefined' && hydratedUserId === activeUser.id;
+      const hasMemoryEdits = typeof db !== 'undefined' && (Number(db.updatedAt) || 0) > 0;
+      const existingCached = typeof readUserCache === 'function' ? readUserCache() : null;
+      const existingHasPending = Boolean(
+        existingCached && (existingCached.pending || existingCached.syncConflict ||
+          existingCached.restorePending || existingCached.resolutionPending)
+      );
+      const hasActiveVolatile = typeof writeLocalNow === 'function' && Boolean(writeLocalNow.volatileCaches?.has(oldStorageKey));
+      const pending = Boolean(hasPendingCloudSync || cloudStale ||
+        (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict) ||
+        restoreOperation?.phase === 'rpc' ||
+        (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation?.phase === 'rpc') ||
+        (typeof localDebounceTimer !== 'undefined' && localDebounceTimer) ||
+        hasActiveVolatile || existingHasPending);
       let saved = true;
-      if (pending && !exactDiscard) saved = writeLocalNow() !== false;
-      else if (oldStorageKey) {
+      if (!wasHydrated && !hasMemoryEdits) {
+        // Conta ainda estava em hidratação inicial (memória vazia): nunca sobrescrever
+        // cache pré-existente nem apagar pendências/conflitos já gravados no disco.
+        if (existingHasPending && !exactDiscard) {
+          saved = !existingCached?.__volatile;
+        } else if (oldStorageKey && !pending) {
+          try {
+            localStorage.removeItem(oldStorageKey);
+            if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(oldStorageKey);
+          } catch (_) {}
+        }
+      } else if (pending && !exactDiscard) {
+        saved = typeof writeLocalNow === 'function' ? writeLocalNow() !== false : false;
+      } else if (oldStorageKey) {
         try {
           localStorage.removeItem(oldStorageKey);
-          writeLocalNow.volatileCaches?.delete(oldStorageKey);
+          if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(oldStorageKey);
         } catch (_) {}
       }
       const message = exactDiscard
@@ -4782,6 +4934,9 @@
           ? 'Sua sessão foi encerrada. Alterações pendentes foram mantidas no cache deste dispositivo para sincronizar quando você entrar novamente.'
           : 'Sua sessão foi encerrada. Não foi possível gravar o cache; alterações estão apenas nesta aba. Entre novamente com a mesma conta antes de fechá-la.')
         : 'Você saiu da sua conta.';
+      if (incomingUserId && pending && !saved && typeof showToast === 'function') {
+        showToast('Não foi possível gravar o cache da conta anterior no dispositivo; alterações pendentes estão apenas nesta aba até entrar novamente nessa conta.');
+      }
       showAuthGate(message);
       return message;
     }
@@ -4893,16 +5048,19 @@
     }
 
     async function signOutUser() {
-      if (!supabaseClient || !activeUser || signOutUser.inFlight) return;
-      if (restoreOperation) { showToast('Conclua ou cancele a restauração antes de sair.'); return; }
-      if (conflictResolutionOperation) { showToast('Aguarde a conclusão da resolução do conflito antes de sair.'); return; }
+      if (!supabaseClient || !activeUser) return;
       const ownerId = activeUser.id;
       const generation = authGeneration;
+      if (signOutUser.activeOp && signOutUser.activeOp.ownerId === ownerId && signOutUser.activeOp.generation === generation) return;
+      if (restoreOperation) { showToast('Conclua ou cancele a restauração antes de sair.'); return; }
+      if (conflictResolutionOperation) { showToast('Aguarde a conclusão da resolução do conflito antes de sair.'); return; }
       const isCurrentLogout = () => Boolean(activeUser && activeUser.id === ownerId && authGeneration === generation);
-      signOutUser.inFlight = true;
+      const op = { ownerId, generation };
+      signOutUser.activeOp = op;
       try {
         await flushPendingPersistence();
         if (!isCurrentLogout()) return;
+        let intent = null;
         if (hasPendingCloudSync || cloudStale || pendingSyncConflict) {
           const snapshot = JSON.stringify(serializeStudentState());
           const proceed = await showConfirmModal('Sair com alterações pendentes?',
@@ -4913,9 +5071,11 @@
             showToast('Seu progresso mudou durante a confirmação. Revise as alterações antes de sair.');
             return;
           }
-          signOutUser.discardIntent = { ownerId, generation, snapshot, discard: true };
+          intent = { ownerId, generation, snapshot, discard: true };
+        } else {
+          intent = { ownerId, generation, snapshot: JSON.stringify(serializeStudentState()), discard: false };
         }
-        if (!signOutUser.discardIntent) signOutUser.discardIntent = { ownerId, generation, snapshot: JSON.stringify(serializeStudentState()), discard: false };
+        signOutUser.discardIntent = intent;
         const { error } = await supabaseClient.auth.signOut();
         if (error) throw error;
         // Se o evento já ocorreu, ele é o único responsável pela saída.
@@ -4925,8 +5085,10 @@
       } catch (err) {
         if (isCurrentLogout()) showToast('Não foi possível sair da conta: ' + (err.message || err));
       } finally {
-        signOutUser.discardIntent = null;
-        signOutUser.inFlight = false;
+        if (signOutUser.discardIntent?.ownerId === ownerId && signOutUser.discardIntent?.generation === generation) {
+          signOutUser.discardIntent = null;
+        }
+        if (signOutUser.activeOp === op) signOutUser.activeOp = null;
       }
     }
 
@@ -4938,7 +5100,10 @@
       const pageSize = 1000; let offset = 0; const rows = [];
       try {
         while (true) {
-          const { data, error } = await supabaseClient.rpc('get_estudo_questions', { p_limit: pageSize, p_offset: offset });
+          const pageArgs = { p_limit: pageSize, p_offset: offset };
+          const { data, error } = await (typeof runIdentityScoped === 'function'
+            ? runIdentityScoped(requestUserId, requestGeneration, () => supabaseClient.rpc('get_estudo_questions', pageArgs))
+            : supabaseClient.rpc('get_estudo_questions', pageArgs));
           if (!current()) return db.bank;
           if (error) throw error;
           rows.push(...(Array.isArray(data) ? data : []));
@@ -4973,7 +5138,9 @@
       const requestId = (loadAdminStatus.requestId = (loadAdminStatus.requestId || 0) + 1);
       let data = null, failed = false;
       try {
-        const result = await supabaseClient.rpc('is_estudo_admin');
+        const result = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(requestUserId, requestGeneration, () => supabaseClient.rpc('is_estudo_admin'))
+          : supabaseClient.rpc('is_estudo_admin'));
         if (result?.error) failed = true; else data = result?.data;
       } catch (err) { failed = true; }
       if (activeUser?.id !== requestUserId || authGeneration !== requestGeneration || loadAdminStatus.requestId !== requestId) return false;
@@ -5001,9 +5168,16 @@
     }
 
     async function publishQuestionsToLibrary(questions) {
-      if (!isAdmin || !supabaseClient) throw new Error('Somente uma conta administradora pode publicar questões.');
+      if (!isAdmin || !supabaseClient || !activeUser) throw new Error('Somente uma conta administradora pode publicar questões.');
       if (!Array.isArray(questions) || !questions.length) return 0;
-      const { data, error } = await supabaseClient.rpc('publish_estudo_questions', { p_questions: questions });
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
+      const { data, error } = await (typeof runIdentityScoped === 'function'
+        ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('publish_estudo_questions', { p_questions: questions }))
+        : supabaseClient.rpc('publish_estudo_questions', { p_questions: questions }));
+      if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) {
+        throw new Error('A sessão foi alterada durante a publicação.');
+      }
       if (error) throw error;
       return Number(data) || questions.length;
     }
@@ -5025,12 +5199,14 @@
     }
 
     async function deleteLibraryOrigin(origin) {
-      if (!isAdmin) throw new Error('Somente administradores podem remover materiais.');
+      if (!isAdmin || !supabaseClient || !activeUser) throw new Error('Somente administradores podem remover materiais.');
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
       const name = normalizeOriginName(origin);
-      const { error } = await supabaseClient
-        .from('estudo_bank_questions')
-        .delete()
-        .eq('origin', name);
+      const { error } = await (typeof runIdentityScoped === 'function'
+        ? runIdentityScoped(ownerId, generation, () => supabaseClient.from('estudo_bank_questions').delete().eq('origin', name))
+        : supabaseClient.from('estudo_bank_questions').delete().eq('origin', name));
+      if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) return false;
       if (error) throw error;
       if (selectedBankOrigin === name) selectedBankOrigin = null;
       await loadLibrary();
@@ -6111,19 +6287,28 @@
     }
 
     async function deleteEditedBankQuestion() {
+      if (!isAdmin || !supabaseClient || !activeUser) return;
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
       const bankId = editingBankQuestionId || $('editBankId').value;
       const q = db.bank.find((item) => item.bankId === bankId);
       if (!q) return;
       if (!(await showConfirmModal('Excluir questão do Banco', 'A questão será removida somente do Banco. Registros existentes no histórico e no SRS serão preservados.', 'Excluir do Banco', true))) return;
+      if (!isAdmin || !activeUser || activeUser.id !== ownerId || authGeneration !== generation) return;
       try {
-        const { error } = await supabaseClient.from('estudo_bank_questions').delete().eq('id', bankId);
+        const { error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.from('estudo_bank_questions').delete().eq('id', bankId))
+          : supabaseClient.from('estudo_bank_questions').delete().eq('id', bankId));
+        if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) return;
         if (error) throw error;
         db.bank = db.bank.filter((item) => item.bankId !== bankId);
         closeEditQuestion();
         renderBankView();
         renderAdminView();
         showToast('Questão removida da biblioteca. Histórico preservado.');
-      } catch (err) { showToast('Não foi possível excluir a questão: ' + (err.message || err)); }
+      } catch (err) {
+        if (activeUser?.id === ownerId && authGeneration === generation) showToast('Não foi possível excluir a questão: ' + (err.message || err));
+      }
     }
 
     // ==================== EXAM ENGINE ====================
@@ -6156,12 +6341,21 @@
 
     function startTimer() {
       stopTimer();
+      const timerOwnerId = typeof activeUser !== 'undefined' && activeUser ? activeUser.id : null;
+      const timerGeneration = typeof authGeneration !== 'undefined' ? authGeneration : null;
       lastTickTs = Date.now();
       tickPersistCounter = 0;
       timerCloudPersistCounter = 0;
       updateTimerDisplay();
       timerInterval = setInterval(() => {
-        if (!db.activeExam || timerPaused || cloudStale || pendingSyncConflict || restoreOperation?.phase === 'rpc') {
+        const ownerMismatch = (timerOwnerId !== null && (typeof activeUser === 'undefined' || !activeUser || activeUser.id !== timerOwnerId)) ||
+          (timerGeneration !== null && typeof authGeneration !== 'undefined' && authGeneration !== timerGeneration);
+        const conflictActive = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+        if (ownerMismatch) {
+          stopTimer();
+          return;
+        }
+        if (!db.activeExam || timerPaused || cloudStale || pendingSyncConflict || restoreOperation?.phase === 'rpc' || conflictActive) {
           lastTickTs = Date.now();
           return;
         }
