@@ -23,7 +23,7 @@ function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-async function login(page) {
+async function login(page, creds = { email, password }) {
   check((localQA && baseUrl === 'http://127.0.0.1:4173') || (!localQA && /^https:\/\/[a-f0-9]{8}-estudo\.paulo-diaas-jr\.workers\.dev\/?$/.test(baseUrl)), 'Preview inválido');
   const root = new URL(baseUrl).origin;
   if (localQA) {
@@ -44,8 +44,8 @@ async function login(page) {
     'Preview divergente: ' + file);
   }
   check(page.url() === root + '/', 'Redirecionamento inesperado');
-  await page.locator('#authEmail').fill(email);
-  await page.locator('#authPassword').fill(password);
+  await page.locator('#authEmail').fill(creds.email);
+  await page.locator('#authPassword').fill(creds.password);
   await page.locator('#authSubmit').click();
   await synced(page);
 }
@@ -61,6 +61,32 @@ async function cache(page) {
     if (keys.length !== 1) throw new Error('Cache sem identidade exclusiva');
     return { owner: keys[0].split(':')[1], ...JSON.parse(localStorage.getItem(keys[0])) };
   });
+}
+
+async function cacheFor(page, ownerId) {
+  return page.evaluate((uid) => {
+    const raw = localStorage.getItem('estudo_student_cache_v1:' + uid);
+    return raw ? { owner: uid, ...JSON.parse(raw) } : null;
+  }, ownerId);
+}
+
+async function createDisposableUser() {
+  check(localQA, 'Criação de identidade sintética secundária reservada à stack descartável');
+  const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+  const anonMatch = cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/);
+  const anonKey = process.env.QA_ANON_KEY || (anonMatch && anonMatch[1]) || '';
+  check(anonKey, 'QA_ANON_KEY ausente');
+  const secondEmail = 'qa-second-' + randomUUID() + '@example.test';
+  const secondPassword = 'QaSecond!' + randomUUID();
+  const res = await fetch('http://127.0.0.1:54321/auth/v1/signup', {
+    method: 'POST',
+    headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: secondEmail, password: secondPassword })
+  });
+  const body = await res.json();
+  const userId = body?.user?.id || body?.id || null;
+  check(res.ok && userId, 'Falha ao criar segunda identidade sintética QA');
+  return { id: userId, email: secondEmail, password: secondPassword };
 }
 
 async function observe(page, path, action) {
@@ -912,6 +938,273 @@ test('Autenticação: logout durante gravação pendente por debounce realiza fl
     } finally { await b.context().close(); }
   }
 });
+
+test('Autenticação (duas identidades): transição A -> B com RPC atrasada e quota bloqueia escrita cruzada e isola contas (R-04/R-09)', async ({browser}) => {
+  test.skip(!localQA, 'Transição entre duas identidades sintéticas reservada à stack descartável.');
+  const userB = await createDisposableUser();
+  const a = await browser.newPage();
+  const aVerify = await browser.newPage();
+  const bVerify = await browser.newPage();
+  const markerA1 = 'QA-R04-A1-' + randomUUID();
+  const markerA2 = 'QA-R04-A2-' + randomUUID();
+  const markerAQuota = 'QA-R04-AQUOTA-' + randomUUID();
+  const markerB = 'QA-R04-B1-' + randomUUID();
+  let initialA, releaseFirstSave = () => {};
+  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const decodeSub = (authHeader) => {
+    try {
+      const token = String(authHeader || '').replace(/^Bearer\s+/i, '').trim();
+      const parts = token.split('.');
+      if (parts.length !== 3) return null;
+      return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))?.sub || null;
+    } catch { return null; }
+  };
+  const observedSaves = [];
+  try {
+    await login(a);
+    await login(aVerify);
+    await login(bVerify, userB);
+    initialA = await cache(a);
+    check(initialA.owner !== userB.id, 'As duas identidades sintéticas devem ser distintas');
+    check(equal(initialA.data, (await reload(aVerify, initialA.owner)).data), 'Bases QA de A diferentes');
+
+    await view(a, 'plan');
+    let heldFirst = false, markFirstInFlight;
+    const firstInFlight = new Promise(r => { markFirstInFlight = r; });
+    const firstGate = new Promise(r => { releaseFirstSave = r; });
+
+    await a.route(saveFilter, async route => {
+      const req = route.request();
+      const sub = decodeSub(req.headers()['authorization']);
+      let titles = [];
+      try { titles = (JSON.parse(req.postData() || '{}')?.p_data?.studyEvents || []).map(e => e.title); } catch {}
+      observedSaves.push({ sub, titles });
+      if (!heldFirst && sub === initialA.owner) {
+        heldFirst = true;
+        check(new URL(req.url()).origin === 'http://127.0.0.1:54321', 'RPC fora do ambiente descartável');
+        const response = await route.fetch();
+        markFirstInFlight();
+        await firstGate;
+        try { await route.fulfill({ response }); } catch (_) {}
+        return;
+      }
+      await route.continue();
+    });
+
+    // Conta A inicia gravação (retida em voo) e faz segunda edição no debounce.
+    await add(a, markerA1);
+    await firstInFlight;
+    await add(a, markerA2);
+
+    // Enquanto a RPC de A ainda está pendente, autentica a Conta B na mesma aba (troca real de JWT).
+    await a.evaluate(async (creds) => {
+      const { error } = await supabaseClient.auth.signInWithPassword(creds);
+      if (error) throw error;
+    }, { email: userB.email, password: userB.password });
+
+    await expect(a.locator('#profileEmail')).toHaveText(userB.email, { timeout: 45000 });
+    await synced(a);
+
+    // Resposta tardia da RPC de A chega agora com B ativa: não pode contaminar B.
+    releaseFirstSave();
+    await a.waitForTimeout(400);
+
+    await view(a, 'plan');
+    await add(a, markerB);
+    await synced(a);
+
+    // Nenhuma gravação autenticada com JWT de B pode conter dados de A.
+    check(observedSaves.every(s => !(s.sub === userB.id && (s.titles.includes(markerA1) || s.titles.includes(markerA2)))),
+      'Dados da conta A vazaram em RPC autenticada com JWT da conta B');
+
+    const cacheA = await cacheFor(a, initialA.owner);
+    const cacheB = await cacheFor(a, userB.id);
+    check(cacheA && cacheA.pending && cacheA.data.studyEvents.some(e => e.title === markerA2),
+      'Alteração pendente de A não foi preservada no cache exclusivo de A durante troca para B');
+    check(cacheB && !cacheB.pending && cacheB.data.studyEvents.some(e => e.title === markerB) &&
+      !cacheB.data.studyEvents.some(e => e.title === markerA1 || e.title === markerA2),
+      'Cache da conta B contaminado ou sem alteração própria');
+
+    const remoteB = await reload(bVerify, userB.id);
+    check(remoteB.data.studyEvents.some(e => e.title === markerB) &&
+      !remoteB.data.studyEvents.some(e => e.title === markerA1 || e.title === markerA2),
+      'Estado remoto da conta B contaminado por dados da conta A');
+    const remoteA1 = await reload(aVerify, initialA.owner);
+    check(remoteA1.data.studyEvents.some(e => e.title === markerA1) &&
+      !remoteA1.data.studyEvents.some(e => e.title === markerB),
+      'Estado remoto da conta A contaminado por dados da conta B');
+
+    // Retorna para Conta A: resolve conflito (markerA1 já comitou na nuvem enquanto markerA2 estava local).
+    await a.unroute(saveFilter);
+    await a.evaluate(async (creds) => {
+      const { error } = await supabaseClient.auth.signInWithPassword(creds);
+      if (error) throw error;
+    }, { email, password });
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 45000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await a.locator('#btnKeepLocalVersion').click();
+    await synced(a);
+
+    const remoteA2 = await reload(aVerify, initialA.owner);
+    check(remoteA2.data.studyEvents.some(e => e.title === markerA1) &&
+      remoteA2.data.studyEvents.some(e => e.title === markerA2),
+      'Retorno para conta A não preservou ambas as alterações locais');
+
+    // Quota na troca A -> B: fallback volátil segregado por identidade sem vazar para B e recuperado ao voltar para A.
+    await a.route(saveFilter, route => route.fulfill({ status: 503, json: { message: 'QA indisponível sob quota' } }));
+    await a.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith('estudo_student_cache_v1:')) throw new DOMException('QA quota troca', 'QuotaExceededError');
+        return original.call(this, key, value);
+      };
+      window.__qaRestoreSwitchQuota = () => { Storage.prototype.setItem = original; delete window.__qaRestoreSwitchQuota; };
+    });
+    try {
+      await view(a, 'plan');
+      await add(a, markerAQuota);
+      await expect(a.locator('#syncStatus')).toContainText(/Falha ao sincronizar|cache/i, { timeout: 20000 });
+
+      await a.evaluate(async (creds) => {
+        const { error } = await supabaseClient.auth.signInWithPassword(creds);
+        if (error) throw error;
+      }, { email: userB.email, password: userB.password });
+      await expect(a.locator('.app-shell')).toBeVisible({ timeout: 45000 });
+      await expect(a.locator('#profileEmail')).toHaveText(userB.email);
+      const toastText = (await a.locator('#toast').textContent()) || '';
+      check(/apenas nesta aba|cache/i.test(toastText), 'Aviso de falha de cache sob quota na troca não foi exibido: ' + toastText);
+    } finally {
+      await a.evaluate(() => { if (window.__qaRestoreSwitchQuota) window.__qaRestoreSwitchQuota(); });
+      await a.unroute(saveFilter);
+    }
+
+    // Volta para A na mesma aba -> recupera snapshot volátil exclusivo de A e sincroniza.
+    await a.evaluate(async (creds) => {
+      const { error } = await supabaseClient.auth.signInWithPassword(creds);
+      if (error) throw error;
+    }, { email, password });
+    await expect(a.locator('#profileEmail')).toHaveText(email, { timeout: 45000 });
+    await synced(a);
+
+    const remoteAFinal = await reload(aVerify, initialA.owner);
+    const remoteBFinal = await reload(bVerify, userB.id);
+    check(remoteAFinal.data.studyEvents.some(e => e.title === markerAQuota),
+      'Snapshot volátil de A sob quota não foi recuperado ao retornar para a conta A');
+    check(!remoteBFinal.data.studyEvents.some(e => e.title === markerAQuota),
+      'Snapshot volátil de A vazou para a conta B');
+    console.log('Duas identidades R-04/R-09 QA: isolamento JWT, preservação de A e fallback volátil confirmados; revisão A', remoteAFinal.revision);
+  } finally {
+    releaseFirstSave();
+    try {
+      await a.context().close();
+      await bVerify.context().close();
+      if (initialA) await cleanup(aVerify, initialA, [markerA1, markerA2, markerAQuota]);
+    } finally {
+      await aVerify.context().close();
+    }
+  }
+});
+
+test('Autenticação e persistência: recuperação após 401/JWT via TOKEN_REFRESHED e preservação de edição pós-aceite no logout (R-04/R-09)', async ({browser}) => {
+  test.skip(!localQA, 'Recuperação 401/TOKEN_REFRESHED e edição pós-aceite no logout reservadas à stack descartável.');
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const marker401 = 'QA-R09-401-' + randomUUID();
+  const markerPending = 'QA-R04-PEND-' + randomUUID();
+  const markerAfterConfirm = 'QA-R04-POSTCONFIRM-' + randomUUID();
+  let initial, releaseLogout = () => {};
+  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const logoutFilter = '**/auth/v1/logout*';
+  try {
+    await login(a);
+    await login(b);
+    initial = await cache(a);
+    check(equal(initial.data, (await reload(b, initial.owner)).data), 'Bases QA diferentes');
+    await view(a, 'plan');
+
+    // 1) Erro 401/JWT -> preserva cache local sem loop, e refreshSession() (TOKEN_REFRESHED) retoma sync automaticamente.
+    let failed401 = false;
+    await a.route(saveFilter, route => {
+      if (!failed401) {
+        failed401 = true;
+        return route.fulfill({ status: 401, json: { message: 'JWT expired' } });
+      }
+      return route.continue();
+    });
+    await add(a, marker401);
+    await expect(a.locator('#syncStatus')).toContainText(/Sessão expirada/i, { timeout: 20000 });
+    const cached401 = await cache(a);
+    check(failed401 && cached401.pending && cached401.data.studyEvents.some(e => e.title === marker401),
+      'Alteração não preservada no cache local após 401/JWT');
+
+    await a.unroute(saveFilter);
+    const recovered401 = await observe(a, 'rpc/save_estudo_state', async () => {
+      await a.evaluate(async () => {
+        const { error } = await supabaseClient.auth.refreshSession();
+        if (error) throw error;
+      });
+    });
+    check(recovered401.rows[0]?.ok === true, 'TOKEN_REFRESHED não retomou gravação pendente após 401');
+    await synced(a);
+    const after401 = await reload(b, initial.owner);
+    check(after401.data.studyEvents.some(e => e.title === marker401), 'Alteração pós-401 não convergiu no servidor');
+
+    // 2) Logout com alterações pendentes + edição DEPOIS do aceite enquanto /auth/v1/logout está em voo.
+    await a.route(saveFilter, route => route.fulfill({ status: 503, json: { message: 'QA indisponível antes do logout' } }));
+    await add(a, markerPending);
+    await expect.poll(async () => {
+      const c = await cache(a);
+      return c.pending && c.data.studyEvents.some(e => e.title === markerPending);
+    }).toBe(true);
+
+    let markLogoutStarted;
+    const logoutStarted = new Promise(r => { markLogoutStarted = r; });
+    const logoutGate = new Promise(r => { releaseLogout = r; });
+    await a.route(logoutFilter, async route => {
+      markLogoutStarted();
+      await logoutGate;
+      await route.continue();
+    });
+
+    await a.locator('#btnSignOut').click();
+    await expect(a.locator('#confirmModal')).toBeVisible({ timeout: 15000 });
+    await a.locator('#btnConfirmOk').click();
+    await logoutStarted;
+
+    // Edição nova realizada APÓS o aceite do descarte enquanto /auth/v1/logout aguarda resposta.
+    await add(a, markerAfterConfirm);
+    releaseLogout();
+    await expect(a.locator('#authGate')).toBeVisible({ timeout: 30000 });
+
+    const preservedAfterLogout = await cacheFor(a, initial.owner);
+    check(preservedAfterLogout && preservedAfterLogout.pending &&
+      preservedAfterLogout.data.studyEvents.some(e => e.title === markerAfterConfirm),
+      'Edição realizada após aceite do logout foi descartada indevidamente');
+
+    // Reautentica como A sem bloqueios -> sincroniza markerPending e markerAfterConfirm.
+    await a.unroute(logoutFilter);
+    await a.unroute(saveFilter);
+    await a.locator('#authEmail').fill(email);
+    await a.locator('#authPassword').fill(password);
+    await a.locator('#authSubmit').click();
+    await synced(a);
+
+    const finalRemote = await reload(b, initial.owner);
+    check(finalRemote.data.studyEvents.some(e => e.title === markerPending) &&
+      finalRemote.data.studyEvents.some(e => e.title === markerAfterConfirm),
+      'Edição pós-aceite no logout não sincronizou ao entrar novamente');
+    console.log('401/TOKEN_REFRESHED + logout pós-aceite QA: recuperação e preservação confirmadas; revisão', finalRemote.revision);
+  } finally {
+    releaseLogout();
+    try {
+      await a.context().close();
+      if (initial) await cleanup(b, initial, [marker401, markerPending, markerAfterConfirm]);
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
 
 
 

@@ -878,3 +878,35 @@ test('R-04 (D6): mutação administrativa (deleteEditedBankQuestion) e cronômet
   assert.ok(cleared >= 1);
 });
 
+test('R-04: fluxo PASSWORD_RECOVERY preserva alterações locais pendentes no cache e reidrata sem perda após USER_UPDATED', async () => {
+  const t = setup({ includeAuth: true, includeCloudLoad: true, stateRevision: 4 });
+  assert.equal(t.c.writeLocalNow(), true);
+  t.c.setAuthMode = (m) => { t.c.authMode = m; };
+
+  // Estudante faz alteração local pendente antes de abrir link de recuperação de senha
+  t.c.db.studyEvents.push({ id: 'before-recovery', title: 'Pendente antes da recuperação' });
+  t.c.persistDb(false);
+
+  // Evento PASSWORD_RECOVERY chega para a mesma conta
+  const rec = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'PASSWORD_RECOVERY');
+  assert.equal(await rec, true);
+  assert.equal(t.c.authMode, 'recovery');
+  const cachedDuringRecovery = t.readKey('user-a');
+  assert.ok(cachedDuringRecovery?.pending, 'cache pendente deve ser gravado ao entrar em PASSWORD_RECOVERY');
+  assert.ok(cachedDuringRecovery.data.studyEvents.some((e) => e.id === 'before-recovery'));
+
+  // Após redefinir senha, USER_UPDATED reidrata a conta e sincroniza a alteração preservada
+  const upd = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'USER_UPDATED');
+  await tick(); await tick();
+  assert.equal(t.getCalls.length, 1);
+  t.getCalls[0].resolve({ data: { data: makeState([{ id: 'base', title: 'Base' }], 100), revision: 4, updated_at: '2026-12-27T12:00:00Z' }, error: null });
+  await tick(); await tick();
+  assert.equal(t.rpcCalls.length, 1, 'alteração preservada antes do PASSWORD_RECOVERY deve ser enviada após USER_UPDATED');
+  assert.ok(t.rpcCalls[0].args.p_data.studyEvents.some((e) => e.id === 'before-recovery'));
+  t.rpcCalls[0].resolve({ data: [{ ok: true, stale: false, revision: 5 }], error: null });
+  assert.equal(await upd, true);
+  assert.equal(t.c.stateRevision, 5);
+  assert.equal(t.c.hasPendingCloudSync, false);
+});
+
+
