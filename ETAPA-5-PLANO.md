@@ -1,0 +1,139 @@
+# Etapa 5 — Qualidade e confiabilidade operacional
+
+## 1. Objetivo
+
+Elevar o ESTUDO de uma versão funcional consolidada para uma aplicação cuja qualidade possa ser demonstrada por testes repetíveis, evidências de segurança, comportamento previsível diante de falhas e critérios formais de liberação.
+
+Esta etapa não tem como objetivo acrescentar funcionalidades de produto. O foco é reduzir risco de regressão, perda de dados, acesso indevido, falhas de interface e incidentes de implantação.
+
+## 2. Ponto de partida e limites de integração
+
+- Repositório: `paulodiaasjr-prog/Estudo`.
+- Branch desta etapa: `integration/etapa-5-qualidade-confiabilidade`.
+- Base da branch: commit consolidado do PR #10, incluindo o relatório de QA mais recente.
+- PR #10 permanece aberto em draft; não será mesclado como parte desta etapa.
+- A branch `main` e o ambiente de produção não devem ser alterados por esta etapa até aprovação expressa.
+- Toda implementação deve ser validada em branch e preview isolados.
+- Testes de integração devem usar projeto/conta descartável ou conta dedicada de QA. Não usar dados reais de estudantes.
+- Testes destrutivos, restaurações ou limpeza de dados não podem ocorrer em produção.
+
+## 3. Frentes de trabalho
+
+### 5.1 — Automação de testes e regressão
+
+**Objetivo:** estabelecer uma barreira automatizada mínima para toda alteração.
+
+Entregas:
+- Executar a suíte existente em `tests/sync-core.test.cjs`.
+- Manter o comando `npm test` como contrato de execução.
+- Executar a suíte no GitHub Actions em pushes de branches de integração e em pull requests.
+- Tornar falhas de teste visíveis como falhas do workflow.
+- Revisar cobertura e acrescentar casos de borda ao módulo de sincronização.
+- Definir uma estrutura para testes de integração e E2E sem introduzir credenciais no repositório.
+
+Critérios de aceite:
+- Workflow executa em Node.js 22.
+- Todos os testes da suíte passam em ambiente limpo.
+- A falha deliberada de um teste faz o workflow falhar (verificação do comportamento do CI).
+- Nenhuma chave privada, token, senha ou service-role key é necessária nos testes unitários.
+
+### 5.2 — Sincronização e concorrência entre dispositivos
+
+**Objetivo:** validar comportamento real de duas sessões independentes diante de edições simultâneas, desconexão e reconexão.
+
+Entregas:
+- Preparar testes E2E com dois contextos de navegador independentes.
+- Simular offline real no nível de rede do navegador, sem substituir isso por disparo artificial do evento `online`/`offline`.
+- Validar alterações independentes em dispositivos diferentes.
+- Validar conflito no mesmo campo e apresentação do modal.
+- Acionar e verificar as escolhas “Manter esta versão”, “Manter versão da nuvem” e mesclagem automática.
+- Validar falha ao consultar a nuvem, tentativa de recuperação e preservação do cache local.
+- Conferir os snapshots `cloud` e `device` no histórico privado após cada cenário.
+
+Critérios de aceite:
+- Nenhuma atualização local é descartada silenciosamente.
+- Nenhuma revisão remota mais recente é sobrescrita sem detecção.
+- Cada escolha produz o estado corrente esperado e preserva as duas origens.
+- Testes devem ser serializados quando compartilham uma conta.
+- A evidência deve incluir estado inicial, ações, resultado no cliente e confirmação no banco.
+
+### 5.3 — Segurança e integridade do Supabase
+
+**Objetivo:** verificar permissões e assegurar que a estrutura do banco possa ser reconstruída de forma documentada.
+
+Entregas:
+- Revisar RLS em todas as tabelas expostas pelo schema público.
+- Revisar privilégios de funções `SECURITY DEFINER`, verificação de identidade, filtros de proprietário e `search_path`.
+- Revisar Auth, recuperação de senha e configuração de proteção contra senhas comprometidas.
+- Revisar retenção e limites do histórico de versões.
+- Produzir uma baseline de migrations a partir do schema consolidado, sem duplicar nem reaplicar migrações já executadas.
+- Testar instalação limpa em banco local descartável e comparar o schema resultante com o projeto de homologação.
+- Registrar avisos remanescentes e sua justificativa.
+
+Critérios de aceite:
+- Estudante A não pode ler nem alterar dados de estudante B.
+- Acesso às tabelas privadas de versões ocorre pelo caminho autorizado.
+- Funções privilegiadas têm finalidade, grants e restrições documentados.
+- Uma base vazia pode ser reconstruída a partir do procedimento oficial e das migrations ordenadas.
+- Nenhum comando de reset é executado contra o projeto remoto ou produção.
+
+### 5.4 — Acessibilidade, responsividade e experiência
+
+**Objetivo:** validar uso consistente em diferentes tamanhos de tela e por tecnologias assistivas.
+
+Entregas:
+- Testar viewports mobile, tablet e desktop.
+- Revisar navegação por teclado, ordem de foco, estados de foco visíveis e controles não nativos.
+- Implementar e testar contenção/restauração de foco em modais.
+- Revisar anúncios de toast, status de sincronização e erros de autenticação.
+- Conferir controles ocultos em breakpoints pequenos, especialmente saída da conta.
+- Executar auditoria automatizada e inspeção manual orientada por WCAG 2.2 AA, registrando exceções.
+
+Critérios de aceite:
+- Fluxos centrais utilizáveis sem mouse.
+- Modais não deixam o foco escapar para o conteúdo de fundo.
+- Mensagens dinâmicas importantes são anunciadas corretamente.
+- Não há conteúdo essencial cortado ou inacessível em viewports suportados.
+
+### 5.5 — Desempenho e prontidão operacional
+
+**Objetivo:** obter evidências de comportamento sob volume e preparar procedimentos de implantação e recuperação.
+
+Entregas:
+- Medir carregamento inicial, navegação, pesquisas e renderização de listas.
+- Testar volumes representativos e limites de histórico/payload.
+- Inspecionar consultas repetidas, gargalos e erros do navegador/Supabase.
+- Documentar backup, restore, rollback de aplicação e estratégia de reversão de migrations.
+- Definir checklist de implantação e monitoramento inicial.
+
+Critérios de aceite:
+- Metas de desempenho definidas antes de testes de carga e comparadas com resultados medidos.
+- Backups e restaurações comprovados em ambiente isolado.
+- Procedimento de rollback documentado e revisado.
+- Nenhuma promoção para produção sem aprovação dos gates anteriores.
+
+## 4. Sequência de execução
+
+1. **5.1 Automação:** primeiro executar e estabilizar a suíte unitária e o GitHub Actions.
+2. **5.2 Concorrência:** usar a automação para concluir os cenários de conflito que ficaram pendentes na homologação do PR #10.
+3. **5.3 Supabase:** auditar privilégios, RLS, Auth e baseline de migrations.
+4. **5.4 Acessibilidade:** corrigir e testar navegação, modais, mensagens e breakpoints.
+5. **5.5 Operação:** desempenho, backup/restore, rollback e checklist de release.
+
+A ordem pode ser ajustada apenas quando uma dependência técnica exigir; qualquer mudança deve ser registrada neste documento.
+
+## 5. Registro de execução
+
+| Frente | Estado inicial | Evidência exigida |
+|---|---|---|
+| 5.1 Automação | Em andamento | URL do workflow, logs e resumo dos testes |
+| 5.2 Concorrência | Pendente | Relatórios E2E em dois contextos e consulta de snapshots |
+| 5.3 Supabase | Pendente | Matriz de grants/RLS, auditoria e teste de baseline |
+| 5.4 Acessibilidade | Pendente | Matriz de viewports, teclado e auditoria |
+| 5.5 Operação | Pendente | Medições, backup/restore, rollback e checklist |
+
+## 6. Gate de liberação
+
+A Etapa 5 só será considerada concluída quando todas as frentes tiverem evidências registradas, falhas críticas estiverem corrigidas ou formalmente bloquearem a liberação, e o responsável pelo projeto aprovar a promoção.
+
+A conclusão desta etapa não autoriza, por si só, merge do PR #10, alteração da branch `main` ou implantação em produção.
