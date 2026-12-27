@@ -2743,7 +2743,7 @@
       srs: {},
       srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
       studyEvents: [],
-      bankStudy: { favorites: {}, review: {}, consulted: {} }
+      bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
     };
 
     let currentView = 'home';
@@ -3037,7 +3037,17 @@
       return {
         favorites: cleanMap(source.favorites, 'flag'),
         review: cleanMap(source.review, 'flag'),
-        consulted: cleanMap(source.consulted, 'consulted')
+        consulted: cleanMap(source.consulted, 'consulted'),
+        errorArchive: (() => {
+          const out = {};
+          const map = source.errorArchive;
+          if (map && typeof map === 'object' && !Array.isArray(map)) Object.entries(map).forEach(([key,item]) => {
+            if (!key || key.length > 240 || !item || typeof item !== 'object') return;
+            const archivedAt = Number(item.archivedAt) || 0;
+            if (archivedAt > 0) out[key] = { archivedAt, reason: item.reason === 'corrected' ? 'corrected' : 'manual' };
+          });
+          return out;
+        })()
       };
     }
 
@@ -3292,7 +3302,7 @@
       const localBankStudy = local.bankStudy && typeof local.bankStudy === 'object' ? local.bankStudy : {};
       const cloudBankStudy = cloud.bankStudy && typeof cloud.bankStudy === 'object' ? cloud.bankStudy : {};
       merged.bankStudy = {};
-      ['favorites', 'review', 'consulted'].forEach((category) => {
+      ['favorites', 'review', 'consulted', 'errorArchive'].forEach((category) => {
         const itemMap = mergeStudentMap(localBankStudy[category], cloudBankStudy[category], `the same ${category} marker changed on both devices`);
         conflicts.push(...itemMap.conflicts);
         merged.bankStudy[category] = itemMap.value;
@@ -3776,7 +3786,7 @@
       const sharedBank = Array.isArray(db.bank) ? db.bank : [];
       db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
-        studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
+        studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
       currentResultId = null; stateRevision = 0; hydratedUserId = null;
       pendingSyncConflict = null;
       $('syncConflictModal')?.classList.add('hidden');
@@ -7209,7 +7219,7 @@
 
       $('btnWipeAll').addEventListener('click', async () => {
         if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, a sessão ativa, o SRS, o calendário e as preferências desta conta? A biblioteca compartilhada será preservada.', 'Apagar tudo', true))) return;
-        db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {} } };
+        db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
         persistDb(true);
         showView('home');
         showToast('Os dados pessoais desta conta foram apagados. A biblioteca compartilhada foi preservada.');
