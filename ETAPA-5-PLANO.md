@@ -180,3 +180,11 @@ A conta deve ser reservada aos testes automatizados. O teste altera o preset de 
 
 **Estado:** 5.1 tem pipeline base aprovada; 5.2 tem os cenários Playwright preparados e aguarda a configuração dos segredos/variáveis para execução real. A suite E2E não deve ser declarada aprovada antes do job concluir sem skips.
 
+#### Ajuste de compatibilidade do GitHub Actions (2026-12-27)
+
+- A captura de uma execução intermediária mostrou o aviso de descontinuação do runtime Node.js 20 nas actions v4.
+- Atualizados os passos para `actions/checkout@v7`, `actions/setup-node@v7` e `actions/upload-artifact@v7`, releases oficiais verificadas com runtime Node.js 24.
+- A execução seguinte passou com **19/19 testes e zero falhas**; os logs não apresentaram o aviso “Node.js 20 actions are deprecated”.
+- Execução verificada: https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52098915623.
+- O job E2E continuou skipped, corretamente, pois a configuração protegida da conta de automação ainda não foi fornecida.
+
