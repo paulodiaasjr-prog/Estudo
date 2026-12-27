@@ -4468,9 +4468,24 @@
     }
 
     function bindSrsEvents() {
-      $('view-errors').addEventListener('click', (e) => {
+      $('view-errors').addEventListener('click', async (e) => {
         if (e.target.closest('#btnExportErrorHistoryPdf')) {
           exportHistoricalErrorReport();
+          return;
+        }
+        if (e.target.closest('#btnArchiveCorrectedErrors')) { archiveAllCorrectedErrorQuestions(); return; }
+        const archiveButton = e.target.closest('[data-error-archive]');
+        if (archiveButton) {
+          const key = archiveButton.dataset.errorArchive;
+          const confirmed = await showConfirmModal('Arquivar questão', 'A questão será retirada da lista ativa do Caderno de Erros, mas todas as tentativas, respostas, anotações e dados do histórico serão preservados. Deseja arquivar?', 'Arquivar');
+          if (confirmed) { archiveErrorQuestion(key, 'manual'); renderErrorNotebook(); showToast('Questão arquivada. O histórico foi preservado.'); }
+          return;
+        }
+        const restoreButton = e.target.closest('[data-error-restore]');
+        if (restoreButton) {
+          restoreErrorQuestion(restoreButton.dataset.errorRestore);
+          renderErrorNotebook();
+          showToast('Questão restaurada ao Caderno de Erros.');
           return;
         }
         const toggle = e.target.closest('[data-error-toggle]');
@@ -7250,7 +7265,7 @@
       $('cmpSelectB').addEventListener('change', renderComparison);
 
       // Error Notebook
-      ['errFilterType', 'errFilterDiff', 'errFilterOrigin', 'errFilterCause'].forEach((id) => {
+      ['errFilterType', 'errFilterDiff', 'errFilterOrigin', 'errFilterCause', 'errFilterStatus'].forEach((id) => {
         $(id).addEventListener('change', renderErrorNotebook);
       });
       $('btnPracticeErrors').addEventListener('click', () => {
