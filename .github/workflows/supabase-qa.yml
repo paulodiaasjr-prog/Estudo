@@ -45,10 +45,13 @@ jobs:
           set -euo pipefail
           diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-functions.sql)"
           if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
+          diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-columns.sql)"
+          if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
       - name: Isolamento e reprodução da lacuna
         run: |
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-direct-write.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
       - name: Correção candidata e regressões
         run: |
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
