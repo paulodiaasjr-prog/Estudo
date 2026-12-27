@@ -415,6 +415,36 @@ test('R-04: signOutUser protege contra reentrância, troca de conta durante conf
   t3.confirmCalls[0].resolve(true);
   await outSwitch;
   assert.equal(t3.signOutCalls.length, 0, 'signOutUser da conta A não pode deslogar a conta B');
+
+  // 4) onAuthStateChange('SIGNED_OUT') dispara durante auth.signOut (como no SDK real do Supabase):
+  // não pode confundir o reset de memória de showAuthGate com uma edição concorrente!
+  const t4 = setup({ includeAuth: true });
+  assert.equal(t4.c.writeLocalNow(), true);
+  const outWithEvent = t4.c.signOutUser();
+  await tick(); await tick();
+  assert.equal(t4.signOutCalls.length, 1);
+  // Simula callback SIGNED_OUT processado antes de auth.signOut() resolver
+  await t4.c.handleAuthSession(null, 'SIGNED_OUT');
+  t4.signOutCalls[0].resolve({ error: null });
+  await outWithEvent;
+  assert.equal(t4.readKey('user-a'), null, 'cache sincronizado deve estar limpo após logout');
+  assert.equal(t4.log.authGates.at(-1), 'Você saiu da sua conta.');
+
+  // 5) Descarte confirmado pelo usuário + onAuthStateChange('SIGNED_OUT') durante auth.signOut -> remove cache conforme confirmado
+  const t5 = setup({ includeAuth: true, cloudReady: false });
+  t5.c.hasPendingCloudSync = true;
+  assert.equal(t5.c.writeLocalNow(), true);
+  t5.c.loadFromCloud = async () => false;
+  const outConfirmed = t5.c.signOutUser();
+  await tick(); await tick();
+  t5.confirmCalls[0].resolve(true);
+  await tick(); await tick();
+  assert.equal(t5.signOutCalls.length, 1);
+  await t5.c.handleAuthSession(null, 'SIGNED_OUT');
+  t5.signOutCalls[0].resolve({ error: null });
+  await outConfirmed;
+  assert.equal(t5.readKey('user-a'), null, 'cache deve ser removido quando usuário confirmou explicitamente o descarte');
+  assert.match(t5.log.authGates.at(-1) || '', /removidos deste navegador/i);
 });
 
 test('R-09: falha de quota no localStorage APÓS confirmação remota (ACK pós-RPC) não exibe Sincronizado e preserva cache anterior', async () => {
