@@ -227,7 +227,7 @@ language plpgsql
 stable
 security invoker
 set search_path = ''
-as $
+as $$
 declare
   v_limit integer := least(greatest(coalesce(p_limit, 1000), 1), 1000);
   v_offset integer := greatest(coalesce(p_offset, 0), 0);
@@ -241,7 +241,7 @@ begin
     order by q.updated_at asc, q.id asc
     limit v_limit offset v_offset;
 end;
-$;
+$$;
 revoke all on function public.get_estudo_questions(integer, integer) from public;
 grant execute on function public.get_estudo_questions(integer, integer) to authenticated;
 
@@ -278,7 +278,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_user_id uuid := (select auth.uid());
   v_limit integer := least(greatest(coalesce(p_limit, 60), 1), 60);
@@ -295,7 +295,7 @@ begin
     order by v.created_at desc
     limit v_limit;
 end;
-$;
+$$;
 revoke all on function public.get_estudo_state_versions(integer) from public;
 grant execute on function public.get_estudo_state_versions(integer) to authenticated;
 
@@ -317,7 +317,7 @@ returns table (
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_user_id uuid := (select auth.uid());
   v_current_data jsonb;
@@ -383,7 +383,7 @@ begin
 
   return query select true, false, v_new_revision, v_current_data, v_conflict_id;
 end;
-$;
+$$;
 revoke all on function public.resolve_estudo_sync_conflict(text, jsonb, bigint, bigint) from public;
 grant execute on function public.resolve_estudo_sync_conflict(text, jsonb, bigint, bigint) to authenticated;
 
@@ -402,7 +402,7 @@ returns table (
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_user_id uuid := (select auth.uid());
   v_current_data jsonb;
@@ -464,7 +464,7 @@ begin
 
   return query select true, false, v_new_revision, v_current_data;
 end;
-$;
+$$;
 revoke all on function public.restore_estudo_state_version(uuid, bigint) from public;
 grant execute on function public.restore_estudo_state_version(uuid, bigint) to authenticated;
 
