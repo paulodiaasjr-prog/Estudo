@@ -798,4 +798,120 @@ test('Resolução de conflito: resposta de rede perdida exige nova consulta remo
   }
 });
 
+test('Persistência: edição concorrente durante save_estudo_state e falha de quota pós-ACK no localStorage (R-09)', async ({browser}) => {
+  test.skip(!localQA, 'Persistência concorrente e quota pós-ACK reservadas à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  const markers=['QA-R09-A-'+randomUUID(), 'QA-R09-B-'+randomUUID(), 'QA-R09-QUOTA-'+randomUUID()];
+  let initial, releaseFirstSave=()=>{};
+  let heldFirst=false, saveCount=0;
+  const saveFilter='**/rest/v1/rpc/save_estudo_state';
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    check(equal(initial.data,(await reload(b,initial.owner)).data),'Bases QA diferentes');
+    await view(a,'plan');
+
+    a.on('request',req=>{
+      if(req.method()==='POST' && req.url().endsWith('/rpc/save_estudo_state')) saveCount++;
+    });
+    let markFirstInFlight;
+    const firstInFlight=new Promise(r=>{markFirstInFlight=r;});
+    const firstGate=new Promise(r=>{releaseFirstSave=r;});
+    await a.route(saveFilter, async route => {
+      if (!heldFirst) {
+        heldFirst=true;
+        check(new URL(route.request().url()).origin==='http://127.0.0.1:54321','RPC fora do ambiente descartável');
+        const response=await route.fetch();
+        markFirstInFlight();
+        await firstGate;
+        await route.fulfill({ response });
+        return;
+      }
+      await route.continue();
+    });
+
+    await add(a,markers[0]);
+    await firstInFlight;
+    // Segunda edição local enquanto a 1ª RPC save_estudo_state ainda aguarda resposta.
+    await add(a,markers[1]);
+    releaseFirstSave();
+    await synced(a);
+    await a.unroute(saveFilter);
+
+    const afterConcurrent=await reload(b,initial.owner);
+    check(saveCount>=2 && afterConcurrent.revision===initial.revision+2 &&
+      afterConcurrent.data.studyEvents.some(e=>e.title===markers[0]) &&
+      afterConcurrent.data.studyEvents.some(e=>e.title===markers[1]),
+      'Edição concorrente durante save_estudo_state não foi drenada corretamente');
+
+    // Simula falha de quota no localStorage durante gravação remota bem-sucedida (pós-ACK).
+    const beforeQuota=await cache(a);
+    await a.evaluate(()=>{
+      const original=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){
+        if(key.startsWith('estudo_student_cache_v1:')) throw new DOMException('QA quota pós-ACK','QuotaExceededError');
+        return original.call(this,key,value);
+      };
+      window.__qaRestoreR09Storage=()=>{Storage.prototype.setItem=original; delete window.__qaRestoreR09Storage;};
+    });
+    try {
+      const ack=await observe(a,'rpc/save_estudo_state',()=>add(a,markers[2]));
+      check(ack.rows[0]?.ok===true && ack.rows[0]?.revision===beforeQuota.revision+1,'Servidor não confirmou gravação sob quota local');
+      await expect(a.locator('#syncStatus')).toHaveText(/Salvo na nuvem — cache local não atualizado/i);
+      await expect(a.locator('#toast')).toContainText('cache deste dispositivo não pôde ser atualizado');
+      check(equal(await cache(a),beforeQuota),'Falha de quota pós-ACK apagou ou corrompeu cache anterior');
+    } finally {
+      await a.evaluate(()=>{ if(window.__qaRestoreR09Storage) window.__qaRestoreR09Storage(); });
+    }
+
+    const afterQuota=await reload(b,initial.owner);
+    check(afterQuota.revision===beforeQuota.revision+1 &&
+      afterQuota.data.studyEvents.some(e=>e.title===markers[2]),
+      'Alteração confirmada na nuvem sob quota local não convergiu em B');
+    console.log('Persistência R-09 QA: edição durante save drenada e quota pós-ACK reportada com precisão; revisão',afterQuota.revision);
+  } finally {
+    releaseFirstSave();
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,markers);
+    } finally { await b.context().close(); }
+  }
+});
+
+test('Autenticação: logout durante gravação pendente por debounce realiza flush real antes de encerrar sessão (R-04)', async ({browser}) => {
+  test.skip(!localQA, 'Logout durante debounce reservado à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  const marker='QA-R04-LOGOUT-'+randomUUID();
+  let initial;
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    check(equal(initial.data,(await reload(b,initial.owner)).data),'Bases QA diferentes');
+    await view(a,'plan');
+
+    // Cria compromisso (debounce de 300ms/550ms) e aciona logout imediatamente com clique concorrente.
+    const saved=await observe(a,'rpc/save_estudo_state',async()=>{
+      await add(a,marker);
+      await a.locator('#btnSignOut').click();
+      await a.locator('#btnSignOut').evaluate(el=>el.click());
+    });
+    check(saved.rows[0]?.ok===true && saved.rows[0]?.revision===initial.revision+1,'Flush no logout não confirmou gravação pendente');
+    await expect(a.locator('#authGate')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('.app-shell')).toBeHidden();
+    const remainingKeys=await a.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('estudo_student_cache_v1:')));
+    check(remainingKeys.length===0,'Cache pessoal não foi limpo após logout sincronizado');
+
+    const remote=await reload(b,initial.owner);
+    check(remote.revision===initial.revision+1 && remote.data.studyEvents.some(e=>e.title===marker),
+      'Alteração pendente no debounce foi perdida durante o logout');
+    console.log('Autenticação R-04 QA: flush no logout durante debounce confirmado; revisão',remote.revision);
+  } finally {
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,[marker]);
+    } finally { await b.context().close(); }
+  }
+});
+
+
 
