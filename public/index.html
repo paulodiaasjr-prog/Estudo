@@ -4060,8 +4060,8 @@
         if (authMode === 'recovery') {
           const { error } = await supabaseClient.auth.updateUser({ password });
           if (error) throw error;
-          setAuthFeedback('Senha atualizada. Você já pode continuar no ESTUDO.');
           setAuthMode('login');
+          setAuthFeedback('Senha atualizada. Você já pode continuar no ESTUDO.');
           return;
         }
         if (authMode === 'signup') {
