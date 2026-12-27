@@ -7481,6 +7481,23 @@
         showToast('Backup exportado com sucesso!');
       });
 
+      // Valida o envelope antes de permitir qualquer alteração no estado pessoal.
+      const validateBackup = (value, mode) => {
+        const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+        const arrays = ['history', 'activeExams', 'studyEvents'];
+        const maps = ['srs', 'srsConfig', 'bankStudy'];
+        if (!record(value) || (Object.hasOwn(value, 'schemaVersion') && value.schemaVersion !== 1)) throw new Error('Formato de backup incompatível.');
+        if (!['history', 'activeExams', 'activeExam', 'studyEvents', 'srs', 'bankStudy'].some(k => Object.hasOwn(value,k))) throw new Error('Arquivo sem dados de backup reconhecíveis.');
+        if (mode === 'replace' && (!Array.isArray(value.history) || !Object.hasOwn(value,'activeExam'))) throw new Error('Backup incompleto para substituição. Utilize um backup pessoal completo.');
+        for (const key of arrays) {
+          if (Object.hasOwn(value,key) && (!Array.isArray(value[key]) || !value[key].every(record))) throw new Error('Coleção inválida: ' + key);
+        }
+        for (const key of maps) {
+          if (Object.hasOwn(value,key) && !record(value[key])) throw new Error('Registro inválido: ' + key);
+        }
+        if (Object.hasOwn(value,'activeExam') && value.activeExam !== null && !record(value.activeExam)) throw new Error('Sessão ativa inválida.');
+      };
+
       const bfi = $('backupFileInput');
       let backupOwner = null;
       const canModifyBackup = () => {
@@ -7516,7 +7533,7 @@
         try {
           const parsed = JSON.parse(await file.text());
           if (!isBackupOwner(owner) || !canModifyBackup()) return;
-          if (!parsed || typeof parsed !== 'object') throw new Error('Arquivo de backup inválido.');
+          validateBackup(parsed, mode);
           let omittedSavedSessions = 0;
 
           if (mode === 'replace') {
