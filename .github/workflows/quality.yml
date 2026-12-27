@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: estudo-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   sync-core-tests:
@@ -37,7 +37,10 @@ jobs:
 
   sync-e2e-conflict:
     name: E2E — conflito entre dois dispositivos
-    if: ${{ vars.ESTUDO_E2E_ENABLED == 'true' }}
+    if: ${{ vars.ESTUDO_E2E_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    concurrency:
+      group: estudo-e2e-qa-account
+      cancel-in-progress: false
     needs: sync-core-tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
