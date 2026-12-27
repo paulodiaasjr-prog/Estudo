@@ -3073,7 +3073,14 @@
           if (map && typeof map === 'object' && !Array.isArray(map)) Object.entries(map).forEach(([key,item]) => {
             if (!key || key.length > 240 || !item || typeof item !== 'object') return;
             const archivedAt = Number(item.archivedAt) || 0;
-            if (archivedAt > 0) out[key] = { archivedAt, reason: item.reason === 'corrected' ? 'corrected' : 'manual' };
+            const lastReviewedAt = Number(item.lastReviewedAt) || Number(item.updatedAt) || archivedAt;
+            if (lastReviewedAt > 0) out[key] = {
+              archivedAt,
+              lastReviewedAt,
+              updatedAt: Number(item.updatedAt) || lastReviewedAt,
+              archived: item.archived !== false,
+              reason: item.reason === 'corrected' || item.reason === 'restored' ? item.reason : 'manual'
+            };
           });
           return out;
         })()
@@ -3332,7 +3339,7 @@
       const cloudBankStudy = cloud.bankStudy && typeof cloud.bankStudy === 'object' ? cloud.bankStudy : {};
       merged.bankStudy = {};
       ['favorites', 'review', 'consulted', 'errorArchive'].forEach((category) => {
-        const itemMap = mergeStudentMap(localBankStudy[category], cloudBankStudy[category], `the same ${category} marker changed on both devices`);
+        const itemMap = mergeStudentMap(localBankStudy[category], cloudBankStudy[category], `the same ${category} marker changed on both devices`, category === 'errorArchive');
         conflicts.push(...itemMap.conflicts);
         merged.bankStudy[category] = itemMap.value;
       });
@@ -6156,7 +6163,7 @@
         const archive = db.bankStudy.errorArchive[source.key];
         const archivedAt = Number(archive && archive.archivedAt) || 0;
         const lastErrorAt = Date.parse(source.lastErrorAt || '') || 0;
-        const isArchived = Boolean(archivedAt && archivedAt >= lastErrorAt);
+        const isArchived = Boolean(archive && archive.archived !== false && archivedAt >= lastErrorAt);
         const uncertainCorrect = Boolean(source.lastAttemptCorrect) && ['Chute', 'Dúvida'].includes(source.lastAttemptCertainty || '');
         const isConfidentlyCorrect = Boolean(source.lastAttemptCorrect) && !uncertainCorrect;
         const status = isArchived ? 'archived' : uncertainCorrect ? 'uncertain' : isConfidentlyCorrect ? 'corrected' : 'pending';
@@ -6272,14 +6279,17 @@
 
     function archiveErrorQuestion(key, reason = 'manual') {
       if (!key) return false;
-      db.bankStudy.errorArchive[key] = { archivedAt: Date.now(), reason: reason === 'corrected' ? 'corrected' : 'manual' };
+      const now = Date.now();
+      db.bankStudy.errorArchive[key] = { archived: true, archivedAt: now, lastReviewedAt: now, updatedAt: now, reason: reason === 'corrected' ? 'corrected' : 'manual' };
       persistDb(true);
       return true;
     }
 
     function restoreErrorQuestion(key) {
       if (!key || !db.bankStudy.errorArchive[key]) return false;
-      delete db.bankStudy.errorArchive[key];
+      const now = Date.now();
+      const previous = db.bankStudy.errorArchive[key] || {};
+      db.bankStudy.errorArchive[key] = { ...previous, archived: false, lastReviewedAt: now, updatedAt: now, reason: 'restored' };
       persistDb(true);
       return true;
     }
@@ -6289,7 +6299,7 @@
         if (!item.lastAttemptCorrect || !item.errorCount || ['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')) return false;
         const archive = db.bankStudy.errorArchive[item.key];
         const archivedAt = Number(archive && archive.archivedAt) || 0;
-        return !archivedAt || (Date.parse(item.lastErrorAt || '') || 0) > archivedAt;
+        return !archive || archive.archived === false || (Date.parse(item.lastErrorAt || '') || 0) > archivedAt;
       });
       if (!corrected.length) {
         showToast('Não há questões corrigidas pendentes de arquivamento.');
@@ -6303,7 +6313,7 @@
       if (!confirmed) return;
       const archivedAt = Date.now();
       corrected.forEach((item) => {
-        db.bankStudy.errorArchive[item.key] = { archivedAt, reason: 'corrected' };
+        db.bankStudy.errorArchive[item.key] = { archived: true, archivedAt, lastReviewedAt: archivedAt, updatedAt: archivedAt, reason: 'corrected' };
       });
       persistDb(true);
       renderErrorNotebook();
@@ -6388,7 +6398,7 @@
       const correctedPending = allErrors.filter((item) => {
         if (!item.lastAttemptCorrect || ['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')) return false;
         const archive = db.bankStudy.errorArchive[item.key];
-        return !archive || (Date.parse(item.lastErrorAt || '') || 0) > (Number(archive.archivedAt) || 0);
+        return !archive || archive.archived === false || (Date.parse(item.lastErrorAt || '') || 0) > (Number(archive.archivedAt) || 0);
       }).length;
       const archiveButton = $('btnArchiveCorrectedErrors');
       if (archiveButton) {
@@ -6398,13 +6408,13 @@
 
       const activeCount = allErrors.filter((item) => {
         const archive = db.bankStudy.errorArchive[item.key];
-        return !archive || (Number(archive.archivedAt) || 0) < (Date.parse(item.lastErrorAt || '') || 0);
+        return !archive || archive.archived === false || (Number(archive.archivedAt) || 0) < (Date.parse(item.lastErrorAt || '') || 0);
       }).length;
       const correctedCount = allErrors.filter((item) => item.lastAttemptCorrect && !['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')).length;
       const uncertainCount = allErrors.filter((item) => item.lastAttemptCorrect && ['Chute', 'Dúvida'].includes(item.lastAttemptCertainty || '')).length;
       const archivedCount = allErrors.filter((item) => {
         const archive = db.bankStudy.errorArchive[item.key];
-        return archive && (Number(archive.archivedAt) || 0) >= (Date.parse(item.lastErrorAt || '') || 0);
+        return archive && archive.archived !== false && (Number(archive.archivedAt) || 0) >= (Date.parse(item.lastErrorAt || '') || 0);
       }).length;
 
       const items = getFilteredErrorItems();
