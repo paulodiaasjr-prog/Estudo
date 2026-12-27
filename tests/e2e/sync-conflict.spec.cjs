@@ -444,3 +444,190 @@ test('Restauração: confirmação obsoleta e resposta perdida preservam progres
     } finally { await b.context().close(); }
   }
 });
+
+test('Reabertura offline com cache, fail-closed de admin, edição durante consulta e reconexão não bloqueante', async ({browser}) => {
+  test.skip(!localQA, 'Reabertura offline e reconexão reservadas à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  const markers=['QA-OFFLINE-BEFORE-'+randomUUID(), 'QA-OFFLINE-DURING-'+randomUUID()];
+  let initial, releaseGet=()=>{}, releaseAdmin=()=>{};
+  let adminReleased=false;
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    check(equal(initial.data,(await reload(b,initial.owner)).data),'Bases QA diferentes');
+    await view(a,'plan');
+    // Simula indisponibilidade da API Supabase durante recarga (reabertura offline com cache local e da biblioteca).
+    const restFilter='**/rest/v1/**';
+    await a.route(restFilter, route => route.abort('internetdisconnected'));
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#authGate')).toBeHidden();
+    await expect(a.locator('#navAdmin')).toBeHidden();
+    await expect(a.locator('#profileRole')).toHaveText('Estudante');
+    const reopened=await cache(a);
+    check(reopened.owner===initial.owner && equal(reopened.data,initial.data),'Reabertura offline não preservou dados locais');
+
+    // Edição offline anterior à reconexão.
+    await view(a,'plan');
+    await add(a,markers[0]);
+    await expect.poll(async()=>{
+      const c=await cache(a);
+      return c.pending && c.data.studyEvents.some(e=>e.title===markers[0]);
+    }).toBe(true);
+
+    // Prepara reconexão: retém is_estudo_admin (não pode bloquear sync) e o 1º GET para editar durante a consulta.
+    await a.unroute(restFilter);
+    let markAdminStarted, markGetStarted;
+    const adminStarted=new Promise(r=>{markAdminStarted=r;});
+    const adminGate=new Promise(r=>{releaseAdmin=()=>{adminReleased=true;r();};});
+    const getStarted=new Promise(r=>{markGetStarted=r;});
+    const getGate=new Promise(r=>{releaseGet=r;});
+    let heldGet=false;
+    const adminFilter='**/rest/v1/rpc/is_estudo_admin';
+    const stateFilter='**/rest/v1/estudo_student_states?*';
+    await a.route(adminFilter, async route => {
+      markAdminStarted();
+      await adminGate;
+      await route.continue();
+    });
+    await a.route(stateFilter, async route => {
+      if (!heldGet && route.request().method()==='GET') {
+        heldGet=true;
+        markGetStarted();
+        await getGate;
+      }
+      await route.continue();
+    });
+
+    await a.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await Promise.all([adminStarted, getStarted]);
+    // Segunda edição local enquanto o GET remoto está em voo (R-01).
+    await add(a,markers[1]);
+    releaseGet();
+
+    // Sincronização pessoal deve concluir mesmo com is_estudo_admin ainda pendente (R-02).
+    await synced(a);
+    check(adminReleased===false,'Reconsulta administrativa bloqueou a sincronização');
+    const adminResp=a.waitForResponse(r=>new URL(r.url()).pathname==='/rest/v1/rpc/is_estudo_admin',{timeout:30000});
+    releaseAdmin();
+    check((await adminResp).ok(),'Falha na reconsulta administrativa');
+    await expect(a.locator('#navAdmin')).toBeHidden();
+    await expect(a.locator('#profileRole')).toHaveText('Estudante');
+
+    const final=await reload(b,initial.owner);
+    for (const title of markers) {
+      check(final.data.studyEvents.filter(e=>e.title===title).length===1,'Alteração local perdida na reconexão: '+title);
+    }
+    console.log('Reabertura offline + reconexão QA: fail-closed, sync não bloqueada e edições preservadas; revisão',final.revision);
+  } finally {
+    releaseGet();
+    releaseAdmin();
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,markers);
+    } finally { await b.context().close(); }
+  }
+});
+
+test('Reabertura offline e reconexão preservam conflito manual de restauração incerta (A-14)', async ({browser}) => {
+  test.skip(!localQA, 'Preservação de conflito manual reservada à stack descartável.');
+  const a=await browser.newPage(), b=await browser.newPage();
+  let initial, restored, releaseRestore=()=>{}, releaseGet=()=>{};
+  let saves=0, resolutions=0;
+  const restoreGate=new Promise(r=>{releaseRestore=r;});
+  const restoreFilter='**/rest/v1/rpc/restore_estudo_state_version';
+  const restFilter='**/rest/v1/**';
+  const stateFilter='**/rest/v1/estudo_student_states?*';
+  try {
+    await login(a); await login(b);
+    initial=await cache(a);
+    const snapshots=await versions(a);
+    check(snapshots.length>0,'Fixture sem versões preservadas');
+    const target=snapshots[0];
+    a.on('request',req=>{
+      if(req.method()==='POST' && req.url().endsWith('/rpc/save_estudo_state')) saves++;
+      if(req.method()==='POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+    });
+
+    // Executa restauração no servidor e retém a resposta para produzir restorePending durável no cache.
+    await a.route(restoreFilter, async route => {
+      check(new URL(route.request().url()).origin==='http://127.0.0.1:54321','RPC fora do ambiente descartável');
+      const response=await route.fetch();
+      const body=await response.json();
+      restored=Array.isArray(body)?body[0]:body;
+      await restoreGate;
+      await route.abort('internetdisconnected');
+    });
+    const button=a.locator('[data-restore-version="'+target.id+'"]');
+    await expect(button).toBeEnabled();
+    await button.click();
+    await a.locator('#btnConfirmOk').click();
+    await expect.poll(()=>Boolean(restored?.ok)).toBe(true);
+    const beforeReload=await cache(a);
+    check(beforeReload.restorePending===true && beforeReload.pending,'restorePending não persistido antes da recarga');
+
+    // Reabertura offline com restorePending ainda no cache: abre o app sem authGate e preserva conflito manual.
+    await a.route(restFilter, route => route.abort('internetdisconnected'));
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    releaseRestore();
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#authGate')).toBeHidden();
+    await expect(a.locator('#syncConflictModal')).toBeVisible();
+    await expect(a.locator('#btnRetrySyncConflict')).toBeEnabled();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeDisabled();
+    const afterOfflineReload=await cache(a);
+    check((afterOfflineReload.restorePending===true || afterOfflineReload.syncConflict?.manualOnly===true) &&
+      equal(afterOfflineReload.data,beforeReload.data),
+      'Reabertura offline não preservou restauração incerta ou descartou progresso local');
+    check(saves===0 && resolutions===0,'Escrita ou mesclagem automática indevida durante reabertura offline');
+
+    // Reconexão com edição local durante o GET de comparação: mantém manualOnly, sem push nem auto-merge.
+    await a.unroute(restFilter);
+    await a.unroute(restoreFilter);
+    let markGetStarted;
+    const getStarted=new Promise(r=>{markGetStarted=r;});
+    const getGate=new Promise(r=>{releaseGet=r;});
+    let heldGet=false;
+    await a.route(stateFilter, async route => {
+      if (!heldGet && route.request().method()==='GET') {
+        heldGet=true;
+        markGetStarted();
+        await getGate;
+      }
+      await route.continue();
+    });
+    await a.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await getStarted;
+    await a.locator('#btnTheme').evaluate(el=>el.click());
+    releaseGet();
+
+    await expect(a.locator('#syncConflictModal')).toBeVisible();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await a.waitForTimeout(800);
+    check(saves===0 && resolutions===0,'Edição durante reconexão disparou push ou mesclagem automática sobre conflito manual');
+    const duringConflict=await cache(a);
+    check(duringConflict.syncConflict?.manualOnly===true && duringConflict.data.theme!==initial.data.theme,
+      'Conflito manual ou edição local durante GET não foram preservados');
+
+    // Escolha explícita preserva o estado local (inclusive edição durante GET) e converge; depois recompõe tema.
+    const chosen=await observe(a,'rpc/resolve_estudo_sync_conflict_v2',()=>a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterChoice=await reload(b,initial.owner);
+    check(chosen.rows[0]?.ok && resolutions===1 && afterChoice.revision===restored.revision+1 &&
+      afterChoice.data.theme!==initial.data.theme,'Escolha manual não preservou edição local');
+    await a.locator('#btnTheme').click();
+    await synced(a);
+    console.log('Conflito manual offline + reconexão QA: manualOnly preservado sem auto-merge; revisão',afterChoice.revision);
+  } finally {
+    releaseRestore();
+    releaseGet();
+    try {
+      await a.context().close();
+      if(initial) await cleanup(b,initial,[]);
+    } finally { await b.context().close(); }
+  }
+});
+
