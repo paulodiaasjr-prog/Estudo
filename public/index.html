@@ -6794,7 +6794,9 @@
         const del = e.target.closest('[data-calendar-event-delete]');
         if (del) { db.studyEvents = db.studyEvents.filter((ev) => ev.id !== del.dataset.calendarEventDelete); persistDb(true); renderStudyCalendar(); return; }
         if (e.target.closest('#btnCalendarReviewNow')) {
-          const due = getSrsForCalendarDate(calendarSelectedKey).slice(0, db.srsConfig.batchLimit);
+          const now = Date.now();
+          if (calendarSelectedKey !== localDateKey(now)) return;
+          const due = buildSrsCalendarIndex(startOfLocalDay(now)).todayDue.slice(0, db.srsConfig.batchLimit);
           if (due.length) startExam(`Revisão SRS — Calendário (${due.length}q)`, due.map((x) => x.q), { mode: 'estudo', shuffle: false, shuffleAlts: true });
         }
       });
