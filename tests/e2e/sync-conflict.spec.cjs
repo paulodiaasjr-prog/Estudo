@@ -183,7 +183,7 @@ async function run(browser, choice, fault) {
       check(final.revision === rpc.revision && equal(final.data, rpc.latest_data), 'Convergência falhou');
       if (auto) {
         await view(p, 'plan');
-        for (const title of markers) await expect(p.getByText(title, {exact:false})).toHaveCount(1);
+        for (const title of markers) await expect(p.locator('#studyCalendarPanel .calendar-event-row').filter({hasText: title})).toHaveCount(1);
       } else {
         await view(p, 'errors');
         await expect(p.locator('#srsPreset')).toHaveValue(expected.srsConfig.preset);
