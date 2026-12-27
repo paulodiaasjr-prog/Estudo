@@ -5881,6 +5881,89 @@
         $('cmpSelectB').value = hist[hist.length - 1].id;
       }
       renderComparison();
+      renderPerformanceAnalysis();
+    }
+
+    function renderPerformanceAnalysis() {
+      const panel = $('performanceAnalysisPanel');
+      const button = $('btnAnalyzePerformance');
+      if (!panel || !button) return;
+      panel.classList.toggle('hidden', !performanceAnalysisVisible);
+      button.textContent = performanceAnalysisVisible ? 'Atualizar análise' : 'Analisar resultados';
+      if (!performanceAnalysisVisible) return;
+
+      const records = (Array.isArray(db.history) ? db.history : []).slice().sort((a,b) =>
+        (Date.parse(a.finishedAt || a.startedAt || '') || 0) - (Date.parse(b.finishedAt || b.startedAt || '') || 0));
+      if (!records.length) {
+        panel.innerHTML = '<div class="performance-analysis-content"><p class="text-muted">Ainda não há sessões concluídas suficientes para analisar. Depois de resolver questões, gere uma análise para identificar tendências, pontos fortes e prioridades.</p></div>';
+        return;
+      }
+
+      const byTopic = new Map(), byDifficulty = new Map(), byMaterial = new Map();
+      let totalQuestions = 0, answered = 0, correct = 0, wrong = 0, blank = 0, uncertainCorrect = 0;
+      const bankLookup = buildBankOriginLookup();
+      records.forEach(record => {
+        (record.questions || []).forEach((question,index) => {
+          totalQuestions++;
+          const answer = record.answers && record.answers[index] || '';
+          const certainty = record.certainty && record.certainty[index] || '';
+          if (!answer) blank++;
+          else answered++;
+          const isCorrect = Boolean(answer) && answer === question.gabarito;
+          if (isCorrect) { correct++; if (certainty === 'Chute' || certainty === 'Dúvida') uncertainCorrect++; }
+          else if (answer) wrong++;
+
+          const topic = question.topico || 'Geral';
+          const difficulty = normalizeDifficulty(question.dificuldade);
+          const material = resolveMaterialOrigin(question, record.title, bankLookup);
+          const add = (map,key) => {
+            if (!map.has(key)) map.set(key,{total:0,answered:0,correct:0,wrong:0,blank:0});
+            const stats=map.get(key); stats.total++;
+            if (!answer) stats.blank++;
+            else { stats.answered++; if(isCorrect)stats.correct++; else stats.wrong++; }
+          };
+          add(byTopic,topic); add(byDifficulty,difficulty); add(byMaterial,material);
+        });
+      });
+
+      const rate = stats => stats.answered ? Math.round(stats.correct / stats.answered * 100) : null;
+      const topics = Array.from(byTopic.entries()).filter(([,s])=>s.answered>=3).map(([name,s])=>({name,...s,pct:rate(s)}));
+      const materials = Array.from(byMaterial.entries()).filter(([,s])=>s.answered>=3).map(([name,s])=>({name,...s,pct:rate(s)}));
+      const difficulties = Array.from(byDifficulty.entries()).filter(([,s])=>s.answered>=3).map(([name,s])=>({name,...s,pct:rate(s)}));
+      const weakestTopic = topics.slice().sort((a,b)=>a.pct-b.pct||b.answered-a.answered)[0];
+      const strongestTopic = topics.slice().sort((a,b)=>b.pct-a.pct||b.answered-a.answered)[0];
+      const weakestMaterial = materials.slice().sort((a,b)=>a.pct-b.pct||b.answered-a.answered)[0];
+      const weakestDifficulty = difficulties.slice().sort((a,b)=>a.pct-b.pct||b.answered-a.answered)[0];
+      const accuracy = answered ? Math.round(correct/answered*100) : 0;
+      let trendText = 'Ainda não há duas sessões para comparar a evolução.';
+      if(records.length>=2){
+        const previous=computeMetrics(records[records.length-2]), latest=computeMetrics(records[records.length-1]);
+        const delta=latest.pct-previous.pct;
+        trendText=delta>0 ? 'A última sessão ficou ' + delta + ' ponto(s) percentuais acima da anterior (' + previous.pct + '% → ' + latest.pct + '%).' : delta<0 ? 'A última sessão ficou ' + Math.abs(delta) + ' ponto(s) percentuais abaixo da anterior (' + previous.pct + '% → ' + latest.pct + '%). Considere revisar os erros recentes antes de aumentar a dificuldade.' : 'A taxa de acerto permaneceu estável nas duas últimas sessões (' + latest.pct + '%).';
+      }
+      const weakTopicText = weakestTopic
+        ? '<strong>' + escapeHtml(weakestTopic.name) + '</strong>: ' + weakestTopic.pct + '% de acerto em ' + weakestTopic.answered + ' resposta(s).'
+        : 'Ainda não há amostra mínima de três respostas por tópico para apontar uma fragilidade com segurança.';
+      const strongTopicText = strongestTopic
+        ? '<strong>' + escapeHtml(strongestTopic.name) + '</strong>: ' + strongestTopic.pct + '% de acerto em ' + strongestTopic.answered + ' resposta(s).'
+        : 'Mais respostas por tópico serão necessárias para identificar um ponto forte consistente.';
+      const difficultyText = weakestDifficulty
+        ? 'O nível <strong>' + escapeHtml(weakestDifficulty.name) + '</strong> apresenta a menor taxa entre os níveis com ao menos três respostas: ' + weakestDifficulty.pct + '%. '
+        : 'Ainda não há respostas suficientes por nível de dificuldade para uma comparação estável.';
+      let recommendation = weakestTopic
+        ? 'Prioridade sugerida: retomar <strong>' + escapeHtml(weakestTopic.name) + '</strong> com uma bateria curta, revisar os comentários das questões erradas e depois testar novamente o mesmo tópico.'
+        : weakestMaterial
+          ? 'Prioridade sugerida: revisar o material <strong>' + escapeHtml(weakestMaterial.name) + '</strong> e realizar uma nova sessão para ampliar a amostra.'
+          : 'Prioridade sugerida: continue acumulando sessões e registre a causa dos erros. A análise ficará mais precisa com pelo menos três respostas por tópico.';
+
+      panel.innerHTML = '<div class="performance-analysis-content">' +
+        '<div class="performance-analysis-grid">' +
+          '<section class="performance-analysis-item"><h3>Panorama geral</h3><p><strong>' + accuracy + '%</strong> de acerto entre ' + answered + ' respostas registradas (' + correct + ' acertos e ' + wrong + ' erros). Há ' + blank + ' questão(ões) em branco em ' + totalQuestions + ' itens do histórico.</p></section>' +
+          '<section class="performance-analysis-item"><h3>Principal ponto de atenção</h3><p>' + weakTopicText + '<br>' + difficultyText + '</p></section>' +
+          '<section class="performance-analysis-item"><h3>Ponto forte observado</h3><p>' + strongTopicText + '<br>' + (uncertainCorrect ? uncertainCorrect + ' acerto(s) ocorreram com Chute/Dúvida; vale consolidar esses conteúdos.' : 'Não há acertos registrados com Chute/Dúvida no histórico analisado.') + '</p></section>' +
+        '</div>' +
+        '<div class="performance-analysis-priority"><strong>Evolução:</strong> ' + trendText + '<br><strong>Próximo passo recomendado:</strong> ' + recommendation + '</div>' +
+      '</div>';
     }
 
     function renderMaterialPerformance(history) {
@@ -6997,6 +7080,11 @@
       });
 
       // Analytics Comparator
+      $('btnAnalyzePerformance').addEventListener('click', () => {
+        performanceAnalysisVisible = true;
+        renderPerformanceAnalysis();
+        $('performanceAnalysisPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
       $('cmpSelectA').addEventListener('change', renderComparison);
       $('cmpSelectB').addEventListener('change', renderComparison);
 
