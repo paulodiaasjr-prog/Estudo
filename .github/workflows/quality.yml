@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   sync-core-tests:
-    name: Testes unitários — sincronização
+    name: Testes automatizados — unidade e bootstrap
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
