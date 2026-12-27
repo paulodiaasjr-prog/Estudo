@@ -1,0 +1,225 @@
+const { test, expect } = require('@playwright/test');
+
+const baseUrl = process.env.ESTUDO_E2E_URL || '';
+const email = process.env.ESTUDO_E2E_EMAIL || '';
+const password = process.env.ESTUDO_E2E_PASSWORD || '';
+const writesAllowed = process.env.ESTUDO_E2E_ALLOW_WRITES === 'true';
+
+test.skip(
+  !baseUrl || !email || !password || !writesAllowed,
+  'E2E de sincronização desabilitado: configure URL de preview, credenciais da conta exclusiva de QA e ESTUDO_E2E_ALLOW_WRITES=true.'
+);
+
+const { readFileSync } = require('node:fs');
+const { isDeepStrictEqual: equal } = require('node:util');
+const { randomUUID } = require('node:crypto');
+const { mergeIndependentStudentVersions } = require('../../public/sync-core.js');
+
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+test.describe.configure({ mode: 'serial', timeout: 165000 });
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+async function login(page) {
+  check(/^https:\/\/[a-f0-9]{8}-estudo\.paulo-diaas-jr\.workers\.dev\/?$/.test(baseUrl), 'Preview inválido');
+  const root = new URL(baseUrl).origin;
+  const assets = ['config.js', 'sync-core.js'].map(name =>
+    page.waitForResponse(root + '/' + name));
+  const html = await page.goto(root, { waitUntil: 'domcontentloaded' });
+  for (const [i, response] of [html, ...await Promise.all(assets)].entries()) {
+    const file = ['index.html', 'config.js', 'sync-core.js'][i];
+    check(response.ok() && new URL(response.url()).origin === root &&
+      (await response.body()).equals(readFileSync(__dirname + '/../../public/' + file)),
+    'Preview divergente: ' + file);
+  }
+  check(page.url() === root + '/', 'Redirecionamento inesperado');
+  await page.locator('#authEmail').fill(email);
+  await page.locator('#authPassword').fill(password);
+  await page.locator('#authSubmit').click();
+  await synced(page);
+}
+
+async function synced(page) {
+  await expect(page.locator('.app-shell')).toBeVisible({ timeout: 45000 });
+  await expect(page.locator('#syncStatus')).toHaveText(/^(Conta )?sincronizad[oa]$/i);
+}
+
+async function cache(page) {
+  return page.evaluate(() => {
+    const keys = Object.keys(localStorage).filter(k => k.startsWith('estudo_student_cache_v1:'));
+    if (keys.length !== 1) throw new Error('Cache sem identidade exclusiva');
+    return { owner: keys[0].split(':')[1], ...JSON.parse(localStorage.getItem(keys[0])) };
+  });
+}
+
+async function observe(page, path, action) {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === '/rest/v1/' + path &&
+      r.request().method() === (path.startsWith('rpc/') ? 'POST' : 'GET'), {timeout: 40000}),
+    action()
+  ]);
+  check(response.ok(), 'Falhou ' + path);
+  const body = await response.json();
+  return { rows: Array.isArray(body) ? body : [body], url: new URL(response.url()) };
+}
+
+async function reload(page, owner) {
+  const {rows, url} = await observe(page, 'estudo_student_states', () => page.reload());
+  await synced(page);
+  const c = await cache(page);
+  check(url.searchParams.get('user_id') === 'eq.' + owner && c.owner === owner &&
+    rows.length === 1 && !c.pending && !c.syncConflict && c.revision === rows[0].revision &&
+    equal(c.data, rows[0].data), 'Cache e leitura autenticada divergiram após reload');
+  return c;
+}
+
+const view = (p, name) => p.locator('[data-view="' + name + '"]').click();
+const versions = async p => (await observe(p, 'rpc/get_estudo_state_versions', () => view(p, 'backup'))).rows;
+const preset = (p, value) => p.locator('#srsPreset').selectOption(value);
+async function add(p, name) {
+  await p.locator('#studyEventTitle').fill(name);
+  await p.locator('#studyEventForm button[type=submit]').click();
+}
+
+async function cleanup(p, initial, markers) {
+  let current = await reload(p, initial.owner);
+  const extras = current.data.studyEvents.filter(e => markers.includes(e.title));
+  if (extras.length) {
+    await view(p, 'plan');
+    for (const event of extras) {
+      await p.locator('[data-calendar-event-delete="' + event.id + '"]').click();
+      await synced(p);
+    }
+  }
+  if (current.data.srsConfig.preset !== initial.data.srsConfig.preset) {
+    await view(p, 'errors');
+    await preset(p, initial.data.srsConfig.preset);
+    await synced(p);
+  }
+  current = await reload(p, initial.owner);
+  check(equal({...current.data, updatedAt: initial.data.updatedAt}, initial.data),
+    'Falha na recomposição da conta QA');
+  console.log('QA recomposta, revisão', current.revision);
+}
+
+async function run(browser, choice, fault) {
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markers = ['A-', 'B-'].map(prefix => 'QA52-' + prefix + randomUUID());
+  const auto = choice === 'merged';
+  let initial;
+  try {
+    await login(a);
+    await login(b);
+    const start = await cache(a);
+    const base = await reload(b, start.owner);
+    check(!start.pending && start.revision === base.revision && equal(start.data, base.data),
+      'Sessões com bases diferentes');
+    const old = await versions(b);
+    const [local, remote] = ['default','intensive','longterm'].filter(v => v !== base.data.srsConfig.preset);
+    console.log('Preview conferido, revisão inicial', base.revision, 'versões', old.length);
+    for (const p of [a,b]) await view(p, auto ? 'plan' : 'errors');
+    await a.context().setOffline(true);
+    await expect.poll(() => a.evaluate(() => navigator.onLine)).toBe(false);
+    if (auto) await add(a, markers[0]);
+    else await preset(a, local);
+    await expect.poll(async () => {
+      const c = await cache(a);
+      return c.pending && (auto ? c.data.studyEvents.some(e => e.title === markers[0]) : c.data.srsConfig.preset === local);
+    }).toBe(true);
+    const device = await cache(a);
+    initial = base;
+    if (auto) await add(b, markers[1]);
+    else await preset(b, remote);
+    await synced(b);
+    const cloud = await reload(b, base.owner);
+    check(cloud.revision === base.revision + 1 && (auto ?
+      cloud.data.studyEvents.some(e => e.title === markers[1]) : cloud.data.srsConfig.preset === remote),
+    'A alteração de B não foi confirmada');
+    let failures = 0, resolutions = 0;
+    a.on('request', req => {
+      if (req.method() === 'POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+    });
+    const filter = '**/rest/v1/estudo_student_states?*';
+    if (fault) {
+      await a.route(filter, route => {
+        if (route.request().method() !== 'GET') return route.continue();
+        failures++;
+        return route.fulfill({status: 400, json: {message: 'QA leitura indisponível'}});
+      });
+    }
+    const result = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', async () => {
+      await a.context().setOffline(false);
+      await expect.poll(() => a.evaluate(() => navigator.onLine)).toBe(true);
+      if (fault) {
+        await expect(a.locator('#btnRetrySyncConflict')).toBeEnabled();
+        await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled();
+        await expect(a.locator('#btnUseCloudVersion')).toBeDisabled();
+        await expect(a.locator('#syncStatus')).toContainText('aguardando conexão');
+        const pending = await cache(a);
+        check(failures > 0 && resolutions === 0 && pending.pending && pending.revision === base.revision &&
+          pending.syncConflict?.remoteRevision === cloud.revision && equal(device.data, pending.data),
+        'Falha de consulta sem preservação do cache');
+        check((await reload(b, base.owner)).revision === cloud.revision, 'Escrita indevida durante a falha');
+        await a.unroute(filter);
+        await a.locator('#btnRetrySyncConflict').click();
+      }
+      if (!auto) {
+        await expect(a.locator('#syncConflictModal')).toBeVisible();
+        await a.locator(choice === 'cloud' ? '#btnUseCloudVersion' : '#btnKeepLocalVersion').click();
+      }
+    });
+    const [rpc] = result.rows;
+    await synced(a);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const expected = auto ? mergeIndependentStudentVersions(device.data, cloud.data).data :
+      choice === 'cloud' ? cloud.data : device.data;
+    check(rpc.ok && rpc.conflict_id && rpc.revision === cloud.revision + Number(choice !== 'cloud') &&
+      expected && equal({...rpc.latest_data, updatedAt: expected.updatedAt}, expected), 'Resolução inesperada');
+    for (const p of [a,b]) {
+      const final = await reload(p, base.owner);
+      check(final.revision === rpc.revision && equal(final.data, rpc.latest_data), 'Convergência falhou');
+      if (auto) {
+        await view(p, 'plan');
+        for (const title of markers) await expect(p.locator('#studyCalendarPanel .calendar-event-row').filter({hasText: title})).toHaveCount(1);
+      } else {
+        await view(p, 'errors');
+        await expect(p.locator('#srsPreset')).toHaveValue(expected.srsConfig.preset);
+      }
+    }
+    const history = await versions(b);
+    const fresh = history.filter(v => !old.some(o => o.id === v.id));
+    check(resolutions === 1 && fresh.length === 2 && fresh.every(v => v.conflict_id === rpc.conflict_id),
+      'Conflito duplicado ou snapshots ausentes');
+    for (const [source, state] of Object.entries({device, cloud})) {
+      const v = fresh.find(row => row.source === source);
+      check(v?.revision === state.revision && equal(v.data, state.data), 'Snapshot incorreto: ' + source);
+    }
+    console.log('Revisões local, nuvem e final', device.revision, cloud.revision, rpc.revision, 'par privado confirmado');
+    if (choice === 'device') {
+      const id = fresh.find(v => v.source === 'cloud').id;
+      await b.locator('[data-restore-version="' + id + '"]').click();
+      const restored = await observe(b, 'rpc/restore_estudo_state_version', () => b.locator('#btnConfirmOk').click());
+      const after = await reload(b, base.owner);
+      check(restored.rows[0].ok && after.revision === rpc.revision + 1 && equal(after.data, cloud.data),
+        'Restauração não confirmada');
+      const list = await versions(b);
+      check(list.some(v => v.source === 'before_restore' && v.revision === rpc.revision && equal(v.data, rpc.latest_data))
+        && fresh.every(v => list.some(w => w.id === v.id)), 'Histórico anterior não preservado');
+    }
+  } finally {
+    try {
+      await a.context().close();
+      if (initial) await cleanup(b, initial, markers);
+    } finally {
+      await b.context().close();
+    }
+  }
+}
+
+test('Mesclagem automática de compromissos independentes', ({browser}) => run(browser, 'merged', false));
+test('Falha de leitura online, cache e retentativa com revisão nova', ({browser}) => run(browser, 'merged', true));
+test('Manter esta versão, conferir snapshots e restaurar a nuvem', ({browser}) => run(browser, 'device', false));
+test('Manter versão da nuvem e conferir snapshots', ({browser}) => run(browser, 'cloud', false));

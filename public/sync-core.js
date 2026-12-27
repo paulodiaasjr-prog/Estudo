@@ -21,35 +21,50 @@
   function mergeStudentRecords(localItems, cloudItems, keyName, label) {
     const merged = new Map();
     const conflicts = [];
-    (Array.isArray(cloudItems) ? cloudItems : []).forEach((item, index) => {
+    const addItem = (item, index, source) => {
       const key = item && item[keyName] != null
         ? String(item[keyName])
-        : 'cloud-' + index + '-' + stableStudentValue(item);
-      merged.set(key, item);
-    });
-    (Array.isArray(localItems) ? localItems : []).forEach((item, index) => {
-      const key = item && item[keyName] != null
-        ? String(item[keyName])
-        : 'local-' + index + '-' + stableStudentValue(item);
-      if (!merged.has(key)) merged.set(key, item);
-      else if (stableStudentValue(merged.get(key)) !== stableStudentValue(item)) conflicts.push(label);
-    });
+        : source + '-' + index + '-' + stableStudentValue(item);
+      if (!merged.has(key)) {
+        merged.set(key, item);
+        return;
+      }
+      // IDs duplicados e divergentes no próprio snapshot também são ambíguos:
+      // preservar o primeiro valor e bloquear a mesclagem é mais seguro que sobrescrever.
+      if (stableStudentValue(merged.get(key)) !== stableStudentValue(item)) conflicts.push(label);
+    };
+    (Array.isArray(cloudItems) ? cloudItems : []).forEach((item, index) => addItem(item, index, 'cloud'));
+    (Array.isArray(localItems) ? localItems : []).forEach((item, index) => addItem(item, index, 'local'));
     return { value: Array.from(merged.values()), conflicts };
   }
 
   function mergeStudentMap(localMap, cloudMap, label, latestReview = false) {
-    const merged = { ...(cloudMap && typeof cloudMap === 'object' ? cloudMap : {}) };
+    const merged = {};
     const conflicts = [];
-    Object.entries(localMap && typeof localMap === 'object' ? localMap : {}).forEach(([key, value]) => {
-      if (!(key in merged)) {
-        merged[key] = value;
+    const hasOwn = (target, key) => Object.prototype.hasOwnProperty.call(target, key);
+    const setOwn = (target, key, value) => {
+      Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      });
+    };
+    const isMap = (value) => value && typeof value === 'object' && !Array.isArray(value);
+
+    // Copiar como propriedades próprias evita que chaves como "__proto__" alterem
+    // o protótipo do objeto ou que "constructor"/"toString" pareçam já cadastradas.
+    Object.entries(isMap(cloudMap) ? cloudMap : {}).forEach(([key, value]) => setOwn(merged, key, value));
+    Object.entries(isMap(localMap) ? localMap : {}).forEach(([key, value]) => {
+      if (!hasOwn(merged, key)) {
+        setOwn(merged, key, value);
         return;
       }
       if (stableStudentValue(merged[key]) === stableStudentValue(value)) return;
       if (latestReview) {
         const localAt = Number(value && value.lastReviewedAt) || 0;
         const cloudAt = Number(merged[key] && merged[key].lastReviewedAt) || 0;
-        if (localAt > cloudAt) merged[key] = value;
+        if (localAt > cloudAt) setOwn(merged, key, value);
         else if (localAt === cloudAt) conflicts.push(label);
       } else {
         conflicts.push(label);

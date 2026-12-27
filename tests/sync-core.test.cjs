@@ -141,3 +141,41 @@ test('merge does not mutate source snapshots', () => {
   assert.deepEqual(local, beforeLocal);
   assert.deepEqual(cloud, beforeCloud);
 });
+
+test('mergeStudentRecords rejects divergent duplicate IDs inside the cloud snapshot', () => {
+  const result = mergeStudentRecords(
+    [],
+    [{ id: 'event-duplicate', title: 'Cloud first' }, { id: 'event-duplicate', title: 'Cloud second' }],
+    'id',
+    'duplicate event ID'
+  );
+  assert.deepEqual(result.conflicts, ['duplicate event ID']);
+  assert.equal(result.value.length, 1);
+  assert.equal(result.value[0].title, 'Cloud first');
+});
+
+test('mergeStudentMap treats prototype-named keys as ordinary own data keys', () => {
+  const local = JSON.parse('{"__proto__":{"flag":true},"constructor":{"flag":true},"toString":{"flag":true}}');
+  const result = mergeStudentMap(local, {}, 'map conflict');
+
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(Object.getPrototypeOf(result.value), Object.prototype);
+  assert.equal(Object.hasOwn(result.value, '__proto__'), true);
+  assert.equal(Object.hasOwn(result.value, 'constructor'), true);
+  assert.equal(Object.hasOwn(result.value, 'toString'), true);
+  assert.equal(result.value.__proto__.flag, true);
+  assert.deepEqual(Object.keys(result.value).sort(), ['__proto__', 'constructor', 'toString']);
+});
+
+test('mergeStudentMap does not mistake inherited constructor for an existing cloud entry', () => {
+  const result = mergeStudentMap(
+    { constructor: { status: 'local' } },
+    {},
+    'constructor collision'
+  );
+
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(Object.hasOwn(result.value, 'constructor'), true);
+  assert.deepEqual(result.value.constructor, { status: 'local' });
+});
+
