@@ -360,18 +360,180 @@ test('R-03: resposta de rede perdida não presume falha, bloqueia nova escolha a
   assert.equal(afterErrorCache?.resolutionPending, undefined);
 });
 
-test('R-03: falha de quota ao gravar cache após resposta perdida não afirma preservação no dispositivo', async () => {
-  const t = setup({ writeOk: false });
+test('R-03: falha de quota ANTES da RPC aborta sem enviar ao servidor, preserva memória e comparação', async () => {
+  const t = setup({ writeOk: true, manualOnly: false });
+  // Grava cache inicial válido antes da falha de quota
+  assert.equal(t.c.writeLocalNow(), true);
+  const cacheBefore = t.readCache();
+  assert.equal(cacheBefore.syncConflict.manualOnly, false);
+
+  // Ativa quota antes de iniciar resolveSyncConflict
+  t.setQuota(true);
   const p = t.c.resolveSyncConflict('device');
   await tick();
-  t.rpcCalls[0].reject(new TypeError('Failed to fetch'));
-  await p;
-
-  assert.equal(t.c.pendingSyncConflict?.canResolve, false);
-  assert.equal(t.c.pendingSyncConflict?.manualOnly, true);
-  assert.doesNotMatch(t.$('syncConflictDescription').textContent, /progresso local foi preservado/i);
-  assert.match(t.$('syncConflictDescription').textContent, /cache/i);
+  assert.equal(t.rpcCalls.length, 0, 'não pode enviar RPC se não foi possível gravar resolutionPending');
+  const ok = await p;
+  assert.equal(ok, false);
+  assert.equal(t.c.conflictResolutionOperation, null, 'lock deve ser liberado após aborto pré-RPC');
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-local']);
+  assert.equal(t.c.pendingSyncConflict?.canResolve, true, 'comparação anterior deve ser preservada');
+  assert.equal(t.c.pendingSyncConflict?.remoteRevision, 5);
+  assert.deepEqual(t.readCache(), cacheBefore, 'cache prévio não pode ser corrompido');
+  assert.match(t.log.toasts.at(-1) || '', /não iniciada|não foi possível proteger o cache/i);
   assert.match(t.log.pills.at(-1)?.txt || '', /cache/i);
+});
+
+test('R-03: falha de quota APÓS o envio da RPC preserva resolutionPending durável e não afirma falso sucesso local', async () => {
+  // 1) Resposta perdida com quota pós-RPC: pré-RPC gravou resolutionPending, pós-RPC não pode afirmar preservação do cache novo
+  const t1 = setup({ writeOk: true });
+  const p1 = t1.c.resolveSyncConflict('device');
+  await tick();
+  assert.equal(t1.rpcCalls.length, 1);
+  assert.equal(t1.readCache()?.resolutionPending, true, 'marcador durável deve existir antes da resposta');
+
+  t1.setQuota(true);
+  t1.rpcCalls[0].reject(new TypeError('Failed to fetch'));
+  await p1;
+
+  assert.equal(t1.c.pendingSyncConflict?.canResolve, false);
+  assert.equal(t1.c.pendingSyncConflict?.manualOnly, true);
+  assert.equal(t1.readCache()?.resolutionPending, true, 'falha pós-RPC preserva resolutionPending anterior no localStorage');
+  assert.doesNotMatch(t1.$('syncConflictDescription').textContent, /progresso local foi preservado/i);
+  assert.match(t1.$('syncConflictDescription').textContent, /cache/i);
+  assert.match(t1.log.pills.at(-1)?.txt || '', /cache/i);
+
+  // 2) Sucesso (ok:true) com quota pós-RPC: informa confirmação na nuvem sem falso sucesso do cache local
+  const t2 = setup({ writeOk: true });
+  const p2 = t2.c.resolveSyncConflict('device');
+  await tick();
+  assert.equal(t2.rpcCalls.length, 1);
+  t2.setQuota(true);
+  t2.rpcCalls[0].resolve({ data: [{ ok: true, stale: false, revision: 6, latest_data: baseState(), conflict_id: 'cid-q' }], error: null });
+  await p2;
+  assert.equal(t2.c.stateRevision, 6);
+  assert.match(t2.log.toasts.at(-1) || '', /cache local não foi atualizado/i);
+});
+
+test('R-03: loadFromCloud iniciado ANTES de resolveSyncConflict incerto é descartado e nunca rebaixa manualOnly nem dispara auto-merge', async () => {
+  const base = baseState({ studyEvents: [], srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true } });
+  const t = setup({ includeCloudLoad: true, manualOnly: false, confirmedBase: base });
+  t.c.db = baseState({ studyEvents: [{ id: 'ev-a', title: 'A' }], srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true } });
+  t.c.pendingSyncConflict.remoteData = cloudState({ studyEvents: [{ id: 'ev-b', title: 'B' }], srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true } });
+
+  // 1) Inicia loadFromCloud() antes da resolução — GET fica pendente em voo
+  const oldLoad = t.c.loadFromCloud();
+  await tick();
+  assert.equal(t.getCalls.length, 1);
+
+  // 2) Resolve conflito e simula resposta perdida -> manualOnly=true, canResolve=false
+  const res = t.c.resolveSyncConflict('device');
+  await tick();
+  assert.equal(t.rpcCalls.length, 1);
+  t.rpcCalls[0].reject(new TypeError('Failed to fetch'));
+  await res;
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict?.canResolve, false);
+
+  // 3) GET anterior (iniciado antes da RPC incerta) finalmente chega com rev 6 -> deve ser descartado!
+  t.getCalls[0].resolve({ data: { data: cloudState({ studyEvents: [{ id: 'ev-b', title: 'B' }] }), revision: 6, updated_at: '2026-12-27T10:10:00Z' }, error: null });
+  assert.equal(await oldLoad, false);
+  await tick(); await tick();
+
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true, 'GET anterior não pode rebaixar manualOnly');
+  assert.equal(t.c.pendingSyncConflict?.canResolve, false, 'GET anterior não pode servir como confirmação pós-RPC incerta');
+  assert.equal(t.rpcCalls.length, 1, 'nenhum auto-merge pode disparar a partir de GET obsoleto');
+
+  // 4) Nova consulta posterior (loadFromCloud) deve abrir um NOVO GET (sem reusar o anterior) e manter manualOnly=true
+  const freshLoad = t.c.loadFromCloud();
+  await tick();
+  assert.equal(t.getCalls.length, 2, 'nova consulta deve executar GET fresco na nova época');
+  t.getCalls[1].resolve({ data: { data: cloudState({ studyEvents: [{ id: 'ev-b', title: 'B' }] }), revision: 6, updated_at: '2026-12-27T10:11:00Z' }, error: null });
+  await freshLoad;
+  await tick(); await tick();
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true, 'consulta fresca posterior deve preservar manualOnly');
+  assert.equal(t.c.pendingSyncConflict?.canResolve, true);
+  assert.equal(t.c.pendingSyncConflict?.remoteRevision, 6);
+  assert.equal(t.rpcCalls.length, 1, 'consulta fresca posterior com manualOnly não pode disparar auto-merge');
+});
+
+test('R-03: loadFromCloud iniciado antes de resolveSyncConflict com sucesso ou stale não regride revisão nem sobrescreve conflito', async () => {
+  // 1) Sucesso (ok:true -> rev 6) + GET anterior retornando rev 5 obsoleta
+  const t1 = setup({ includeCloudLoad: true });
+  const oldLoad1 = t1.c.loadFromCloud();
+  await tick();
+  const res1 = t1.c.resolveSyncConflict('device');
+  await tick();
+  t1.rpcCalls[0].resolve({ data: [{ ok: true, stale: false, revision: 6, latest_data: baseState(), conflict_id: 'cid-ok' }], error: null });
+  await res1;
+  assert.equal(t1.c.stateRevision, 6);
+  assert.equal(t1.c.pendingSyncConflict, null);
+  assert.equal(t1.c.cloudReady, true);
+
+  t1.getCalls[0].resolve({ data: { data: cloudState(), revision: 5, updated_at: '2026-12-27T10:00:00Z' }, error: null });
+  assert.equal(await oldLoad1, false);
+  assert.equal(t1.c.stateRevision, 6, 'GET anterior não pode regredir revisão confirmada');
+  assert.equal(t1.c.pendingSyncConflict, null, 'GET anterior não pode reabrir conflito resolvido');
+  assert.equal(t1.c.cloudReady, true);
+
+  // 2) Stale (servidor já em rev 7) + GET anterior retornando rev 5 ou erro de rede
+  const t2 = setup({ includeCloudLoad: true, manualOnly: true });
+  const oldLoad2 = t2.c.loadFromCloud();
+  await tick();
+  const res2 = t2.c.resolveSyncConflict('device');
+  await tick();
+  t2.rpcCalls[0].resolve({ data: [{ ok: false, stale: true, revision: 7, latest_data: cloudState({ studyEvents: [{ id: 'rev7' }] }), conflict_id: null }], error: null });
+  await res2;
+  assert.equal(t2.c.pendingSyncConflict?.remoteRevision, 7);
+  assert.equal(t2.c.pendingSyncConflict?.manualOnly, true);
+
+  t2.getCalls[0].reject(new TypeError('old network error'));
+  assert.equal(await oldLoad2, false);
+  assert.equal(t2.c.pendingSyncConflict?.remoteRevision, 7, 'erro de GET anterior não pode sobrescrever comparação mais nova');
+  assert.equal(t2.c.pendingSyncConflict?.canResolve, true);
+  assert.equal(t2.c.pendingSyncConflict?.manualOnly, true);
+});
+
+test('R-03: retryPendingSyncConflict iniciado ANTES de resolveSyncConflict incerto é descartado e não trava nova consulta', async () => {
+  const base = baseState({ studyEvents: [], srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true } });
+  const t = setup({ manualOnly: false, confirmedBase: base });
+  t.c.db = baseState({ studyEvents: [{ id: 'ev-a', title: 'A' }], srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true } });
+  t.c.pendingSyncConflict.remoteData = cloudState({ studyEvents: [{ id: 'ev-b', title: 'B' }], srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true } });
+
+  // 1) Refresh iniciado antes de resolveSyncConflict (capturando manualOnly=false)
+  const oldRefresh = t.c.retryPendingSyncConflict();
+  await tick();
+  assert.equal(t.getCalls.length, 1);
+
+  // 2) resolveSyncConflict envia RPC e perde a resposta -> manualOnly=true, canResolve=false
+  const res = t.c.resolveSyncConflict('device');
+  await tick();
+  assert.equal(t.rpcCalls.length, 1);
+  t.rpcCalls[0].reject(new TypeError('Failed to fetch'));
+  await res;
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict?.canResolve, false);
+
+  // 3) Enquanto o refresh obsoleto ainda está pendurado, um NOVO retryPendingSyncConflict não pode ficar bloqueado
+  const freshRefresh = t.c.retryPendingSyncConflict();
+  await tick();
+  assert.equal(t.getCalls.length, 2, 'refresh anterior invalidado não pode travar nova consulta');
+
+  // 4) Resposta do refresh anterior (rev 6) chega antes da nova -> deve ser descartada sem rebaixar manualOnly nem auto-merge!
+  t.getCalls[0].resolve({ data: { data: cloudState({ studyEvents: [{ id: 'ev-b', title: 'B' }] }), revision: 6, updated_at: '2026-12-27T10:10:00Z' }, error: null });
+  assert.equal(await oldRefresh, false);
+  await tick(); await tick();
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict?.canResolve, false);
+  assert.equal(t.rpcCalls.length, 1, 'refresh obsoleto não pode disparar auto-merge');
+
+  // 5) Resposta do refresh novo chega -> atualiza comparação preservando manualOnly=true e sem auto-merge
+  t.getCalls[1].resolve({ data: { data: cloudState({ studyEvents: [{ id: 'ev-b', title: 'B' }] }), revision: 6, updated_at: '2026-12-27T10:11:00Z' }, error: null });
+  assert.equal(await freshRefresh, true);
+  await tick(); await tick();
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict?.canResolve, true);
+  assert.equal(t.c.pendingSyncConflict?.remoteRevision, 6);
+  assert.equal(t.rpcCalls.length, 1, 'refresh novo sobre conflito manualOnly não pode disparar auto-merge');
 });
 
 test('R-03 + A-14 + R-01: reabertura com resolutionPending no cache exige comparação manual sem push nem auto-merge', async () => {
