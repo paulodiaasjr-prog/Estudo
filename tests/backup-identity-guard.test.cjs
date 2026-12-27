@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
-const start = html.indexOf("      const bfi = $('backupFileInput');");
+const start = html.indexOf('      const validateBackup =');
 const end = html.indexOf('      // Keyboard Shortcuts', start);
 function setup() {
   const handlers = {};
@@ -51,9 +51,19 @@ test('same identity with changed auth generation cannot apply selected backup',a
 test('valid replacement and wipe remain available',async()=>{
   const t=setup(); const pending=t.handlers.btnImportBackupReplace();
   t.confirm(); await pending;
-  await t.handlers.backupFileInput({target:{files:[{text:async()=>'{}'}]}});
+  await t.handlers.backupFileInput({target:{files:[{text:async()=>'{"history":[],"activeExam":null}'}]}});
   assert.deepEqual(t.counts(),[1,1,1]);
   const wipe=t.handlers.btnWipeAll(); t.confirm(); await wipe;
   assert.equal(t.ctx.db.history.length,0);
   assert.deepEqual(t.counts(),[1,1,2]);
+});
+
+test('invalid replacement envelopes never apply or persist',async()=>{
+  for (const payload of ['{}','[]','{"history":[]}','{"history":[],"activeExam":null,"studyEvents":{}}','{"schemaVersion":99,"history":[],"activeExam":null}']) {
+    const t=setup(); const pending=t.handlers.btnImportBackupReplace();
+    t.confirm(); await pending;
+    await t.handlers.backupFileInput({target:{files:[{text:async()=>payload}]}});
+    assert.deepEqual(t.counts(),[1,0,0]);
+    assert.equal(t.ctx.db.history[0].id,'keep');
+  }
 });
