@@ -150,3 +150,33 @@ A ordem pode ser ajustada apenas quando uma dependência técnica exigir; qualqu
 A Etapa 5 só será considerada concluída quando todas as frentes tiverem evidências registradas, falhas críticas estiverem corrigidas ou formalmente bloquearem a liberação, e o responsável pelo projeto aprovar a promoção.
 
 A conclusão desta etapa não autoriza, por si só, merge do PR #10, alteração da branch `main` ou implantação em produção.
+
+### Segunda rodada — suite E2E preparada (2026-12-27)
+
+- Dependência de teste fixada em `@playwright/test@1.66.1`; runtime de teste permanece separado do frontend estático.
+- `playwright.config.cjs` configura Chromium headless, um worker, execução serial, trace e screenshot em falha.
+- `tests/e2e/sync-conflict.spec.cjs` contém dois cenários: “Manter esta versão” e “Manter versão da nuvem”, usando dois BrowserContexts independentes e alternância offline real por `BrowserContext.setOffline()`.
+- Os cenários alteram somente o preset SRS da conta exclusiva de QA e tentam restaurar o valor inicial ao final.
+- A URL de destino é validada: exige HTTPS em domínio `workers.dev` e rejeita o host de produção `estudo.*`.
+- O job `sync-e2e-conflict` do GitHub Actions só é ativado quando a variável `ESTUDO_E2E_ENABLED=true`; ele exige URL de preview, dois segredos de credenciais e autorização explícita de escrita.
+- A execução base mais recente, no commit `a48acdcfe1ecf42554fcf75fc2ee4737bb6b746c`, passou com **19/19 testes estáticos/unitários**; o job E2E foi **skipped** por ainda não haver configuração protegida de execução.
+- Execução CI: https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52098338792.
+- Prévia Cloudflare emitida para o commit `ed04f13`: https://a6830d1e-estudo.paulo-diaas-jr.workers.dev. O código de aplicação do módulo de sincronização já está incluído nessa prévia; os commits posteriores desta rodada acrescentaram principalmente infraestrutura e testes.
+
+#### Habilitação controlada do E2E
+
+No repositório GitHub, em **Settings → Secrets and variables → Actions**, configurar:
+
+**Variables**
+- `ESTUDO_E2E_ENABLED=true`
+- `ESTUDO_E2E_URL=https://<preview-workers-dev>`
+- `ESTUDO_E2E_ALLOW_WRITES=true`
+
+**Secrets**
+- `ESTUDO_E2E_EMAIL`: usuário de uma conta exclusiva para automação.
+- `ESTUDO_E2E_PASSWORD`: senha dessa conta, cadastrada diretamente como segredo; não compartilhar no chat.
+
+A conta deve ser reservada aos testes automatizados. O teste altera o preset de revisão e cria snapshots históricos, ainda que restaure o preset inicial no final. Não utilizar contas de estudantes reais nem o domínio de produção.
+
+**Estado:** 5.1 tem pipeline base aprovada; 5.2 tem os cenários Playwright preparados e aguarda a configuração dos segredos/variáveis para execução real. A suite E2E não deve ser declarada aprovada antes do job concluir sem skips.
+
