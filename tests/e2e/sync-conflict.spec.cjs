@@ -3,6 +3,7 @@ const { test, expect } = require('@playwright/test');
 const baseUrl = process.env.ESTUDO_E2E_URL || '';
 const email = process.env.ESTUDO_E2E_EMAIL || '';
 const password = process.env.ESTUDO_E2E_PASSWORD || '';
+const localQA = process.env.ESTUDO_E2E_LOCAL === 'true';
 const writesAllowed = process.env.ESTUDO_E2E_ALLOW_WRITES === 'true';
 
 test.skip(
@@ -23,8 +24,16 @@ function check(ok, message) {
 }
 
 async function login(page) {
-  check(/^https:\/\/[a-f0-9]{8}-estudo\.paulo-diaas-jr\.workers\.dev\/?$/.test(baseUrl), 'Preview inválido');
+  check((localQA && baseUrl === 'http://127.0.0.1:4173') || (!localQA && /^https:\/\/[a-f0-9]{8}-estudo\.paulo-diaas-jr\.workers\.dev\/?$/.test(baseUrl)), 'Preview inválido');
   const root = new URL(baseUrl).origin;
+  if (localQA) {
+    check(readFileSync(__dirname + '/../../public/config.js', 'utf8').includes('http://127.0.0.1:54321'), 'Configuração QA não local');
+    await page.route('**/*', route => {
+      const u = new URL(route.request().url());
+      return u.hostname === '127.0.0.1' || u.hostname === 'cdn.jsdelivr.net'
+        ? route.continue() : route.abort();
+    });
+  }
   const assets = ['config.js', 'sync-core.js'].map(name =>
     page.waitForResponse(root + '/' + name));
   const html = await page.goto(root, { waitUntil: 'domcontentloaded' });
