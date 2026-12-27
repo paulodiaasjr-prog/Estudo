@@ -11,7 +11,7 @@ const handler = html.slice(start, end + '\n        }'.length);
 function run(selected, items, limit) {
   const calls = [];
   const today = '2026-12-27';
-  vm.runInNewContext(handler, {
+  vm.runInNewContext('(function () {\n' + handler + '\n})()', {
     e: { target: { closest: () => true } },
     Date: { now: () => 123 },
     calendarSelectedKey: selected,
