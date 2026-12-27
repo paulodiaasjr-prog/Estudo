@@ -3202,6 +3202,22 @@
       };
     }
 
+    // A importação não deve reverter registros mais recentes nem somar contagens de backups repetidos.
+    function mergeBackupBankStudy(current, incoming) {
+      const result = {};
+      for (const kind of ['favorites', 'review', 'consulted', 'errorArchive']) {
+        const merged = { ...current[kind] };
+        for (const [key, item] of Object.entries(incoming[kind] || {})) {
+          if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
+          const previous = Object.hasOwn(merged, key) ? merged[key] : null;
+          const field = kind === 'consulted' ? 'lastConsultedAt' : 'updatedAt';
+          if (!previous || Number(item[field]) > Number(previous[field])) merged[key] = item;
+        }
+        result[kind] = merged;
+      }
+      return result;
+    }
+
     function bankStudyQuestionKey(q) {
       if (q && q.bankId) return String(q.bankId);
       const raw = `${normalizeOriginName(q && (q.origin || q.material))}::${normalizeKey(q && q.enunciado)}`;
@@ -7549,7 +7565,7 @@
             }
 
             const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
-            ['favorites','review','consulted'].forEach(kind => { db.bankStudy[kind] = { ...db.bankStudy[kind], ...importedBankStudy[kind] }; });
+            db.bankStudy = mergeBackupBankStudy(db.bankStudy, importedBankStudy);
             // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
             db.history.sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')));
           }
