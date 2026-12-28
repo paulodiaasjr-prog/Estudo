@@ -1027,7 +1027,8 @@ test('Autenticação: logout durante gravação pendente por debounce realiza fl
 test('Autenticação (duas identidades): transição A -> B com RPC atrasada e quota bloqueia escrita cruzada e isola contas (R-04/R-09)', async ({browser}) => {
   test.skip(!localQA, 'Transição entre duas identidades sintéticas reservada à stack descartável.');
   const userB = await createDisposableUser();
-  const a = await browser.newPage();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
   const aVerify = await browser.newPage();
   const bVerify = await browser.newPage();
   const markerA1 = 'QA-R04-A1-' + randomUUID();
@@ -1185,7 +1186,8 @@ test('Autenticação (duas identidades): transição A -> B com RPC atrasada e q
 
 test('Autenticação e persistência: recuperação após 401/JWT via TOKEN_REFRESHED e preservação de edição pós-aceite no logout (R-04/R-09)', async ({browser}) => {
   test.skip(!localQA, 'Recuperação 401/TOKEN_REFRESHED e edição pós-aceite no logout reservadas à stack descartável.');
-  const a = await browser.newPage();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
   const b = await browser.newPage();
   const marker401 = 'QA-R09-401-' + randomUUID();
   const markerPending = 'QA-R04-PEND-' + randomUUID();
