@@ -4591,7 +4591,12 @@
     }
 
     async function flushPendingPersistence() {
-      const ownerId = activeUser?.id || null;
+      // Eventos de ciclo de vida podem ocorrer antes de a conta terminar de
+      // carregar (ou enquanto a tela de recuperação mantém db vazio). Não
+      // sobrescrever o cache pessoal com esse estado transitório. A própria
+      // hidratação cuida da leitura, reconciliação e persistência do progresso.
+      if (!activeUser || authMode === 'recovery' || hydratedUserId !== activeUser.id) return;
+      const ownerId = activeUser.id;
       const generation = authGeneration;
       clearTimeout(localDebounceTimer);
       localDebounceTimer = null;

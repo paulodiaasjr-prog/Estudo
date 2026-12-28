@@ -985,3 +985,36 @@ test('R-04 (D7): INITIAL_SESSION(null) tardio de getSession() não pode abortar 
 });
 
 
+
+test('R-04/R-09 D8: pagehide/visibilitychange durante primeira hidratação não sobrescreve cache pendente', async () => {
+  const t = setup({includeAuth:true,includeCloudLoad:true,userId:null});
+  const cache = {__estudoCache:true,revision:3,pending:true,restorePending:true,
+    data:makeState([{id:'offline-progress-A'}],999),
+    syncConflict:{remoteData:{},remoteRevision:4,manualOnly:true},savedAt:'2026-12-27T10:00:00Z'};
+  t.storage.set(t.c.STORAGE_KEY+':user-a',JSON.stringify(cache));
+  const login=t.c.handleAuthSession({user:{id:'user-a'}},'SIGNED_IN');
+  await tick();
+  assert.equal(t.getCalls.length,1);
+  assert.equal(t.c.hydratedUserId,null);
+  await t.c.flushPendingPersistence();
+  const after=t.readKey('user-a');
+  const out=t.c.handleAuthSession(null,'SIGNED_OUT');
+  t.getCalls[0].resolve({data:null,error:null});
+  await login;
+  await out;
+  assert.deepEqual(after,cache,'evento pagehide/visibilitychange não pode gravar memória ainda vazia sobre progresso pendente');
+  assert.deepEqual(t.readKey('user-a'),cache,'cache pendente deve sobreviver também ao SIGNED_OUT');
+});
+
+test('R-04/R-09 D8: pagehide/visibilitychange durante PASSWORD_RECOVERY mantém cache pendente', async () => {
+  const t=setup({includeAuth:true,includeCloudLoad:true});
+  t.c.setAuthMode=m=>{t.c.authMode=m};
+  t.c.db.studyEvents.push({id:'pending-before-password-reset'});
+  t.c.persistDb(false);
+  await t.c.handleAuthSession({user:{id:'user-a'}},'PASSWORD_RECOVERY');
+  const before=t.readKey('user-a');
+  assert.equal(before.pending,true);
+  assert.equal(t.c.authMode,'recovery');
+  await t.c.flushPendingPersistence();
+  assert.deepEqual(t.readKey('user-a'),before,'sair da aba durante recuperação não pode sobrescrever snapshot pendente');
+});
