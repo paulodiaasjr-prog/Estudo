@@ -1018,3 +1018,113 @@ test('R-04/R-09 D8: pagehide/visibilitychange durante PASSWORD_RECOVERY mantém 
   await t.c.flushPendingPersistence();
   assert.deepEqual(t.readKey('user-a'),before,'sair da aba durante recuperação não pode sobrescrever snapshot pendente');
 });
+
+test('R-04/R-09 D8b: evento online durante PASSWORD_RECOVERY não dispara sync/admin/modal, preserva cache incerto e restaura modo após USER_UPDATED', async () => {
+  const t = setup({ includeAuth: true, includeCloudLoad: true, userId: null });
+  t.c.setAuthMode = (m) => { t.c.authMode = m; };
+  let onlineHandler = null;
+  let adminCalls = 0;
+  let libraryCalls = 0;
+  t.c.adminStatusConfirmed = false;
+  t.c.loadAdminStatus = async () => { adminCalls++; return false; };
+  t.c.loadLibrary = async () => { libraryCalls++; return []; };
+  t.c.window = { addEventListener: (ev, fn) => { if (ev === 'online') onlineHandler = fn; } };
+  vm.runInContext(
+    slice("    window.addEventListener('pagehide', flushPendingPersistence);", '    function applyTheme(')
+      .replace("    window.addEventListener('pagehide', flushPendingPersistence);\n", ''),
+    t.c
+  );
+  assert.equal(typeof onlineHandler, 'function');
+
+  // Cache local pré-existente com pendência + operação incerta (restorePending + manualOnly)
+  const cachedBefore = {
+    __estudoCache: true,
+    revision: 5,
+    pending: true,
+    restorePending: true,
+    data: makeState([{ id: 'recovery-uncertain-event', title: 'Pendente em recovery' }], 500),
+    syncConflict: { remoteData: {}, remoteRevision: 6, manualOnly: true },
+    savedAt: '2026-12-27T10:00:00Z'
+  };
+  t.storage.set(t.c.STORAGE_KEY + ':user-a', JSON.stringify(cachedBefore));
+
+  // Entra em PASSWORD_RECOVERY
+  await t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'PASSWORD_RECOVERY');
+  assert.equal(t.c.authMode, 'recovery');
+  assert.equal(t.c.hydratedUserId, null);
+
+  // Evento online durante PASSWORD_RECOVERY não pode contornar D8 (sem GET, push, biblioteca, admin nem modal)
+  const onlineDuringRecovery = onlineHandler();
+  await tick(); await tick();
+  assert.equal(t.getCalls.length, 0, 'evento online durante PASSWORD_RECOVERY não deve disparar loadFromCloud');
+  assert.equal(t.rpcCalls.length, 0, 'evento online durante PASSWORD_RECOVERY não deve disparar RPCs');
+  assert.equal(libraryCalls, 0, 'evento online durante PASSWORD_RECOVERY não deve carregar biblioteca');
+  assert.equal(adminCalls, 0, 'evento online durante PASSWORD_RECOVERY não deve consultar is_estudo_admin');
+  assert.equal(t.log.conflicts.length, 0, 'evento online durante PASSWORD_RECOVERY não deve abrir conflito');
+  assert.deepEqual(t.readKey('user-a'), cachedBefore, 'cache pendente/incerto deve permanecer intacto durante PASSWORD_RECOVERY');
+  await onlineDuringRecovery;
+
+  // Após USER_UPDATED (definição da nova senha), sai do modo recovery e reidrata preservando manualOnly
+  const upd = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'USER_UPDATED');
+  await tick(); await tick();
+  assert.equal(t.getCalls.length, 1);
+  t.getCalls[0].resolve({
+    data: { data: makeState([{ id: 'remote-v6' }], 600), revision: 6, updated_at: '2026-12-27T11:00:00Z' },
+    error: null
+  });
+  await upd;
+  assert.equal(t.c.authMode, 'login', 'USER_UPDATED após PASSWORD_RECOVERY deve sair do modo recovery');
+  assert.equal(t.c.hydratedUserId, 'user-a');
+  assert.equal(t.rpcCalls.length, 0, 'restauração incerta (manualOnly) jamais pode disparar push/merge automático após recovery');
+  assert.equal(t.log.conflicts.length, 1);
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true, 'conflito manual deve ser preservado após recovery');
+});
+
+test('R-04/R-09 D8b: evento online durante carregamento inicial (pré-hidratação) não dispara consultas fora de ordem nem altera cache', async () => {
+  const t = setup({ includeAuth: true, includeCloudLoad: true, userId: null });
+  let onlineHandler = null;
+  let adminCalls = 0;
+  let libraryCalls = 0;
+  t.c.adminStatusConfirmed = false;
+  t.c.loadAdminStatus = async () => { adminCalls++; return false; };
+  t.c.loadLibrary = async () => { libraryCalls++; return []; };
+  t.c.window = { addEventListener: (ev, fn) => { if (ev === 'online') onlineHandler = fn; } };
+  vm.runInContext(
+    slice("    window.addEventListener('pagehide', flushPendingPersistence);", '    function applyTheme(')
+      .replace("    window.addEventListener('pagehide', flushPendingPersistence);\n", ''),
+    t.c
+  );
+
+  const cachedBefore = {
+    __estudoCache: true,
+    revision: 3,
+    pending: true,
+    resolutionPending: true,
+    data: makeState([{ id: 'pre-hydrate-pending' }], 400),
+    syncConflict: { remoteData: {}, remoteRevision: 4, manualOnly: true },
+    savedAt: '2026-12-27T10:00:00Z'
+  };
+  t.storage.set(t.c.STORAGE_KEY + ':user-a', JSON.stringify(cachedBefore));
+
+  const login = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'SIGNED_IN');
+  await tick();
+  assert.equal(t.getCalls.length, 1);
+  assert.equal(t.c.hydratedUserId, null);
+
+  // Evento online enquanto GET inicial ainda está em voo (pré-hidratação)
+  const onlinePreHydration = onlineHandler();
+  await tick();
+  assert.equal(adminCalls, 0, 'online antes da hidratação inicial não deve disparar is_estudo_admin paralelo');
+  assert.equal(libraryCalls, 0, 'online antes da hidratação inicial não deve disparar loadLibrary fora de ordem');
+  assert.deepEqual(t.readKey('user-a'), cachedBefore, 'cache pendente/incerto deve permanecer intacto antes da hidratação');
+
+  t.getCalls[0].resolve({
+    data: { data: makeState([{ id: 'remote-v4' }], 450), revision: 4, updated_at: '2026-12-27T11:00:00Z' },
+    error: null
+  });
+  await Promise.all([login, onlinePreHydration]);
+  assert.equal(t.c.hydratedUserId, 'user-a');
+  assert.equal(t.log.conflicts.length, 1);
+  assert.equal(t.c.pendingSyncConflict?.manualOnly, true);
+});
+

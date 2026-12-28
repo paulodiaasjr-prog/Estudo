@@ -3598,7 +3598,11 @@
 
     function scheduleCloudLoadRetry() {
       clearTimeout(cloudLoadRetryTimer);
-      cloudLoadRetryTimer = setTimeout(() => loadFromCloud().catch((e) => console.warn('Nova tentativa de sincronização falhou:', e)), 12000);
+      cloudLoadRetryTimer = setTimeout(() => {
+        if (!activeUser || (typeof authMode !== 'undefined' && authMode === 'recovery') ||
+          (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return;
+        loadFromCloud().catch((e) => console.warn('Nova tentativa de sincronização falhou:', e));
+      }, 12000);
     }
 
     function summarizeStudentVersion(snapshot) {
@@ -4630,7 +4634,9 @@
     });
     window.addEventListener('pagehide', flushPendingPersistence);
     function refreshAdminStatusOnReconnect() {
-      if (!supabaseClient || !activeUser || adminStatusConfirmed) return Promise.resolve(false);
+      if (!supabaseClient || !activeUser || adminStatusConfirmed ||
+        (typeof authMode !== 'undefined' && authMode === 'recovery') ||
+        (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return Promise.resolve(false);
       const requestUserId = activeUser.id;
       const generation = authGeneration;
       const key = requestUserId + '|' + generation;
@@ -4655,6 +4661,11 @@
     }
 
     async function handleOnlineReconnect() {
+      // Eventos de reconexão não podem contornar a tela de recuperação de senha
+      // nem disparar consultas fora de ordem antes da conclusão da hidratação inicial.
+      if (!activeUser ||
+        (typeof authMode !== 'undefined' && authMode === 'recovery') ||
+        (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return;
       // Reconfirma permissões administrativas em segundo plano sem bloquear a sincronização pessoal.
       void refreshAdminStatusOnReconnect();
       if (cloudStale && pendingSyncConflict) {
@@ -4993,6 +5004,10 @@
       if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && authMode !== 'recovery') {
         activeUser = user;
         return true;
+      }
+      if (typeof authMode !== 'undefined' && authMode === 'recovery') {
+        if (typeof setAuthMode === 'function') setAuthMode('login');
+        else authMode = 'login';
       }
       if (!activeUser || activeUser.id !== user.id) resetStudentStateInMemory();
       activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
