@@ -2904,6 +2904,7 @@
     let pendingSyncConflict = null; // preserva o snapshot remoto e a revisão para escolha explícita
     let restoreOperation = null;
     let conflictResolutionOperation = null;
+    let pendingManualSyncIntent = null; // 'replace' | 'wipe' — exige escolha explícita em conflito/incerteza
     let versionHistoryRequest = 0;
     let saveInFlight = false;
     let saveInFlightPromise = null;
@@ -3474,17 +3475,45 @@
       return candidate;
     }
 
-    function commitBackupCandidate(candidate) {
+    function commitBackupCandidate(candidate, options = {}) {
       // A atualização atômica do item de cache precisa funcionar antes da troca de estado.
-      if (!userStorageKey) throw new Error('Cache da conta indisponível.');
+      if (!activeUser || !userStorageKey || (typeof STORAGE_KEY !== 'undefined' && userStorageKey !== STORAGE_KEY + ':' + activeUser.id)) {
+        throw new Error('Cache da conta indisponível.');
+      }
+      const requestedIntent = options && typeof options.manualSyncIntent === 'string' && options.manualSyncIntent
+        ? options.manualSyncIntent : null;
+      const existingIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
+        ? pendingManualSyncIntent : null;
+      const manualSyncIntent = requestedIntent || existingIntent || null;
       localStorage.setItem(userStorageKey, JSON.stringify({
-        __estudoCache: true, revision: stateRevision, pending: true,
-        data: serializeStudentState(candidate), syncConflict: null, savedAt: new Date().toISOString()
+        __estudoCache: true,
+        revision: stateRevision,
+        pending: true,
+        ...(manualSyncIntent ? { manualSyncIntent } : {}),
+        data: serializeStudentState(candidate),
+        syncConflict: null,
+        savedAt: new Date().toISOString()
       }));
+      if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(userStorageKey);
+      clearTimeout(localDebounceTimer);
+      localDebounceTimer = null;
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = null;
+      if (typeof retryTimer !== 'undefined') {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (options?.stopActiveTimer || requestedIntent) {
+        if (typeof stopTimer === 'function') stopTimer();
+        if (typeof timerPaused !== 'undefined') timerPaused = false;
+      }
+      if (manualSyncIntent) {
+        if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = manualSyncIntent;
+        if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+      }
       db = candidate;
       hasPendingCloudSync = true;
-      clearTimeout(localDebounceTimer);
-      clearTimeout(saveDebounceTimer);
+      if (typeof cloudSyncFailed !== 'undefined') cloudSyncFailed = false;
     }
 
     function serializeStudentState(source = db) {
@@ -3536,13 +3565,16 @@
       const restorePending = restoreOperation?.phase === 'rpc' && restoreOperation.ownerId === activeUser.id;
       const resolutionPending = typeof conflictResolutionOperation !== 'undefined' &&
         conflictResolutionOperation?.phase === 'rpc' && conflictResolutionOperation.ownerId === activeUser.id;
-      const hasUnconfirmedState = Boolean(hasPendingCloudSync || restorePending || resolutionPending || pendingSyncConflict);
+      const manualSyncIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
+        ? pendingManualSyncIntent : null;
+      const hasUnconfirmedState = Boolean(hasPendingCloudSync || restorePending || resolutionPending || manualSyncIntent || pendingSyncConflict);
       const snapshot = JSON.stringify({
           __estudoCache: true,
           revision: stateRevision,
-          pending: Boolean(hasPendingCloudSync || restorePending || resolutionPending),
+          pending: Boolean(hasPendingCloudSync || restorePending || resolutionPending || manualSyncIntent),
           ...(restorePending ? { restorePending: true } : {}),
           ...(resolutionPending ? { resolutionPending: true } : {}),
+          ...(manualSyncIntent ? { manualSyncIntent } : {}),
           data: serializeStudentState(),
           syncConflict: pendingSyncConflict ? {
             remoteData: pendingSyncConflict.remoteData || {},
@@ -3681,6 +3713,9 @@
 
     function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true, manualOnly = false) {
       $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+      const deliberateIntent = typeof pendingManualSyncIntent !== 'undefined' ? pendingManualSyncIntent : null;
+      const effectiveManualOnly = Boolean(manualOnly || deliberateIntent);
+      if (effectiveManualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
       pendingSyncConflict = {
         remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
         remoteRevision: Number(remoteRevision) || 0,
@@ -3688,7 +3723,7 @@
         localRevision: Number(localRevision) || 0,
         detectedAt: new Date().toISOString(),
         canResolve: Boolean(canResolve),
-        manualOnly: Boolean(manualOnly)
+        manualOnly: effectiveManualOnly
       };
       stateRevision = Number(localRevision) || 0;
       hasPendingCloudSync = true;
@@ -3696,16 +3731,28 @@
       cloudReady = false;
       cloudSyncFailed = !canResolve;
       const cacheSaved = writeLocalNow();
-      $('syncConflictDescription').textContent = manualOnly
-        ? (cacheSaved
-          ? 'A restauração não pôde ser concluída sem uma nova comparação. Seu progresso local foi preservado. Confira as duas versões antes de escolher.'
-          : 'A restauração não pôde ser concluída sem uma nova comparação e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.')
-        : 'A mesma conta foi modificada em mais de um dispositivo. O ESTUDO preservará as duas versões no histórico e combinará automaticamente alterações independentes quando a base for comprovada.';
+      if (effectiveManualOnly) {
+        if (deliberateIntent === 'replace') {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'A substituição por backup encontrou uma alteração concorrente ou resultado incerto na nuvem. Nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
+            : 'A substituição por backup encontrou uma alteração concorrente ou resultado incerto e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        } else if (deliberateIntent === 'wipe') {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto na nuvem. Nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
+            : 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        } else {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'A restauração não pôde ser concluída sem uma nova comparação. Seu progresso local foi preservado. Confira as duas versões antes de escolher.'
+            : 'A restauração não pôde ser concluída sem uma nova comparação e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        }
+      } else {
+        $('syncConflictDescription').textContent = 'A mesma conta foi modificada em mais de um dispositivo. O ESTUDO preservará as duas versões no histórico e combinará automaticamente alterações independentes quando a base for comprovada.';
+      }
       setSyncPill('error', cacheSaved
         ? (canResolve ? 'Conflito — comparando versões' : 'Conflito — aguardando conexão')
         : (canResolve ? 'Conflito — cache local não atualizado' : 'Conflito — aguardando conexão (cache não salvo)'));
       showSyncConflictModal(canResolve && navigator.onLine);
-      if (canResolve && navigator.onLine && !manualOnly) Promise.resolve().then(attemptAutomaticSyncMerge);
+      if (canResolve && navigator.onLine && !effectiveManualOnly) Promise.resolve().then(attemptAutomaticSyncMerge);
     }
 
     async function retryPendingSyncConflict() {
@@ -3747,12 +3794,14 @@
         if (!isCurrentRefresh()) return false;
         if (error) throw error;
         if (!remote) throw new Error('A versão remota da conta não está disponível para comparação.');
-        const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly);
+        const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly ||
+          (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent));
         registerSyncConflict(remote.data || {}, Number(remote.revision) || 0, remote.updated_at || null, localRevision, true, manualOnly);
         return true;
       } catch (err) {
         if (isCurrentRefresh()) {
-          const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly);
+          const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly ||
+            (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent));
           pendingSyncConflict = { ...pendingSyncConflict, canResolve: false, manualOnly };
           hasPendingCloudSync = true;
           cloudStale = true;
@@ -3780,7 +3829,8 @@
 
     async function attemptAutomaticSyncMerge() {
       const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
-      if (syncConflictMergeInFlight || resolving || (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !activeUser || !navigator.onLine || !cloudStale) return;
+      const hasManualIntent = typeof pendingManualSyncIntent !== 'undefined' && Boolean(pendingManualSyncIntent);
+      if (syncConflictMergeInFlight || resolving || hasManualIntent || (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !activeUser || !navigator.onLine || !cloudStale) return;
       const ownerId = activeUser.id;
       const generation = authGeneration;
       const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
@@ -3794,6 +3844,7 @@
           (Number(globalThis.__estudoSyncEpoch) || 0) !== requestEpoch ||
           pendingSyncConflict !== conflict ||
           (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) ||
+          (typeof pendingManualSyncIntent !== 'undefined' && Boolean(pendingManualSyncIntent)) ||
           (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !navigator.onLine || !cloudStale) return;
         const localSnapshot = JSON.parse(JSON.stringify(serializeStudentState()));
         const merge = mergeIndependentStudentVersions(localSnapshot, conflict.remoteData || {});
@@ -3863,7 +3914,7 @@
           return false;
         }
         conflict = pendingSyncConflict;
-        if (rpcChoice === 'merged' && conflict.manualOnly) {
+        if (rpcChoice === 'merged' && (conflict.manualOnly || (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent))) {
           releaseLock();
           return false;
         }
@@ -3946,7 +3997,7 @@
               new Date().toISOString(),
               localRevision,
               true,
-              Boolean(conflict.manualOnly || localChangedDuringRpc)
+              Boolean(conflict.manualOnly || localChangedDuringRpc || (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent))
             );
             showToast('A nuvem recebeu outra alteração. Atualizamos a comparação para você decidir novamente.');
             return false;
@@ -3977,6 +4028,7 @@
         invalidatePendingReads();
         applyLoadedDb(finalState);
         stateRevision = newRevision;
+        if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
         rememberConfirmedMergeBase(finalState, stateRevision);
         pendingSyncConflict = null;
         hasPendingCloudSync = false;
@@ -4237,6 +4289,11 @@
         const freshCached = options.forceRemote ? null : readUserCache();
         return Boolean(cached?.syncConflict || freshCached?.syncConflict || pendingSyncConflict);
       };
+      const getDeliberateIntentNow = () => {
+        const freshCached = options.forceRemote ? null : readUserCache();
+        return (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
+          freshCached?.manualSyncIntent || cached?.manualSyncIntent || null;
+      };
       // Preserva a memória se houve edição durante o GET ou já existiam alterações locais
       // pendentes/mais recentes em memória antes da consulta (ex.: cache desatualizado por quota).
       const editedDuringLoad = () => db.updatedAt !== startUpdatedAt || JSON.stringify(serializeStudentState()) !== startSnapshot;
@@ -4267,9 +4324,13 @@
         if (error) throw error;
         const uncertainNow = hasUncertainNow();
         const conflictNow = hasConflictNow();
+        const deliberateIntentNow = getDeliberateIntentNow();
         if (preserveMemory()) {
           const remoteRevision = remote ? Number(remote.revision) || 0 : 0;
           hasPendingCloudSync = true;
+          if (typeof pendingManualSyncIntent !== 'undefined' && deliberateIntentNow) {
+            pendingManualSyncIntent = deliberateIntentNow;
+          }
           if (uncertainNow) {
             // A-14 / R-03: restauração ou resolução de resultado incerto nunca autoriza push nem mesclagem automática.
             if (remote) {
@@ -4279,16 +4340,23 @@
               return false;
             }
           } else if (conflictNow || (remote && remoteRevision !== localRevision)) {
+            const manualOnly = Boolean(deliberateIntentNow);
+            if (manualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             if (remote) {
-              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, false);
+              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, manualOnly);
             } else {
-              registerSyncConflict({}, 0, null, localRevision, false, false);
+              registerSyncConflict({}, 0, null, localRevision, false, manualOnly);
               return false;
             }
           } else {
             stateRevision = remote ? remoteRevision : 0;
-            if (remote) rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
-            else rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
+            if (deliberateIntentNow) {
+              if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            } else if (remote) {
+              rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
+            } else {
+              rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
+            }
             cloudStale = false; cloudReady = true; pendingSyncConflict = null;
             writeLocalNow(); await pushStudentState();
           }
@@ -4299,16 +4367,24 @@
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
           if (cached && (uncertainNow || (cached.pending && (conflictNow || Number(cached.revision) !== remoteRevision)))) {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
+            if (deliberateIntentNow && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             applyLoadedDb(cached.data);
             const cachedRevision = Number(cached.revision) || 0;
-            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow));
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow || deliberateIntentNow));
           } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
-            rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
+            if (deliberateIntentNow) {
+              if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            } else {
+              rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
+            }
             applyLoadedDb(cached.data); stateRevision = remoteRevision;
             hasPendingCloudSync = true; cloudStale = false; cloudReady = true;
             pendingSyncConflict = null;
             writeLocalNow(); await pushStudentState();
           } else {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
             applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
             rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
@@ -4323,10 +4399,17 @@
             return false;
           }
           stateRevision = 0; cloudStale = false; cloudReady = true;
-          rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
           if (hasStudentData(initial)) {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = cached?.pending ? deliberateIntentNow : null;
+            if (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) {
+              if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            } else {
+              rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
+            }
             hasPendingCloudSync = true; writeLocalNow(); await pushStudentState();
           } else {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
+            rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
             hasPendingCloudSync = false;
             const cacheSaved = writeLocalNow();
             setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Conta sincronizada' : 'Conta sincronizada — cache local não atualizado');
@@ -4340,6 +4423,10 @@
         console.warn('Falha ao carregar dados da conta:', err);
         const uncertainNow = hasUncertainNow();
         const conflictNow = hasConflictNow();
+        const deliberateIntentNow = getDeliberateIntentNow();
+        if (typeof pendingManualSyncIntent !== 'undefined' && deliberateIntentNow) {
+          pendingManualSyncIntent = deliberateIntentNow;
+        }
         if (preserveMemory()) {
           hasPendingCloudSync = true; cloudReady = false; cloudSyncFailed = true;
           if (uncertainNow || conflictNow) {
@@ -4351,7 +4438,7 @@
               localRevision,
               detectedAt: existing?.detectedAt || new Date().toISOString(),
               canResolve: false,
-              manualOnly: Boolean(uncertainNow)
+              manualOnly: Boolean(uncertainNow || deliberateIntentNow)
             };
             cloudStale = true;
           }
@@ -4372,8 +4459,12 @@
         }
         if (cached && cached.data) {
           applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
-          if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict) rememberConfirmedMergeBase(cached.data, stateRevision);
-          hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
+          if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict && !deliberateIntentNow) {
+            rememberConfirmedMergeBase(cached.data, stateRevision);
+          } else if (deliberateIntentNow && typeof confirmedMergeBase !== 'undefined') {
+            confirmedMergeBase = null;
+          }
+          hasPendingCloudSync = Boolean(cached.pending || deliberateIntentNow); cloudReady = false; cloudSyncFailed = true;
           const isVolatileOnly = Boolean(cached.__volatile);
           loadFromCloud.lastOfflineOutcome = isVolatileOnly ? 'cache_write_failed' : 'preserved';
           if (conflictNow || uncertainNow) {
@@ -4384,7 +4475,7 @@
               localRevision: Number(cached.revision) || 0,
               detectedAt: cached.syncConflict?.detectedAt || new Date().toISOString(),
               canResolve: false,
-              manualOnly: Boolean(uncertainNow)
+              manualOnly: Boolean(uncertainNow || deliberateIntentNow)
             };
             cloudStale = true;
             if (pendingSyncConflict.manualOnly) {
@@ -4491,18 +4582,20 @@
                   .eq('user_id', ownerId)
                   .maybeSingle());
               if (!isCurrentSave()) return;
+              const manualOnly = Boolean(typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent);
               if (remoteError) {
-                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false);
+                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false, manualOnly);
                 console.warn('Não foi possível consultar a versão concorrente:', remoteError);
               } else {
                 registerSyncConflict(remote?.data || {}, Number(remote?.revision ?? result.revision) || 0,
-                  remote?.updated_at || null, localRevision, true);
+                  remote?.updated_at || null, localRevision, true, manualOnly);
               }
               return;
             }
             if (!result || result.ok !== true || !Number.isSafeInteger(Number(result.revision)) || Number(result.revision) !== expectedRevision + 1)
               throw new Error('Resposta inesperada ao salvar os dados.');
             stateRevision = Number(result.revision);
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
             rememberConfirmedMergeBase(payload, stateRevision);
             cloudSyncFailed = false;
             lastSentVersion = sentVersion;
@@ -4744,6 +4837,7 @@
         studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
       currentResultId = null; stateRevision = 0; hydratedUserId = null; confirmedMergeBase = null;
       pendingSyncConflict = null;
+      pendingManualSyncIntent = null;
       restoreOperation = null; conflictResolutionOperation = null; versionHistoryRequest++;
       globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
       if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
@@ -4944,11 +5038,12 @@
       const existingCached = typeof readUserCache === 'function' ? readUserCache() : null;
       const existingHasPending = Boolean(
         existingCached && (existingCached.pending || existingCached.syncConflict ||
-          existingCached.restorePending || existingCached.resolutionPending)
+          existingCached.restorePending || existingCached.resolutionPending || existingCached.manualSyncIntent)
       );
       const hasActiveVolatile = typeof writeLocalNow === 'function' && Boolean(writeLocalNow.volatileCaches?.has(oldStorageKey));
       const pending = Boolean(hasPendingCloudSync || cloudStale ||
         (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict) ||
+        (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
         restoreOperation?.phase === 'rpc' ||
         (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation?.phase === 'rpc') ||
         (typeof localDebounceTimer !== 'undefined' && localDebounceTimer) ||
@@ -8532,23 +8627,53 @@
       const bfi = $('backupFileInput');
       let backupOwner = null;
       const canModifyBackup = () => {
-        if (!activeUser || !cloudReady || cloudStale || pendingSyncConflict || restoreOperation) {
+        const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+        if (!activeUser || !cloudReady || cloudStale || pendingSyncConflict || restoreOperation || resolvingConflict) {
           showToast('Conclua o carregamento ou resolva o conflito de sincronização antes de alterar os dados.');
           return false;
         }
         return true;
       };
-      const captureBackupOwner = () => ({ id: activeUser.id, generation: authGeneration, updatedAt: db.updatedAt, revision: stateRevision });
+      const hasSaveOperationPending = () => Boolean(
+        hasPendingCloudSync ||
+        saveInFlight ||
+        (typeof saveInFlightPromise !== 'undefined' && Boolean(saveInFlightPromise))
+      );
+      const canStartDestructiveBackupOp = () => {
+        if (!canModifyBackup()) return false;
+        if (hasSaveOperationPending()) {
+          showToast('Aguarde a conclusão da sincronização pendente antes de substituir ou apagar os dados.');
+          return false;
+        }
+        return true;
+      };
+      const captureBackupOwner = () => ({
+        id: activeUser.id,
+        generation: authGeneration,
+        updatedAt: db.updatedAt,
+        revision: stateRevision,
+        snapshot: JSON.stringify(serializeStudentState())
+      });
       const isBackupOwner = owner => Boolean(owner && activeUser && owner.id === activeUser.id && owner.generation === authGeneration);
+      const hasBackupStateChanged = owner => Boolean(
+        !owner ||
+        owner.updatedAt !== db.updatedAt ||
+        owner.revision !== stateRevision ||
+        owner.snapshot !== JSON.stringify(serializeStudentState())
+      );
       $('btnImportBackupMerge').addEventListener('click', () => {
         if (!canModifyBackup()) return;
         backupOwner = captureBackupOwner(); backupImportMode = 'merge'; bfi.click();
       });
       $('btnImportBackupReplace').addEventListener('click', async () => {
-        if (!canModifyBackup()) return;
+        if (!canStartDestructiveBackupOp()) return;
         const owner = captureBackupOwner();
         if (!(await showConfirmModal('Restaurar backup', 'Substituir TODOS os dados pessoais atuais pelo arquivo de backup completo? Exporte o progresso atual antes de continuar.', 'Substituir', true))) return;
-        if (!isBackupOwner(owner) || !canModifyBackup()) return;
+        if (!isBackupOwner(owner) || !canStartDestructiveBackupOp()) return;
+        if (hasBackupStateChanged(owner)) {
+          showToast('O progresso mudou durante a confirmação. Revise os dados e tente novamente.');
+          return;
+        }
         backupOwner = owner;
         backupImportMode = 'replace';
         bfi.click();
@@ -8566,10 +8691,11 @@
           if (file.size > 32 * 1024 * 1024) throw new Error('Arquivo de backup muito grande.');
           const parsed = JSON.parse(await file.text());
           if (!isBackupOwner(owner) || !canModifyBackup()) return;
-          if (saveInFlight || (mode === 'replace' && (hasPendingCloudSync || owner.updatedAt !== db.updatedAt || owner.revision !== stateRevision)))
+          const saveRunning = Boolean(saveInFlight || (typeof saveInFlightPromise !== 'undefined' && Boolean(saveInFlightPromise)));
+          if (saveRunning || (mode === 'replace' && (hasPendingCloudSync || hasBackupStateChanged(owner))))
             throw new Error('O progresso mudou ou está sendo sincronizado. Aguarde e selecione o backup novamente.');
           const candidate = buildBackupCandidate(db, parsed, mode);
-          commitBackupCandidate(candidate);
+          commitBackupCandidate(candidate, mode === 'replace' ? { manualSyncIntent: 'replace', stopActiveTimer: true } : {});
         } catch (err) {
           showToast('Backup não aplicado: ' + err.message);
           return;
@@ -8589,14 +8715,30 @@
       });
 
       $('btnWipeAll').addEventListener('click', async () => {
-        if (!canModifyBackup()) return;
+        if (!canStartDestructiveBackupOp()) return;
         const owner = captureBackupOwner();
         if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, as sessões ativas, as revisões, o calendário e os registros pessoais de estudo desta conta? O tema, a configuração do SRS e a biblioteca compartilhada serão preservados.', 'Apagar tudo', true))) return;
-        if (!isBackupOwner(owner) || !canModifyBackup()) return;
-        db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
-        persistDb(true);
-        showView('home');
-        showToast('Os dados pessoais desta conta foram apagados. A biblioteca compartilhada foi preservada.');
+        if (!isBackupOwner(owner) || !canStartDestructiveBackupOp()) return;
+        if (hasBackupStateChanged(owner)) {
+          showToast('Exclusão cancelada: seus dados mudaram durante a confirmação. Revise antes de tentar novamente.');
+          return;
+        }
+        const wipe_db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: Math.max(Date.now(), (db.updatedAt || 0) + 1), srs: {}, srsConfig: db.srsConfig && typeof db.srsConfig === 'object' ? { ...db.srsConfig } : db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
+        try {
+          commitBackupCandidate(wipe_db, { manualSyncIntent: 'wipe', stopActiveTimer: true });
+        } catch (err) {
+          showToast('Exclusão não aplicada: ' + (err.message || 'não foi possível atualizar o cache local.'));
+          return;
+        }
+        try {
+          pushStudentState();
+          updateBankBadge();
+          showView('home');
+          showToast('Os dados pessoais desta conta foram apagados neste dispositivo. A biblioteca compartilhada foi preservada; acompanhe a sincronização no cabeçalho.');
+        } catch (err) {
+          console.warn('Exclusão gravada no cache, falha ao atualizar a interface:', err);
+          showToast('Exclusão salva neste dispositivo. Recarregue para verificar a sincronização.');
+        }
       });
 
       // Keyboard Shortcuts
