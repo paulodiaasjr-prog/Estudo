@@ -2396,12 +2396,13 @@ test('R-08 complementar: dados legados sem ID preservam sessão ativa, duas inte
   const legacyQuestion = (suffix) => ({
     id: 'qa-q-' + suffix,
     origin: 'Material Legado QA',
-    subject: 'Direito Constitucional',
-    statement: 'Questão sintética legada ' + suffix,
-    options: ['A) Opção A', 'B) Opção B', 'C) Opção C', 'D) Opção D'],
-    correct: 'A',
-    explanation: 'Explicação sintética ' + suffix,
-    difficulty: 'Intermediária'
+    topico: 'Direito Constitucional',
+    dificuldade: 'Intermediária',
+    enunciado: 'Questão sintética legada ' + suffix,
+    alternativas: { A: 'Opção A', B: 'Opção B', C: 'Opção C', D: 'Opção D', E: 'Opção E' },
+    gabarito: 'A',
+    pegadinha_fgv: '',
+    comentario: 'Explicação sintética ' + suffix
   });
   const legacyExam = (title, suffix, extra = {}) => ({
     title,

@@ -856,4 +856,10 @@ test('R-08: hidratação de registros legados sem ID preserva sessões interromp
   ctx.rememberConfirmedMergeBase(raw, 4);
   assert.equal(ctx.mergeIndependentStudentVersions(ctx.serializeStudentState(), raw).ok, false,
     'reparação local não prova identidade histórica da base remota');
+  // Idempotência também para registro legado contendo questão inválida convertida em PLACEHOLDER_Q
+  const withInvalidQ = makeBaseState({ activeExam: { title: 'Legado Q inválida', questions: [{ broken: true }], answers: { 0: 'A' } } });
+  ctx.applyLoadedDb(JSON.parse(JSON.stringify(withInvalidQ)));
+  const firstPass = JSON.stringify(ctx.serializeStudentState());
+  ctx.applyLoadedDb(JSON.parse(firstPass));
+  assert.equal(JSON.stringify(ctx.serializeStudentState()), firstPass, 'PLACEHOLDER_Q deve ser idempotente após recarregamento');
 });
