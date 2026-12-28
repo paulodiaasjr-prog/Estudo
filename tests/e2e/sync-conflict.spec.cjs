@@ -2119,7 +2119,7 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
       remoteFinal.data.studyEvents.some(e => e.title === markerInit) &&
       remoteFinal.data.studyEvents.some(e => e.title === markerOffline),
       'Alteração pendente offline não convergiu na rev 2 após abertura degradada e reconexão');
-    console.log('R-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
+    console.log('A-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
   } finally {
     try {
       try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
@@ -2130,8 +2130,208 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
   }
 });
 
+test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não cria pendência fictícia e PASSWORD_RECOVERY em trânsito preserva restorePending', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-11 e R-06 complementar reservada à stack descartável.');
+  const userCase = await createDisposableUser();
+  const newPassword = 'QaR06New!' + randomUUID();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerBase = 'QA-R11-BASE-' + randomUUID();
+  const markerCloud = 'QA-R11-CLOUD-' + randomUUID();
+  const markerLocal = 'QA-R11-LOCAL-' + randomUUID();
+  const restoreFilter = '**/rest/v1/rpc/restore_estudo_state_version';
+  const file = value => ({ name: 'qa-r11-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
+  let releaseRestore1 = () => {};
+  let releaseRestore2 = () => {};
+  let saveCalls = 0;
+  let watchSaves = false;
+  a.on('request', req => {
+    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+  });
+  try {
+    await login(a, userCase);
+    await login(b, userCase);
+    await view(a, 'plan');
+    await add(a, markerBase);
+    await synced(a);
+    const baseA = await cacheFor(a, userCase.id);
+    const baseB = await reload(b, userCase.id);
+    check(baseA.revision === 1 && baseB.revision === 1, 'Base inicial R-11 não sincronizada');
 
+    // Gera snapshots no histórico privado via conflito de substituição resolvido manualmente (rev 3).
+    await view(b, 'plan');
+    await add(b, markerCloud);
+    await synced(b);
+    await view(a, 'backup');
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator('#btnImportBackupReplace').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file({
+      ...baseA.data,
+      studyEvents: [{ id: 'r11-loc-' + randomUUID(), title: markerLocal, date: '2027-06-01', type: 'goal', completed: false, notes: '', createdAt: Date.now() }]
+    }));
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    const rev3 = await cacheFor(a, userCase.id);
+    check(rev3.revision === 3, 'Fixture de histórico para R-11 não atingiu rev 3');
 
+    // Fase A (R-11): retém restore_estudo_state_version, clica em #syncStatus durante a RPC e valida ausência de pendência fictícia.
+    const snaps1 = await versions(a);
+    check(snaps1.length > 0, 'Sem versões preservadas para R-11');
+    let markRestore1Started;
+    const restore1Started = new Promise(r => { markRestore1Started = r; });
+    const restore1Gate = new Promise(r => { releaseRestore1 = r; });
+    let held1 = false;
+    await a.route(restoreFilter, async route => {
+      if (!held1) {
+        held1 = true;
+        markRestore1Started();
+        await restore1Gate;
+      }
+      return route.continue();
+    });
+    saveCalls = 0;
+    watchSaves = true;
+    const btn1 = a.locator('[data-restore-version="' + snaps1[0].id + '"]');
+    await expect(btn1).toBeEnabled();
+    await btn1.click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await restore1Started;
+    await expect.poll(async () => Boolean((await cacheFor(a, userCase.id))?.restorePending)).toBe(true);
 
+    // Clique em #syncStatus durante a RPC de restauração em voo!
+    await a.locator('#syncStatus').click();
+    await expect(a.locator('#toast')).toContainText(/Aguarde a conclusão ou o cancelamento da restauração/i);
+    await a.waitForTimeout(300);
+    check(saveCalls === 0, 'Clique em #syncStatus durante restauração disparou save_estudo_state');
 
+    // Libera restauração: deve concluir limpa na rev 4, SEM conflito falso causado por pendência fictícia!
+    releaseRestore1();
+    await synced(a);
+    await a.unroute(restoreFilter);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterRestore1 = await cacheFor(a, userCase.id);
+    check(afterRestore1.revision === 4 && !afterRestore1.pending && !afterRestore1.restorePending,
+      'Restauração não concluiu limpa na rev 4 após clique em #syncStatus');
 
+    // Clique em #syncStatus com conta já sincronizada também não cria pendência fictícia.
+    await a.locator('#syncStatus').click();
+    await expect(a.locator('#toast')).toContainText(/já está sincronizada/i);
+    await a.waitForTimeout(300);
+    check(saveCalls === 0, 'Clique em #syncStatus com conta sincronizada disparou save_estudo_state');
+    const afterIdleClick = await cacheFor(a, userCase.id);
+    check(afterIdleClick.pending === false, 'Clique em #syncStatus com conta sincronizada criou pendência fictícia no cache');
+    watchSaves = false;
+
+    // Fase B (R-06 complementar): PASSWORD_RECOVERY real via Mailpit durante outra restauração em trânsito.
+    const snaps2 = await versions(a);
+    check(snaps2.length > 0, 'Sem versões preservadas para Fase B (R-06 complementar)');
+    let markRestore2Started;
+    const restore2Started = new Promise(r => { markRestore2Started = r; });
+    const restore2Gate = new Promise(r => { releaseRestore2 = r; });
+    await a.route(restoreFilter, async route => {
+      markRestore2Started();
+      await restore2Gate;
+      try { await route.abort('internetdisconnected'); } catch (_) {}
+    });
+    const btn2 = a.locator('[data-restore-version="' + snaps2[0].id + '"]');
+    await expect(btn2).toBeEnabled();
+    await btn2.click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await restore2Started;
+    await expect.poll(async () => Boolean((await cacheFor(a, userCase.id))?.restorePending)).toBe(true);
+
+    // Dispara recovery real e captura link type=recovery no Mailpit local.
+    const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+    const anonMatch = cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/);
+    const anonKey = process.env.QA_ANON_KEY || (anonMatch && anonMatch[1]) || '';
+    check(anonKey, 'QA_ANON_KEY ausente');
+    const recRes = await fetch('http://127.0.0.1:54321/auth/v1/recover?redirect_to=' + encodeURIComponent(new URL(baseUrl).origin), {
+      method: 'POST',
+      headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: userCase.email })
+    });
+    check(recRes.ok, 'Falha ao solicitar e-mail de recuperação de senha na Fase B');
+
+    let recoveryLink = null;
+    for (let i = 0; i < 30 && !recoveryLink; i++) {
+      const list = await (await fetch('http://127.0.0.1:54324/api/v1/messages')).json();
+      const candidates = (list.messages || []).filter(m => m.To?.some(x => x.Address === userCase.email));
+      for (const m of candidates) {
+        const msg = await (await fetch('http://127.0.0.1:54324/api/v1/message/' + m.ID)).json();
+        const bodyHtml = msg.HTML || msg.Text || '';
+        const match = bodyHtml.match(/https?:\/\/(?:127\.0\.0\.1|localhost):54321\/auth\/v1\/verify\?[^"'\s<>]+/);
+        const candidateLink = match?.[0]?.replaceAll('&amp;', '&') || '';
+        if (candidateLink.includes('type=recovery')) {
+          recoveryLink = candidateLink.replace('://localhost:', '://127.0.0.1:');
+          break;
+        }
+      }
+      if (!recoveryLink) await new Promise(r => setTimeout(r, 1000));
+    }
+    check(recoveryLink, 'Link type=recovery não chegou ao Mailpit');
+
+    // Navega para PASSWORD_RECOVERY enquanto a restauração ainda está em trânsito (RPC retida).
+    await a.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
+    await expect(a.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
+    await expect(a.locator('.app-shell')).toBeHidden();
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    releaseRestore2();
+    await a.unroute(restoreFilter);
+
+    const recoveryRestCalls = [];
+    let watchingRecovery = true;
+    a.on('request', req => {
+      if (!watchingRecovery) return;
+      const pathname = new URL(req.url()).pathname;
+      if (pathname.startsWith('/rest/v1/')) recoveryRestCalls.push(pathname);
+    });
+    await a.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new Event('online'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+    await a.waitForTimeout(400);
+    const cacheDuringRec = await cacheFor(a, userCase.id);
+    check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true,
+      'restorePending não preservado durante PASSWORD_RECOVERY');
+    check(recoveryRestCalls.length === 0, 'Chamadas /rest/v1/ indevidas durante PASSWORD_RECOVERY: ' + recoveryRestCalls.join(', '));
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+
+    // Conclui nova senha -> sai de recovery e exige escolha manual (manualOnly=true) sem auto-merge.
+    watchingRecovery = false;
+    await a.locator('#authPassword').fill(newPassword);
+    await a.locator('#authSubmit').click();
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    const afterRecCache = await cacheFor(a, userCase.id);
+    check(afterRecCache?.syncConflict?.manualOnly === true,
+      'Após sair de recovery com restorePending, conflito deve exigir escolha manual');
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnUseCloudVersion').click());
+    await synced(a);
+    const c = await browser.newPage();
+    try {
+      await login(c, { email: userCase.email, password: newPassword });
+      const finalC = await reload(c, userCase.id);
+      check(finalC.revision >= 4, 'Convergência após PASSWORD_RECOVERY durante restauração falhou');
+      console.log('R-11 (#syncStatus) + R-06 complementar (PASSWORD_RECOVERY/restore) QA validados; revisão', finalC.revision);
+    } finally {
+      await c.context().close();
+    }
+  } finally {
+    releaseRestore1();
+    releaseRestore2();
+    try {
+      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
