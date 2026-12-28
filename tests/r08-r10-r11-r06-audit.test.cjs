@@ -818,3 +818,42 @@ test('R-06 (complementar): abertura por URL #access_token=...&type=recovery com 
   assert.equal(ctx.pendingSyncConflict?.manualOnly, true, 'após USER_UPDATED, restorePending deve exigir escolha manual');
 });
 
+
+test('R-08: hidratação de registros legados sem ID preserva sessões interrompidas e mantém base ambígua fora do auto-merge', () => {
+  const ctx = {
+    activeUser: { id: 'user-a' }, confirmedMergeBase: null,
+    pendingSyncConflict: { localRevision: 4 }, syncCore,
+    SRS_PRESETS: { default: [], intensive: [], longterm: [] },
+    LETTERS: ['A', 'B', 'C', 'D', 'E'],
+    normalizeDifficulty: () => 'Intermediária',
+    normalizeOriginName: v => String(v || 'Material sem origem'),
+    normalizeKey: v => String(v || '').toLowerCase(),
+    applyTheme() {}, updateBankBadge() {}, db: { bank: [] }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    slice('    function sanitizeQuestion(', '    function bankStudyQuestionKey(') +
+    slice('    function buildLoadedStudentDb(', '    function validateBackup(') +
+    slice('    function serializeStudentState(', '    function readUserCache(') +
+    slice('    function rememberConfirmedMergeBase(', '    function showSyncConflictModal('),
+    ctx
+  );
+  const record = title => ({ title, questions: [QUESTION], answers: { 0: 'A' } });
+  const raw = makeBaseState({
+    activeExam: record('Ativa'),
+    activeExams: [record('Interrompida 1'), record('Interrompida 2')],
+    history: [record('Histórico 1'), record('Histórico 2')],
+    studyEvents: [{ title: 'Meta 1', date: '2027-05-01' }, { title: 'Meta 2', date: '2027-05-02' }]
+  });
+  ctx.applyLoadedDb(JSON.parse(JSON.stringify(raw)));
+  assert.equal(ctx.db.activeExams.length, 2, 'hidratação não pode apagar sessões interrompidas sem ID');
+  const ids = [ctx.db.activeExam, ...ctx.db.activeExams, ...ctx.db.history, ...ctx.db.studyEvents].map(r => r.id);
+  assert.ok(ids.every(id => typeof id === 'string' && id.length > 0));
+  assert.equal(new Set(ids).size, ids.length, 'identidades locais devem ser distintas');
+  const loaded = JSON.stringify(ctx.serializeStudentState());
+  ctx.applyLoadedDb(JSON.parse(JSON.stringify(raw)));
+  assert.equal(JSON.stringify(ctx.serializeStudentState()), loaded, 'migração local deve ser determinística');
+  ctx.rememberConfirmedMergeBase(raw, 4);
+  assert.equal(ctx.mergeIndependentStudentVersions(ctx.serializeStudentState(), raw).ok, false,
+    'reparação local não prova identidade histórica da base remota');
+});

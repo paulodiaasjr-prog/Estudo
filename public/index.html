@@ -3290,23 +3290,46 @@
 
     function buildLoadedStudentDb(parsed, sharedBank, options = {}) {
       const deterministic = Boolean(options && options.deterministic);
+      // A base 3-way conserva IDs ausentes como ambiguidade. Na hidratação
+      // para uso da conta, cada registro legado precisa de identidade própria:
+      // caso contrário, activeExams sem ID colidem com activeExam e desaparecem.
+      const repairMissingIds = Boolean(options?.repairMissingIds);
+      const usedIds = new Set();
+      if (repairMissingIds) {
+        for (const value of [
+          ...(Array.isArray(parsed.history) ? parsed.history : []),
+          parsed.activeExam,
+          ...(Array.isArray(parsed.activeExams) ? parsed.activeExams : []),
+          ...(Array.isArray(parsed.studyEvents) ? parsed.studyEvents : [])
+        ]) {
+          if (value?.id) usedIds.add(String(value.id));
+        }
+      }
+      const withLocalId = (record, kind, index) => {
+        if (!repairMissingIds || !record || typeof record !== 'object' || record.id) return record;
+        const prefix = 'legacy_' + kind + '_' + index;
+        let id = prefix, suffix = 0;
+        while (usedIds.has(id)) id = prefix + '_' + (++suffix);
+        usedIds.add(id);
+        return { ...record, id };
+      };
       const loaded = {};
       loaded.history = Array.isArray(parsed.history)
-        ? parsed.history.filter((h) => h && typeof h === 'object').map((h) => ensureRecordSchema(h, { deterministic }))
+        ? parsed.history.filter((h) => h && typeof h === 'object').map((h, i) => ensureRecordSchema(withLocalId(h, 'history', i), { deterministic }))
         : [];
       // O banco é compartilhado e carregado da tabela estudo_bank_questions.
       // Backups pessoais antigos podem conter `bank`, mas não podem sobrescrever a biblioteca central.
       loaded.bank = sharedBank;
-      loaded.activeExam = parsed.activeExam ? ensureRecordSchema(parsed.activeExam, { deterministic }) : null;
+      loaded.activeExam = parsed.activeExam ? ensureRecordSchema(withLocalId(parsed.activeExam, 'active', 0), { deterministic }) : null;
       // Compatibilidade: migra a sessão única antiga e carrega sessões interrompidas.
-      loaded.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map((x) => ensureRecordSchema(x, { deterministic })).filter((x) => x && x.id !== (loaded.activeExam && loaded.activeExam.id)).slice(0, 30);
+      loaded.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map((x, i) => ensureRecordSchema(withLocalId(x, 'interrupted', i), { deterministic })).filter((x) => x && x.id !== (loaded.activeExam && loaded.activeExam.id)).slice(0, 30);
       loaded.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
       loaded.uiThemeVersion = 2;
       loaded.updatedAt = Number(parsed.updatedAt) || 0;
       loaded.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
       loaded.bankStudy = normalizeBankStudyState(parsed.bankStudy, { deterministic });
       loaded.studyEvents = Array.isArray(parsed.studyEvents)
-        ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev) => ({
+        ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev, i) => withLocalId(ev, 'event', i)).map((ev) => ({
             id: ev.id ? String(ev.id) : (deterministic ? '' : ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
             title: String(ev.title || '').trim(),
             type: ['goal', 'law', 'exam'].includes(ev.type) ? ev.type : 'goal',
@@ -3327,7 +3350,7 @@
 
     function applyLoadedDb(parsed) {
       if (!parsed || typeof parsed !== 'object') return;
-      Object.assign(db, buildLoadedStudentDb(parsed, Array.isArray(db.bank) ? db.bank : [], { deterministic: true }));
+      Object.assign(db, buildLoadedStudentDb(parsed, Array.isArray(db.bank) ? db.bank : [], { deterministic: true, repairMissingIds: true }));
       applyTheme();
       updateBankBadge();
     }
