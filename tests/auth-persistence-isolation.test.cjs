@@ -664,7 +664,7 @@ test('R-04 (D1): RPC iniciada por A com obtenção assíncrona de token no SDK n
                     'Content-Type': 'application/json'
                   });
                   try {
-                    const res = await effectiveFetch('http://127.0.0.1:54321/rest/v1/rpc/' + name, {
+                    const res = await effectiveFetch(new URL('http://127.0.0.1:54321/rest/v1/rpc/' + name), {
                       method: 'POST', headers, body: JSON.stringify(args), signal
                     });
                     const data = await res.json();
@@ -906,6 +906,58 @@ test('R-04: fluxo PASSWORD_RECOVERY preserva alterações locais pendentes no ca
   t.rpcCalls[0].resolve({ data: [{ ok: true, stale: false, revision: 5 }], error: null });
   assert.equal(await upd, true);
   assert.equal(t.c.stateRevision, 5);
+  assert.equal(t.c.hasPendingCloudSync, false);
+});
+
+test('R-04/R-09: abortSignal é anexado antes de maybeSingle(), INITIAL_SESSION é deduplicado e SIGNED_IN da mesma conta retoma pós-401', async () => {
+  const t = setup({ includeAuth: true, includeCloudLoad: true, stateRevision: 4 });
+  t.c.AbortController = AbortController;
+  let capturedSignal = null;
+  const loadGate = deferred();
+  t.c.supabaseClient.from = () => ({
+    select() { return this; },
+    eq() { return this; },
+    abortSignal(sig) { capturedSignal = sig; return this; },
+    maybeSingle() {
+      // Simula builder cujo retorno de maybeSingle() não expõe mais abortSignal()
+      return loadGate.promise;
+    }
+  });
+
+  // Deduplicação de INITIAL_SESSION concorrente (onAuthStateChange + getSession)
+  t.c.activeUser = null; t.c.hydratedUserId = null; t.c.userStorageKey = null;
+  const pInit1 = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'INITIAL_SESSION');
+  const genAfterFirst = t.c.authGeneration;
+  const pInit2 = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'INITIAL_SESSION');
+  assert.equal(t.c.authGeneration, genAfterFirst, 'INITIAL_SESSION duplicado para mesma identidade não deve incrementar geração');
+  await tick(); await tick();
+  assert.ok(capturedSignal && !capturedSignal.aborted, 'AbortSignal deve ser anexado antes de maybeSingle()');
+
+  // Troca de identidade durante a leitura aborta o signal da leitura anterior
+  const switchB = t.c.handleAuthSession({ user: { id: 'user-b', email: 'b@example.test' } }, 'SIGNED_IN');
+  assert.equal(capturedSignal.aborted, true, 'troca de sessão deve abortar leitura maybeSingle() da conta anterior');
+  loadGate.resolve({ data: { data: makeState([], 1), revision: 1, updated_at: '2026-12-27T10:00:00Z' }, error: null });
+  await Promise.all([pInit1, pInit2, switchB]);
+  assert.equal(t.c.activeUser.id, 'user-b');
+  assert.equal(t.c.hydratedUserId, 'user-b');
+
+  // Após 401/JWT em B, SIGNED_IN da mesma conta hidratada (ex.: renovação cross-tab) retoma sync sem invalidar geração
+  t.c.db.studyEvents.push({ id: 'b-after-401' });
+  const push401 = t.c.pushStudentState();
+  await tick();
+  assert.equal(t.rpcCalls.length, 1);
+  t.rpcCalls[0].resolve({ data: null, error: { message: 'JWT expired', status: 401 } });
+  await push401;
+  assert.equal(t.c.hasPendingCloudSync, true);
+  assert.equal(t.c.cloudSyncFailed, true);
+
+  const genB = t.c.authGeneration;
+  await t.c.handleAuthSession({ user: { id: 'user-b', email: 'b@example.test' } }, 'SIGNED_IN');
+  await tick(); await tick();
+  assert.equal(t.c.authGeneration, genB, 'SIGNED_IN da mesma conta hidratada não deve invalidar geração');
+  assert.equal(t.rpcCalls.length, 2, 'SIGNED_IN da mesma conta após 401 deve retomar gravação pendente');
+  t.rpcCalls[1].resolve({ data: [{ ok: true, stale: false, revision: 2 }], error: null });
+  await tick(); await tick();
   assert.equal(t.c.hasPendingCloudSync, false);
 });
 

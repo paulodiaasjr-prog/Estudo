@@ -3576,14 +3576,17 @@
     }
 
     async function runIdentityScoped(ownerId, generation, makeQuery) {
-      const query = makeQuery();
-      if (!query || typeof query.abortSignal !== 'function' || typeof AbortController !== 'function') return await query;
+      if (typeof AbortController !== 'function') return await makeQuery(null);
       const reg = (globalThis.__estudoScopedRequests ||= { controllers: new Set(), signalMeta: new WeakMap() });
       const controller = new AbortController();
       reg.controllers.add(controller);
       reg.signalMeta.set(controller.signal, { ownerId, generation });
       try {
-        return await query.abortSignal(controller.signal);
+        let query = makeQuery(controller.signal);
+        if (query && typeof query.abortSignal === 'function') {
+          query = query.abortSignal(controller.signal);
+        }
+        return await query;
       } finally {
         reg.controllers.delete(controller);
       }
@@ -3725,11 +3728,13 @@
       $('btnRetrySyncConflict').disabled = true;
       try {
         const { data: remote, error } = await (typeof runIdentityScoped === 'function'
-          ? runIdentityScoped(ownerId, generation, () => supabaseClient
-            .from('estudo_student_states')
-            .select('data, revision, updated_at')
-            .eq('user_id', ownerId)
-            .maybeSingle())
+          ? runIdentityScoped(ownerId, generation, (signal) => {
+            const q = supabaseClient
+              .from('estudo_student_states')
+              .select('data, revision, updated_at')
+              .eq('user_id', ownerId);
+            return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+          })
           : supabaseClient
             .from('estudo_student_states')
             .select('data, revision, updated_at')
@@ -4247,8 +4252,11 @@
       setSyncPill('saving', 'Carregando sua conta...');
       try {
         const { data: remote, error } = await (typeof runIdentityScoped === 'function'
-          ? runIdentityScoped(requestUserId, requestGeneration, () => supabaseClient.from('estudo_student_states')
-            .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle())
+          ? runIdentityScoped(requestUserId, requestGeneration, (signal) => {
+            const q = supabaseClient.from('estudo_student_states')
+              .select('data, revision, updated_at').eq('user_id', requestUserId);
+            return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+          })
           : supabaseClient.from('estudo_student_states')
             .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle());
         if (!isCurrentRequest()) return false;
@@ -4466,11 +4474,13 @@
               cloudReady = false;
               const localRevision = stateRevision;
               const { data: remote, error: remoteError } = await (typeof runIdentityScoped === 'function'
-                ? runIdentityScoped(ownerId, generation, () => supabaseClient
-                  .from('estudo_student_states')
-                  .select('data, revision, updated_at')
-                  .eq('user_id', ownerId)
-                  .maybeSingle())
+                ? runIdentityScoped(ownerId, generation, (signal) => {
+                  const q = supabaseClient
+                    .from('estudo_student_states')
+                    .select('data, revision, updated_at')
+                    .eq('user_id', ownerId);
+                  return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+                })
                 : supabaseClient
                   .from('estudo_student_states')
                   .select('data, revision, updated_at')
@@ -4785,7 +4795,9 @@
         // Garante que nenhuma requisição /rest/v1/ iniciada por uma sessão saia pela rede
         // após troca/encerramento de identidade ou com JWT de outro titular.
         const guardedFetch = (input, init = {}) => {
-          const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          const reqUrl = typeof input === 'string'
+            ? input
+            : (input && (input.url || input.href) ? (input.url || input.href) : String(input || ''));
           if (/\/rest\/v1\//.test(reqUrl)) {
             const signal = init?.signal || (input && typeof input === 'object' ? input.signal : null);
             if (signal?.aborted) {
@@ -4829,14 +4841,10 @@
     }
 
     function handleAuthSession(session, eventName = '') {
-      // Renovação de token da mesma conta ativa (fora de recovery) não invalida geração
-      // nem descarta progresso local, e retoma sincronização pendente após 401/JWT.
-      if (eventName === 'TOKEN_REFRESHED' && session?.user && activeUser?.id === session.user.id && authMode !== 'recovery') {
-        activeUser = session.user;
-        const refreshedUserId = session.user.id;
-        const refreshedGeneration = authGeneration;
+      const incomingUserId = session?.user?.id || null;
+      const scheduleSameUserResume = (targetUserId, targetGeneration) => {
         const canResumePending = typeof HAS_SUPABASE_SYNC !== 'undefined' && HAS_SUPABASE_SYNC &&
-          !authPendingCount && hydratedUserId === refreshedUserId &&
+          !authPendingCount && hydratedUserId === targetUserId &&
           (typeof navigator === 'undefined' || navigator.onLine !== false) &&
           (typeof cloudStale === 'undefined' || !cloudStale) &&
           (typeof pendingSyncConflict === 'undefined' || !pendingSyncConflict) &&
@@ -4844,30 +4852,43 @@
           (typeof conflictResolutionOperation === 'undefined' || !conflictResolutionOperation) &&
           ((typeof hasPendingCloudSync !== 'undefined' && hasPendingCloudSync) ||
            (typeof cloudSyncFailed !== 'undefined' && cloudSyncFailed));
-        if (canResumePending) {
-          Promise.resolve().then(() => {
-            if (!activeUser || activeUser.id !== refreshedUserId || authGeneration !== refreshedGeneration) return;
-            if ((typeof cloudStale !== 'undefined' && cloudStale) || (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict)) return;
-            if (typeof cloudReady !== 'undefined' && cloudReady && typeof pushStudentState === 'function') {
-              if (typeof saveInFlight === 'undefined' || !saveInFlight) pushStudentState();
-            } else if (typeof loadFromCloud === 'function') {
-              loadFromCloud({ authGeneration: refreshedGeneration });
-            }
-          });
-        }
+        if (!canResumePending) return;
+        Promise.resolve().then(() => {
+          if (!activeUser || activeUser.id !== targetUserId || authGeneration !== targetGeneration) return;
+          if ((typeof cloudStale !== 'undefined' && cloudStale) || (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict)) return;
+          if (typeof cloudReady !== 'undefined' && cloudReady && typeof pushStudentState === 'function') {
+            if (typeof saveInFlight === 'undefined' || !saveInFlight) pushStudentState();
+          } else if (typeof loadFromCloud === 'function') {
+            loadFromCloud({ authGeneration: targetGeneration });
+          }
+        });
+      };
+      // Renovação de token da mesma conta ativa (fora de recovery) não invalida geração
+      // nem descarta progresso local, e retoma sincronização pendente após 401/JWT.
+      if (eventName === 'TOKEN_REFRESHED' && session?.user && activeUser?.id === session.user.id && authMode !== 'recovery') {
+        activeUser = session.user;
+        scheduleSameUserResume(session.user.id, authGeneration);
         return Promise.resolve(true);
+      }
+      // Deduplica INITIAL_SESSION repetido para a mesma identidade já na fila (onAuthStateChange + getSession).
+      if (eventName === 'INITIAL_SESSION' && authPendingCount > 0 &&
+          handleAuthSession.lastQueued?.eventName === 'INITIAL_SESSION' &&
+          handleAuthSession.lastQueued?.userId === incomingUserId) {
+        return authQueue;
       }
       // Eventos de manutenção de uma sessão hidratada não iniciam nova hidratação
       // nem invalidam uma consulta em curso. Transições de identidade continuam na fila.
-      if (!authPendingCount && ['SIGNED_IN','USER_UPDATED'].includes(eventName) &&
+      if (!authPendingCount && ['INITIAL_SESSION', 'SIGNED_IN', 'USER_UPDATED'].includes(eventName) &&
           session?.user && activeUser?.id === session.user.id && hydratedUserId === session.user.id && authMode !== 'recovery') {
         activeUser = session.user;
+        if (eventName === 'SIGNED_IN') scheduleSameUserResume(session.user.id, authGeneration);
         return Promise.resolve(true);
       }
       // A notificação é a fronteira de identidade: isolar imediatamente, sem
       // aguardar RPCs antigas nem a fila de hidratação.
       const generation = ++authGeneration;
-      const transitionMessage = checkpointAuthTransition(session?.user?.id || null, eventName, generation);
+      handleAuthSession.lastQueued = { eventName, userId: incomingUserId, generation };
+      const transitionMessage = checkpointAuthTransition(incomingUserId, eventName, generation);
       authPendingCount++;
       authQueue = authQueue.catch((err) => console.warn('Falha anterior na fila de autenticação:', err)).then(() => {
         if (generation !== authGeneration) return false;
