@@ -12,7 +12,8 @@ module.exports = defineConfig({
   },
   reporter: [
     ['list'],
-    ['html', { outputFolder: 'playwright-report', open: 'never' }]
+    ['html', { outputFolder: 'playwright-report', open: 'never' }],
+    ...(process.env.GITHUB_ACTIONS ? [['github']] : [])
   ],
   use: {
     browserName: 'chromium',

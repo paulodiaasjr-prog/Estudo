@@ -145,20 +145,20 @@ async function openAuthDriver(page) {
   return {
     page: driver,
     async signIn(creds) {
-      await driver.evaluate(async (c) => {
+      await withTimeout(driver.evaluate(async (c) => {
         const { error } = await window.__qaAuth.auth.signInWithPassword(c);
         if (error) throw error;
-      }, creds);
+      }, creds), 30000, 'driver signInWithPassword(' + creds.email + ')');
     },
     async refreshSession() {
-      await driver.evaluate(async () => {
+      await withTimeout(driver.evaluate(async () => {
         const { error } = await window.__qaAuth.auth.refreshSession();
         if (error) throw error;
-      });
+      }), 30000, 'driver refreshSession()');
     },
     async close() {
-      try { await driver.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
-      try { await driver.close(); } catch (_) {}
+      try { await withTimeout(driver.unrouteAll({ behavior: 'ignoreErrors' }), 10000, 'driver unrouteAll'); } catch (_) {}
+      try { await withTimeout(driver.close(), 10000, 'driver close'); } catch (_) {}
     }
   };
 }
