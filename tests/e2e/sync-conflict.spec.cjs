@@ -2119,7 +2119,7 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
       remoteFinal.data.studyEvents.some(e => e.title === markerInit) &&
       remoteFinal.data.studyEvents.some(e => e.title === markerOffline),
       'Alteração pendente offline não convergiu na rev 2 após abertura degradada e reconexão');
-    console.log('R-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
+    console.log('A-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
   } finally {
     try {
       try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
@@ -2130,8 +2130,472 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
   }
 });
 
+test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não cria pendência fictícia e PASSWORD_RECOVERY em trânsito preserva restorePending', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-11 e R-06 complementar reservada à stack descartável.');
+  const userCase = await createDisposableUser();
+  const newPassword = 'QaR06New!' + randomUUID();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
+  const b = await browser.newPage();
+  let aRec = null;
+  const markerBase = 'QA-R11-BASE-' + randomUUID();
+  const markerCloud = 'QA-R11-CLOUD-' + randomUUID();
+  const markerLocal = 'QA-R11-LOCAL-' + randomUUID();
+  const restoreFilter = '**/rest/v1/rpc/restore_estudo_state_version';
+  const file = value => ({ name: 'qa-r11-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
+  let releaseRestore1 = () => {};
+  let releaseRestore2 = () => {};
+  let saveCalls = 0;
+  let watchSaves = false;
+  a.on('request', req => {
+    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+  });
+  try {
+    await login(a, userCase);
+    await login(b, userCase);
+    await view(a, 'plan');
+    await add(a, markerBase);
+    await synced(a);
+    const baseA = await cacheFor(a, userCase.id);
+    const baseB = await reload(b, userCase.id);
+    check(baseA.revision === 1 && baseB.revision === 1, 'Base inicial R-11 não sincronizada');
 
+    // Gera snapshots no histórico privado via conflito de substituição resolvido manualmente (rev 3).
+    await view(b, 'plan');
+    await add(b, markerCloud);
+    await synced(b);
+    await view(a, 'backup');
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator('#btnImportBackupReplace').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file({
+      ...baseA.data,
+      studyEvents: [{ id: 'r11-loc-' + randomUUID(), title: markerLocal, date: '2027-06-01', type: 'goal', completed: false, notes: '', createdAt: Date.now() }]
+    }));
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    const rev3 = await cacheFor(a, userCase.id);
+    check(rev3.revision === 3, 'Fixture de histórico para R-11 não atingiu rev 3');
 
+    // Fase A (R-11): retém restore_estudo_state_version, clica em #syncStatus durante a RPC e valida ausência de pendência fictícia.
+    const snaps1 = await versions(a);
+    check(snaps1.length > 0, 'Sem versões preservadas para R-11');
+    let markRestore1Started;
+    const restore1Started = new Promise(r => { markRestore1Started = r; });
+    const restore1Gate = new Promise(r => { releaseRestore1 = r; });
+    let held1 = false;
+    await a.route(restoreFilter, async route => {
+      if (!held1) {
+        held1 = true;
+        markRestore1Started();
+        await restore1Gate;
+      }
+      return route.continue();
+    });
+    saveCalls = 0;
+    watchSaves = true;
+    const btn1 = a.locator('[data-restore-version="' + snaps1[0].id + '"]');
+    await expect(btn1).toBeEnabled();
+    await btn1.click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await restore1Started;
+    await expect.poll(async () => Boolean((await cacheFor(a, userCase.id))?.restorePending)).toBe(true);
 
+    // Clique em #syncStatus durante a RPC de restauração em voo!
+    await a.locator('#syncStatus').click();
+    await expect(a.locator('#toast')).toContainText(/Aguarde a conclusão ou o cancelamento da restauração/i);
+    await a.waitForTimeout(300);
+    check(saveCalls === 0, 'Clique em #syncStatus durante restauração disparou save_estudo_state');
 
+    // Libera restauração: deve concluir limpa na rev 4, SEM conflito falso causado por pendência fictícia!
+    releaseRestore1();
+    await synced(a);
+    await a.unroute(restoreFilter);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterRestore1 = await cacheFor(a, userCase.id);
+    check(afterRestore1.revision === 4 && !afterRestore1.pending && !afterRestore1.restorePending,
+      'Restauração não concluiu limpa na rev 4 após clique em #syncStatus');
+
+    // Clique em #syncStatus com conta já sincronizada também não cria pendência fictícia.
+    await a.locator('#syncStatus').click();
+    await expect(a.locator('#toast')).toContainText(/já está sincronizada/i);
+    await a.waitForTimeout(300);
+    check(saveCalls === 0, 'Clique em #syncStatus com conta sincronizada disparou save_estudo_state');
+    const afterIdleClick = await cacheFor(a, userCase.id);
+    check(afterIdleClick.pending === false, 'Clique em #syncStatus com conta sincronizada criou pendência fictícia no cache');
+    watchSaves = false;
+
+    // Fase B (R-06 complementar): PASSWORD_RECOVERY real via Mailpit aberto em aba irmã enquanto a restauração está retida em trânsito.
+    const snaps2 = await versions(a);
+    check(snaps2.length > 0, 'Sem versões preservadas para Fase B (R-06 complementar)');
+    let markRestore2Started;
+    const restore2Started = new Promise(r => { markRestore2Started = r; });
+    const restore2Gate = new Promise(r => { releaseRestore2 = r; });
+    await a.route(restoreFilter, async route => {
+      markRestore2Started();
+      await restore2Gate;
+      try { await route.abort('internetdisconnected'); } catch (_) {}
+    });
+    const btn2 = a.locator('[data-restore-version="' + snaps2[0].id + '"]');
+    await expect(btn2).toBeEnabled();
+    await btn2.click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await restore2Started;
+    await expect.poll(async () => Boolean((await cacheFor(a, userCase.id))?.restorePending)).toBe(true);
+    const cacheBeforeRecovery = await cacheFor(a, userCase.id);
+
+    // Dispara recovery real e captura link type=recovery no Mailpit local.
+    const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+    const anonMatch = cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/);
+    const anonKey = process.env.QA_ANON_KEY || (anonMatch && anonMatch[1]) || '';
+    check(anonKey, 'QA_ANON_KEY ausente');
+    const recRes = await fetch('http://127.0.0.1:54321/auth/v1/recover?redirect_to=' + encodeURIComponent(new URL(baseUrl).origin), {
+      method: 'POST',
+      headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: userCase.email })
+    });
+    check(recRes.ok, 'Falha ao solicitar e-mail de recuperação de senha na Fase B');
+
+    let recoveryLink = null;
+    for (let i = 0; i < 30 && !recoveryLink; i++) {
+      const list = await (await fetch('http://127.0.0.1:54324/api/v1/messages')).json();
+      const candidates = (list.messages || []).filter(m => m.To?.some(x => x.Address === userCase.email));
+      for (const m of candidates) {
+        const msg = await (await fetch('http://127.0.0.1:54324/api/v1/message/' + m.ID)).json();
+        const bodyHtml = msg.HTML || msg.Text || '';
+        const match = bodyHtml.match(/https?:\/\/(?:127\.0\.0\.1|localhost):54321\/auth\/v1\/verify\?[^"'\s<>]+/);
+        const candidateLink = match?.[0]?.replaceAll('&amp;', '&') || '';
+        if (candidateLink.includes('type=recovery')) {
+          recoveryLink = candidateLink.replace('://localhost:', '://127.0.0.1:');
+          break;
+        }
+      }
+      if (!recoveryLink) await new Promise(r => setTimeout(r, 1000));
+    }
+    check(recoveryLink, 'Link type=recovery não chegou ao Mailpit');
+
+    // Abre o link de PASSWORD_RECOVERY em aba irmã (mesmo localStorage) com a restauração ainda em trânsito na aba a.
+    // Monitora /rest/v1/ desde a abertura do link para comprovar ausência de GET/push prematuros antes de PASSWORD_RECOVERY.
+    aRec = await ctxA.newPage();
+    await aRec.route('**/*', route => {
+      const u = new URL(route.request().url());
+      return u.hostname === '127.0.0.1' || u.hostname === 'cdn.jsdelivr.net'
+        ? route.continue() : route.abort();
+    });
+    const recoveryRestCalls = [];
+    let watchingRecovery = true;
+    aRec.on('request', req => {
+      if (!watchingRecovery) return;
+      const pathname = new URL(req.url()).pathname;
+      if (pathname.startsWith('/rest/v1/')) recoveryRestCalls.push(pathname);
+    });
+    await aRec.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
+    await expect(aRec.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
+    await expect(aRec.locator('.app-shell')).toBeHidden();
+    await expect(aRec.locator('#syncConflictModal')).toBeHidden();
+    const cacheOnRecoveryEntry = await cacheFor(aRec, userCase.id);
+    check(cacheOnRecoveryEntry?.restorePending === true && cacheOnRecoveryEntry.pending === true &&
+      cacheOnRecoveryEntry.revision === cacheBeforeRecovery.revision &&
+      equal(cacheOnRecoveryEntry.data, cacheBeforeRecovery.data),
+      'restorePending não estava intacto ao entrar em PASSWORD_RECOVERY');
+
+    await aRec.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new Event('online'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+    await aRec.waitForTimeout(400);
+    const cacheDuringRec = await cacheFor(aRec, userCase.id);
+    check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true &&
+      equal(cacheDuringRec, cacheOnRecoveryEntry),
+      'restorePending alterado por visibilitychange/pagehide/online durante PASSWORD_RECOVERY: ' + JSON.stringify({
+        restorePending: cacheDuringRec?.restorePending,
+        pending: cacheDuringRec?.pending,
+        manualOnly: cacheDuringRec?.syncConflict?.manualOnly ?? null,
+        revision: cacheDuringRec?.revision ?? null,
+        recoveryRestCalls
+      }));
+    check(recoveryRestCalls.length === 0, 'Chamadas /rest/v1/ indevidas durante PASSWORD_RECOVERY: ' + recoveryRestCalls.join(', '));
+    await expect(aRec.locator('#syncConflictModal')).toBeHidden();
+
+    // Fecha a aba original sem disparar catch de rede e conclui a nova senha em aRec -> sai de recovery e exige escolha manual (manualOnly=true).
+    await a.close();
+    releaseRestore2();
+    watchingRecovery = false;
+    await aRec.locator('#authPassword').fill(newPassword);
+    await aRec.locator('#authSubmit').click();
+    await expect(aRec.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(aRec.locator('#btnUseCloudVersion')).toBeEnabled();
+    const afterRecCache = await cacheFor(aRec, userCase.id);
+    check(afterRecCache?.syncConflict?.manualOnly === true,
+      'Após sair de recovery com restorePending, conflito deve exigir escolha manual');
+    await observe(aRec, 'rpc/resolve_estudo_sync_conflict_v2', () => aRec.locator('#btnUseCloudVersion').click());
+    await synced(aRec);
+    const c = await browser.newPage();
+    try {
+      await login(c, { email: userCase.email, password: newPassword });
+      const finalC = await reload(c, userCase.id);
+      check(finalC.revision >= 4, 'Convergência após PASSWORD_RECOVERY durante restauração falhou');
+      console.log('R-11 (#syncStatus) + R-06 complementar (PASSWORD_RECOVERY/restore) QA validados; revisão', finalC.revision);
+    } finally {
+      await c.context().close();
+    }
+  } finally {
+    releaseRestore1();
+    releaseRestore2();
+    try {
+      try { if (!a.isClosed()) await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      try { if (aRec && !aRec.isClosed()) await aRec.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await ctxA.close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+test('R-08 complementar: dados legados sem ID preservam sessão ativa, duas interrompidas, histórico e eventos, mantêm IDs estáveis no reload e bloqueiam auto-merge em base ambígua', async ({browser}) => {
+  test.skip(!localQA, 'Homologação complementar R-08 (legado sem ID) reservada à stack descartável.');
+  const userCase = await createDisposableUser();
+  const tag = randomUUID().slice(0, 8);
+  const titleActive = 'QA-R08-ATIVA-' + tag;
+  const titleInt1 = 'QA-R08-INT1-' + tag;
+  const titleInt2 = 'QA-R08-INT2-' + tag;
+  const titleHist1 = 'QA-R08-HIST1-' + tag;
+  const titleHist2 = 'QA-R08-HIST2-' + tag;
+  const titleEvt1 = 'QA-R08-EVT1-' + tag;
+  const titleEvt2 = 'QA-R08-EVT2-' + tag;
+  const titleCloudEvt = 'QA-R08-CLOUD-' + tag;
+  const titleLocalEvt = 'QA-R08-LOCAL-' + tag;
+  const todayKey = new Date().toISOString().slice(0, 10);
+
+  const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+  const anonMatch = cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/);
+  const anonKey = process.env.QA_ANON_KEY || (anonMatch && anonMatch[1]) || '';
+  check(anonKey, 'QA_ANON_KEY ausente');
+
+  // Autentica diretamente na stack descartável local para semear estado legado real SEM IDs na revisão 1.
+  const tokRes = await fetch('http://127.0.0.1:54321/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: userCase.email, password: userCase.password })
+  });
+  const tokBody = await tokRes.json();
+  check(tokRes.ok && tokBody?.access_token, 'Falha ao obter token sintético para seed legado R-08');
+  const authHeaders = {
+    apikey: anonKey,
+    Authorization: 'Bearer ' + tokBody.access_token,
+    'Content-Type': 'application/json'
+  };
+
+  const legacyQuestion = (suffix) => ({
+    id: 'qa-q-' + suffix,
+    origin: 'Material Legado QA',
+    topico: 'Direito Constitucional',
+    dificuldade: 'Intermediária',
+    enunciado: 'Questão sintética legada ' + suffix,
+    alternativas: { A: 'Opção A', B: 'Opção B', C: 'Opção C', D: 'Opção D', E: 'Opção E' },
+    gabarito: 'A',
+    pegadinha_fgv: '',
+    comentario: 'Explicação sintética ' + suffix
+  });
+  const legacyExam = (title, suffix, extra = {}) => ({
+    title,
+    mode: 'estudo',
+    questions: [legacyQuestion(suffix)],
+    answers: { 0: 'A' },
+    elapsedSec: 45,
+    startedAt: '2026-12-20T10:00:00.000Z',
+    ...extra
+  });
+  const legacyPayloadRev1 = {
+    history: [
+      legacyExam(titleHist1, 'h1', { finishedAt: '2026-12-20T10:15:00.000Z', score: 100, correctCount: 1, totalCount: 1 }),
+      legacyExam(titleHist2, 'h2', { finishedAt: '2026-12-21T10:15:00.000Z', score: 100, correctCount: 1, totalCount: 1 })
+    ],
+    activeExam: legacyExam(titleActive, 'act'),
+    activeExams: [
+      legacyExam(titleInt1, 'int1', { answers: {} }),
+      legacyExam(titleInt2, 'int2', { answers: { 0: 'B' } })
+    ],
+    studyEvents: [
+      { title: titleEvt1, date: todayKey, type: 'goal', completed: false, notes: '' },
+      { title: titleEvt2, date: todayKey, type: 'law', completed: false, notes: '' }
+    ],
+    theme: 'dark',
+    uiThemeVersion: 2,
+    updatedAt: 1700000001000,
+    srs: {},
+    srsConfig: { active: true, dailyCap: 30, preset: 'balanced' },
+    bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
+  };
+
+  const seedRes = await fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ p_data: legacyPayloadRev1, p_expected_revision: 0 })
+  });
+  const seedBody = await seedRes.json();
+  const seedRow = Array.isArray(seedBody) ? seedBody[0] : seedBody;
+  check(seedRes.ok && seedRow?.ok === true && Number(seedRow.revision) === 1,
+    'Falha ao semear estado legado sem IDs na rev 1: ' + JSON.stringify(seedBody));
+
+  const a = await browser.newPage();
+  let autoResolveCalls = 0;
+  let watchAutoResolve = false;
+  a.on('request', req => {
+    if (watchAutoResolve && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) {
+      autoResolveCalls++;
+    }
+  });
+  try {
+    // 1) Carga inicial de estado legado sem IDs: preservação integral na memória/cache e na UI.
+    await login(a, userCase);
+    const cache1 = await cacheFor(a, userCase.id);
+    check(cache1 && cache1.revision === 1 && !cache1.pending, 'Carga inicial legada não ficou limpa na rev 1');
+    const extractIds = (data) => ({
+      active: data.activeExam?.id || '',
+      interrupted: (data.activeExams || []).map(x => x.id || ''),
+      history: (data.history || []).map(x => x.id || ''),
+      events: (data.studyEvents || []).map(x => x.id || '')
+    });
+    const ids1 = extractIds(cache1.data);
+    const allIds1 = [ids1.active, ...ids1.interrupted, ...ids1.history, ...ids1.events];
+    check(cache1.data.activeExam?.title === titleActive, 'Sessão ativa legada não preservada');
+    check(cache1.data.activeExams.length === 2 &&
+      cache1.data.activeExams[0].title === titleInt1 &&
+      cache1.data.activeExams[1].title === titleInt2,
+      'As duas sessões interrompidas legadas sem ID não foram preservadas');
+    check(cache1.data.history.length === 2 &&
+      cache1.data.history[0].title === titleHist1 &&
+      cache1.data.history[1].title === titleHist2,
+      'Registros legados de histórico sem ID não foram preservados');
+    check(cache1.data.studyEvents.length === 2 &&
+      cache1.data.studyEvents[0].title === titleEvt1 &&
+      cache1.data.studyEvents[1].title === titleEvt2,
+      'Eventos legados sem ID não foram preservados');
+    check(allIds1.length === 7 && allIds1.every(id => typeof id === 'string' && id.length > 0) && new Set(allIds1).size === 7,
+      'IDs reparados localmente não são todos preenchidos e distintos: ' + JSON.stringify(ids1));
+
+    // Conferência visual na UI real: Resolver (ativa + 2 interrompidas), Desempenho (2 históricos) e Plano (2 eventos).
+    await view(a, 'solve');
+    await expect(a.locator('#solveActiveCard')).toBeVisible();
+    await expect(a.locator('#solveActiveTitle')).toHaveText(titleActive);
+    await expect(a.locator('#savedExamsCard')).toBeVisible();
+    await expect(a.locator('#savedExamList')).toContainText(titleInt1);
+    await expect(a.locator('#savedExamList')).toContainText(titleInt2);
+    await expect(a.locator('[data-resume-saved-exam]')).toHaveCount(2);
+    await view(a, 'analytics');
+    await expect(a.locator('#analyticsHistoryList')).toContainText(titleHist1);
+    await expect(a.locator('#analyticsHistoryList')).toContainText(titleHist2);
+    await view(a, 'plan');
+    await expect(a.locator('#view-plan')).toContainText(titleEvt1);
+    await expect(a.locator('#view-plan')).toContainText(titleEvt2);
+
+    // 2) Recarregamento ANTES de qualquer gravação remota (servidor ainda sem IDs na rev 1): IDs determinísticos permanecem idênticos.
+    const { rows: remoteRev1 } = await observe(a, 'estudo_student_states', () => a.reload());
+    await synced(a);
+    check(remoteRev1.length === 1 && Number(remoteRev1[0].revision) === 1 && !remoteRev1[0].data.activeExam?.id,
+      'Servidor não manteve payload legado bruto sem IDs na rev 1');
+    const cacheAfterReload = await cacheFor(a, userCase.id);
+    const idsAfterReload = extractIds(cacheAfterReload.data);
+    check(cacheAfterReload.revision === 1 && equal(idsAfterReload, ids1),
+      'IDs locais reparados não permaneceram estáveis após recarregamento: ' + JSON.stringify({ ids1, idsAfterReload }));
+
+    // 3) Concorrência contra base legada ambígua (rev 1 -> rev 2 remota mantendo legado sem IDs):
+    // edição independente local NÃO pode disparar mesclagem automática!
+    const cloudPayloadRev2 = {
+      ...legacyPayloadRev1,
+      updatedAt: 1700000002000,
+      studyEvents: [
+        ...legacyPayloadRev1.studyEvents,
+        { id: 'cloud-evt-' + tag, title: titleCloudEvt, date: todayKey, type: 'goal', completed: false, notes: '', createdAt: 1700000002000 }
+      ]
+    };
+    const rev2Res = await fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ p_data: cloudPayloadRev2, p_expected_revision: 1 })
+    });
+    const rev2Body = await rev2Res.json();
+    const rev2Row = Array.isArray(rev2Body) ? rev2Body[0] : rev2Body;
+    check(rev2Res.ok && rev2Row?.ok === true && Number(rev2Row.revision) === 2,
+      'Falha ao avançar servidor legado para rev 2: ' + JSON.stringify(rev2Body));
+
+    autoResolveCalls = 0;
+    watchAutoResolve = true;
+    await view(a, 'plan');
+    await add(a, titleLocalEvt);
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+    await a.waitForTimeout(400);
+    check(autoResolveCalls === 0, 'Base legada ambígua disparou mesclagem automática (resolve_estudo_sync_conflict_v2) indevidamente');
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    watchAutoResolve = false;
+
+    // Escolha explícita (manter versão local com IDs reparados + edição local -> rev 3).
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    const rev3 = await reload(a, userCase.id);
+    check(rev3.revision === 3 &&
+      rev3.data.activeExam?.id === ids1.active &&
+      equal(rev3.data.activeExams.map(x => x.id), ids1.interrupted) &&
+      equal(rev3.data.history.map(x => x.id), ids1.history) &&
+      rev3.data.studyEvents.some(e => e.id === ids1.events[0] && e.title === titleEvt1) &&
+      rev3.data.studyEvents.some(e => e.id === ids1.events[1] && e.title === titleEvt2) &&
+      rev3.data.studyEvents.some(e => e.title === titleLocalEvt),
+      'Resolução explícita não preservou integralmente os registros legados e seus IDs');
+
+    // 4) Acesso real na UI às duas sessões interrompidas + estabilidade dos IDs após novo recarregamento.
+    await view(a, 'solve');
+    await a.locator('#btnSolveResume').click();
+    await expect(a.locator('#view-exam')).toBeVisible();
+    await expect(a.locator('#examHeaderTitle')).toHaveText(titleActive);
+    await observe(a, 'rpc/save_estudo_state', () => a.locator('#btnInterruptExam').click());
+    await synced(a);
+
+    // Agora todas as 3 sessões (ativa interrompida + 2 interrompidas legadas) ficam acessíveis na lista.
+    await expect(a.locator('#savedExamsCard')).toBeVisible();
+    await expect(a.locator('[data-resume-saved-exam]')).toHaveCount(3);
+    const btnInt1 = a.locator('[data-resume-saved-exam="' + ids1.interrupted[0] + '"]');
+    const btnInt2 = a.locator('[data-resume-saved-exam="' + ids1.interrupted[1] + '"]');
+    await expect(btnInt1).toBeEnabled();
+    await expect(btnInt2).toBeEnabled();
+
+    // Acessa primeira sessão interrompida legada, interrompe novamente e acessa a segunda.
+    await observe(a, 'rpc/save_estudo_state', () => btnInt1.click());
+    await expect(a.locator('#view-exam')).toBeVisible();
+    await expect(a.locator('#examHeaderTitle')).toHaveText(titleInt1);
+    await synced(a);
+    await observe(a, 'rpc/save_estudo_state', () => a.locator('#btnInterruptExam').click());
+    await synced(a);
+
+    await observe(a, 'rpc/save_estudo_state', () => a.locator('[data-resume-saved-exam="' + ids1.interrupted[1] + '"]').click());
+    await expect(a.locator('#view-exam')).toBeVisible();
+    await expect(a.locator('#examHeaderTitle')).toHaveText(titleInt2);
+    await a.locator('#btnPauseTimer').click();
+    await synced(a);
+
+    // Recarrega novamente e confirma estabilidade dos IDs e preservação total após retomadas.
+    const finalA = await reload(a, userCase.id);
+    check(finalA.data.activeExam?.id === ids1.interrupted[1] && finalA.data.activeExam.title === titleInt2,
+      'Segunda sessão interrompida retomada não permaneceu ativa com o mesmo ID após reload');
+    check(finalA.data.activeExams.length === 2 &&
+      finalA.data.activeExams.some(x => x.id === ids1.active && x.title === titleActive) &&
+      finalA.data.activeExams.some(x => x.id === ids1.interrupted[0] && x.title === titleInt1),
+      'Sessões interrompidas restantes não preservaram títulos e IDs estáveis após reload');
+    check(equal(finalA.data.history.map(x => x.id), ids1.history) &&
+      finalA.data.studyEvents.some(e => e.id === ids1.events[0] && e.title === titleEvt1) &&
+      finalA.data.studyEvents.some(e => e.id === ids1.events[1] && e.title === titleEvt2),
+      'Histórico e eventos legados não mantiveram IDs estáveis após reload');
+    console.log('R-08 complementar (legado sem ID) QA validado; revisão final', finalA.revision);
+  } finally {
+    await a.context().close();
+  }
+});
 

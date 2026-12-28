@@ -9,11 +9,18 @@
   const DEFAULT_SRS_PRESETS = ['default', 'intensive', 'longterm'];
 
   function stableStudentValue(value) {
-    if (Array.isArray(value)) return '[' + value.map(stableStudentValue).join(',') + ']';
+    if (Array.isArray(value)) {
+      return '[' + value.map((item) => (
+        item === undefined || typeof item === 'function' || typeof item === 'symbol'
+          ? 'null'
+          : stableStudentValue(item)
+      )).join(',') + ']';
+    }
     if (value && typeof value === 'object') {
-      return '{' + Object.keys(value).sort().map((key) =>
-        JSON.stringify(key) + ':' + stableStudentValue(value[key])
-      ).join(',') + '}';
+      return '{' + Object.keys(value).sort()
+        .filter((key) => value[key] !== undefined && typeof value[key] !== 'function' && typeof value[key] !== 'symbol')
+        .map((key) => JSON.stringify(key) + ':' + stableStudentValue(value[key]))
+        .join(',') + '}';
     }
     return JSON.stringify(value);
   }

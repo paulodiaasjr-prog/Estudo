@@ -3141,15 +3141,17 @@
 
     const PLACEHOLDER_Q = {
       enunciado: '(questão inválida no backup)', topico: 'Geral', dificuldade: 'Intermediária',
-      alternativas: { A: '—', B: '—', C: '—', D: '—', E: '—' }, gabarito: 'A', pegadinha_fgv: '', comentario: ''
+      alternativas: { A: '—', B: '—', C: '—', D: '—', E: '—' }, gabarito: 'A', pegadinha_fgv: '', comentario: 'Sem comentário registrado.'
     };
 
     function ensureRecordSchema(rec) {
       if (!rec || typeof rec !== 'object') return rec;
+      const options = arguments[1];
+      const deterministic = Boolean(options && options.deterministic);
       // Mantém os índices (respostas são indexadas por posição): questão inválida vira placeholder, nunca é removida
       const qs = Array.isArray(rec.questions) ? rec.questions.map((q) => sanitizeQuestion(q) || { ...PLACEHOLDER_Q }) : [];
       return {
-        id: rec.id || ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+        id: rec.id ? String(rec.id) : (deterministic ? '' : ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6))),
         title: rec.title || 'Simulado FGV',
         mode: rec.mode === 'prova' ? 'prova' : 'estudo',
         timerType: rec.timerType === 'down' ? 'down' : 'up',
@@ -3166,13 +3168,17 @@
         errorCauses: rec.errorCauses && typeof rec.errorCauses === 'object' ? rec.errorCauses : {},
         timePerQ: rec.timePerQ && typeof rec.timePerQ === 'object' ? rec.timePerQ : {},
         elapsedSec: Number(rec.elapsedSec) || 0,
-        startedAt: rec.startedAt || new Date().toISOString(),
+        startedAt: rec.startedAt || (deterministic ? null : new Date().toISOString()),
         finishedAt: rec.finishedAt || null
       };
     }
 
-    function normalizeBankStudyState(value) {
+    function normalizeBankStudyState(value, options = {}) {
+      const deterministic = Boolean(options && options.deterministic);
       const source = value && typeof value === 'object' ? value : {};
+      const setOwn = (target, key, val) => Object.defineProperty(target, key, {
+        value: val, enumerable: true, configurable: true, writable: true
+      });
       const cleanMap = (map, kind) => {
         const out = {};
         if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
@@ -3180,9 +3186,11 @@
           if (!key || key.length > 240) return;
           if (kind === 'consulted') {
             const count = Math.max(1, Math.min(100000, Number(item && item.count) || 1));
-            out[key] = { count, lastConsultedAt: Number(item && item.lastConsultedAt) || Date.now() };
+            const fallbackTs = deterministic ? 0 : Date.now();
+            setOwn(out, key, { count, lastConsultedAt: Number(item && item.lastConsultedAt) || fallbackTs });
           } else if (item) {
-            out[key] = { updatedAt: Number(item && item.updatedAt) || Date.now() };
+            const fallbackTs = deterministic ? 0 : Date.now();
+            setOwn(out, key, { updatedAt: Number(item && item.updatedAt) || fallbackTs });
           }
         });
         return out;
@@ -3198,13 +3206,13 @@
             if (!key || key.length > 240 || !item || typeof item !== 'object') return;
             const archivedAt = Number(item.archivedAt) || 0;
             const lastReviewedAt = Number(item.lastReviewedAt) || Number(item.updatedAt) || archivedAt;
-            if (lastReviewedAt > 0) out[key] = {
+            if (lastReviewedAt > 0) setOwn(out, key, {
               archivedAt,
               lastReviewedAt,
               updatedAt: Number(item.updatedAt) || lastReviewedAt,
               archived: item.archived !== false,
               reason: item.reason === 'corrected' || item.reason === 'restored' ? item.reason : 'manual'
-            };
+            });
           });
           return out;
         })()
@@ -3280,31 +3288,55 @@
       persistDb();
     }
 
-    function buildLoadedStudentDb(parsed, sharedBank) {
+    function buildLoadedStudentDb(parsed, sharedBank, options = {}) {
+      const deterministic = Boolean(options && options.deterministic);
+      // A base 3-way conserva IDs ausentes como ambiguidade. Na hidratação
+      // para uso da conta, cada registro legado precisa de identidade própria:
+      // caso contrário, activeExams sem ID colidem com activeExam e desaparecem.
+      const repairMissingIds = Boolean(options?.repairMissingIds);
+      const usedIds = new Set();
+      if (repairMissingIds) {
+        for (const value of [
+          ...(Array.isArray(parsed.history) ? parsed.history : []),
+          parsed.activeExam,
+          ...(Array.isArray(parsed.activeExams) ? parsed.activeExams : []),
+          ...(Array.isArray(parsed.studyEvents) ? parsed.studyEvents : [])
+        ]) {
+          if (value?.id) usedIds.add(String(value.id));
+        }
+      }
+      const withLocalId = (record, kind, index) => {
+        if (!repairMissingIds || !record || typeof record !== 'object' || record.id) return record;
+        const prefix = 'legacy_' + kind + '_' + index;
+        let id = prefix, suffix = 0;
+        while (usedIds.has(id)) id = prefix + '_' + (++suffix);
+        usedIds.add(id);
+        return { ...record, id };
+      };
       const loaded = {};
       loaded.history = Array.isArray(parsed.history)
-        ? parsed.history.filter((h) => h && typeof h === 'object').map(ensureRecordSchema)
+        ? parsed.history.filter((h) => h && typeof h === 'object').map((h, i) => ensureRecordSchema(withLocalId(h, 'history', i), { deterministic }))
         : [];
       // O banco é compartilhado e carregado da tabela estudo_bank_questions.
       // Backups pessoais antigos podem conter `bank`, mas não podem sobrescrever a biblioteca central.
       loaded.bank = sharedBank;
-      loaded.activeExam = parsed.activeExam ? ensureRecordSchema(parsed.activeExam) : null;
+      loaded.activeExam = parsed.activeExam ? ensureRecordSchema(withLocalId(parsed.activeExam, 'active', 0), { deterministic }) : null;
       // Compatibilidade: migra a sessão única antiga e carrega sessões interrompidas.
-      loaded.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map(ensureRecordSchema).filter((x) => x && x.id !== (loaded.activeExam && loaded.activeExam.id)).slice(0, 30);
+      loaded.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map((x, i) => ensureRecordSchema(withLocalId(x, 'interrupted', i), { deterministic })).filter((x) => x && x.id !== (loaded.activeExam && loaded.activeExam.id)).slice(0, 30);
       loaded.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
       loaded.uiThemeVersion = 2;
       loaded.updatedAt = Number(parsed.updatedAt) || 0;
       loaded.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
-      loaded.bankStudy = normalizeBankStudyState(parsed.bankStudy);
+      loaded.bankStudy = normalizeBankStudyState(parsed.bankStudy, { deterministic });
       loaded.studyEvents = Array.isArray(parsed.studyEvents)
-        ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev) => ({
-            id: String(ev.id || ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
+        ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev, i) => withLocalId(ev, 'event', i)).map((ev) => ({
+            id: ev.id ? String(ev.id) : (deterministic ? '' : ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
             title: String(ev.title || '').trim(),
             type: ['goal', 'law', 'exam'].includes(ev.type) ? ev.type : 'goal',
             date: String(ev.date),
             completed: Boolean(ev.completed),
             notes: String(ev.notes || ''),
-            createdAt: Number(ev.createdAt) || Date.now()
+            createdAt: Number(ev.createdAt) || (deterministic ? 0 : Date.now())
           })).filter((ev) => ev.title)
         : [];
       const cfg = parsed.srsConfig || {};
@@ -3318,7 +3350,7 @@
 
     function applyLoadedDb(parsed) {
       if (!parsed || typeof parsed !== 'object') return;
-      Object.assign(db, buildLoadedStudentDb(parsed, Array.isArray(db.bank) ? db.bank : []));
+      Object.assign(db, buildLoadedStudentDb(parsed, Array.isArray(db.bank) ? db.bank : [], { deterministic: true, repairMissingIds: true }));
       applyTheme();
       updateBankBadge();
     }
@@ -3702,7 +3734,64 @@
         confirmedMergeBase = null;
         return;
       }
-      confirmedMergeBase = { ownerId: activeUser.id, revision, data: JSON.parse(JSON.stringify(state)) };
+      confirmedMergeBase = { ownerId: activeUser.id, revision, data: canonicalizeStudentStateForMerge(state) };
+    }
+
+    function canonicalizeStudentStateForMerge(state) {
+      if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
+      const cloned = JSON.parse(JSON.stringify(state));
+      const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+      const categories = ['favorites', 'review', 'consulted', 'errorArchive'];
+      const validPresets = new Set(typeof SRS_PRESETS === 'object' && SRS_PRESETS ? Object.keys(SRS_PRESETS) : ['default', 'intensive', 'longterm']);
+      const isCanonicalCandidate = Boolean(
+        isMap(cloned) && cloned.schemaVersion === 1 &&
+        ['history', 'activeExams', 'studyEvents'].every((k) => Array.isArray(cloned[k])) &&
+        (cloned.activeExam === null || isMap(cloned.activeExam)) && isMap(cloned.srs) &&
+        isMap(cloned.bankStudy) && categories.every((k) => isMap(cloned.bankStudy[k])) &&
+        ['dark', 'light'].includes(cloned.theme) && isMap(cloned.srsConfig) &&
+        validPresets.has(cloned.srsConfig.preset) && Number.isInteger(cloned.srsConfig.batchLimit) &&
+        cloned.srsConfig.batchLimit >= 1 && cloned.srsConfig.batchLimit <= 100 &&
+        typeof cloned.srsConfig.includeUncertain === 'boolean'
+      );
+      if (!isCanonicalCandidate) return cloned;
+      const normalizeRecord = (rec) => (
+        isMap(rec) && typeof ensureRecordSchema === 'function'
+          ? ensureRecordSchema(rec, { deterministic: true })
+          : rec
+      );
+      const normalizeEvent = (ev) => {
+        if (!isMap(ev)) return ev;
+        return {
+          id: ev.id ? String(ev.id) : '',
+          title: String(ev.title || '').trim(),
+          type: ['goal', 'law', 'exam'].includes(ev.type) ? ev.type : 'goal',
+          date: ev.date !== undefined && ev.date !== null ? String(ev.date) : '',
+          completed: Boolean(ev.completed),
+          notes: String(ev.notes || ''),
+          createdAt: Number(ev.createdAt) || 0
+        };
+      };
+      return {
+        schemaVersion: 1,
+        history: cloned.history.map(normalizeRecord),
+        activeExam: cloned.activeExam ? normalizeRecord(cloned.activeExam) : null,
+        activeExams: cloned.activeExams.map(normalizeRecord),
+        theme: cloned.uiThemeVersion === undefined
+          ? cloned.theme
+          : (cloned.uiThemeVersion === 2 && cloned.theme === 'light' ? 'light' : 'dark'),
+        uiThemeVersion: 2,
+        updatedAt: Number(cloned.updatedAt) || 0,
+        srs: cloned.srs,
+        srsConfig: {
+          preset: cloned.srsConfig.preset,
+          batchLimit: cloned.srsConfig.batchLimit,
+          includeUncertain: cloned.srsConfig.includeUncertain
+        },
+        studyEvents: cloned.studyEvents.map(normalizeEvent),
+        bankStudy: typeof normalizeBankStudyState === 'function'
+          ? normalizeBankStudyState(cloned.bankStudy, { deterministic: true })
+          : cloned.bankStudy
+      };
     }
 
     function mergeBaseForRevision(revision) {
@@ -3712,11 +3801,16 @@
 
     function mergeIndependentStudentVersions(localState, cloudState) {
       const base = pendingSyncConflict ? mergeBaseForRevision(Number(pendingSyncConflict.localRevision) || 0) : null;
-      return syncCore.mergeIndependentStudentVersions(localState, cloudState, base, Object.keys(SRS_PRESETS));
+      return syncCore.mergeIndependentStudentVersions(
+        canonicalizeStudentStateForMerge(localState),
+        canonicalizeStudentStateForMerge(cloudState),
+        base ? canonicalizeStudentStateForMerge(base) : base,
+        Object.keys(SRS_PRESETS)
+      );
     }
 
     function showSyncConflictModal(canResolve = true) {
-      if (!pendingSyncConflict || !activeUser) return;
+      if (!pendingSyncConflict || !activeUser || (typeof authMode !== 'undefined' && authMode === 'recovery')) return;
       const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       const localSnapshot = serializeStudentState();
       const localBytes = syncCore.measureJsonBytes(localSnapshot);
@@ -4950,6 +5044,21 @@
         return;
       }
       try {
+        const isRecoveryLandingUrl = () => {
+          try {
+            const loc = typeof window !== 'undefined' ? window.location : null;
+            if (!loc) return false;
+            const hashParams = new URLSearchParams(String(loc.hash || '').replace(/^#/, ''));
+            const searchParams = new URLSearchParams(String(loc.search || '').replace(/^\?/, ''));
+            if (hashParams.get('error') || searchParams.get('error')) return false;
+            return (hashParams.get('type') === 'recovery' && Boolean(hashParams.get('access_token'))) ||
+              (searchParams.get('type') === 'recovery' && Boolean(searchParams.get('code') || searchParams.get('token_hash') || searchParams.get('token')));
+          } catch (_) {
+            return false;
+          }
+        };
+        const recoveryLanding = isRecoveryLandingUrl();
+        if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = recoveryLanding;
         const decodeJwtSub = (authHeader) => {
           if (!authHeader || !/^Bearer\s+/i.test(authHeader)) return null;
           const token = authHeader.replace(/^Bearer\s+/i, '').trim();
@@ -4966,7 +5075,7 @@
         };
         const baseFetch = typeof fetch === 'function' ? fetch.bind(globalThis) : window.fetch.bind(window);
         // Garante que nenhuma requisição /rest/v1/ iniciada por uma sessão saia pela rede
-        // após troca/encerramento de identidade ou com JWT de outro titular.
+        // após troca/encerramento de identidade, durante recovery ou com JWT de outro titular.
         const guardedFetch = (input, init = {}) => {
           const reqUrl = typeof input === 'string'
             ? input
@@ -4977,6 +5086,10 @@
               const err = new Error('Operação cancelada por mudança de sessão.');
               err.name = 'AbortError';
               return Promise.reject(err);
+            }
+            if ((typeof authMode !== 'undefined' && authMode === 'recovery') ||
+                (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery)) {
+              return Promise.reject(new Error('Operação remota bloqueada durante recuperação de senha.'));
             }
             const meta = signal ? globalThis.__estudoScopedRequests?.signalMeta?.get(signal) : null;
             const headers = new Headers(init?.headers || (input && typeof input === 'object' ? input.headers : undefined));
@@ -5005,7 +5118,21 @@
           handleAuthSession(session, event).catch((err) => console.warn('Falha na transição de autenticação:', err));
         });
         const { data, error } = await supabaseClient.auth.getSession();
-        if (error) throw error;
+        if (error) {
+          if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = false;
+          throw error;
+        }
+        if (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery) {
+          if (data.session && data.session.user) {
+            // Em @supabase/supabase-js v2, getSession() pode resolver antes do macrotask
+            // que entrega onAuthStateChange('PASSWORD_RECOVERY'). Como a URL de abertura
+            // trouxe type=recovery válido e getSession() confirmou a sessão, entrar direto
+            // em PASSWORD_RECOVERY impede que INITIAL_SESSION dispare GET/push prematuros.
+            await handleAuthSession(data.session, 'PASSWORD_RECOVERY');
+            return;
+          }
+          handleAuthSession.pendingUrlRecovery = false;
+        }
         await handleAuthSession(data.session, 'INITIAL_SESSION');
       } catch (err) {
         console.error('Falha ao iniciar Supabase Auth:', err);
@@ -5015,6 +5142,33 @@
 
     function handleAuthSession(session, eventName = '') {
       const incomingUserId = session?.user?.id || null;
+      if (eventName === 'PASSWORD_RECOVERY') {
+        handleAuthSession.pendingUrlRecovery = false;
+        // Deduplica PASSWORD_RECOVERY repetido (ex.: getSession() + macrotask de onAuthStateChange)
+        // quando já estamos em modo recovery para a mesma identidade.
+        if (typeof authMode !== 'undefined' && authMode === 'recovery' &&
+            session?.user && activeUser?.id === session.user.id && !authPendingCount) {
+          activeUser = session.user;
+          userStorageKey = STORAGE_KEY + ':' + session.user.id;
+          return Promise.resolve(true);
+        }
+      }
+      // Durante a abertura de um link de recuperação (type=recovery), o SDK do Supabase
+      // pode emitir SIGNED_IN/INITIAL_SESSION antes de PASSWORD_RECOVERY; aguardar o
+      // evento de recuperação sem hidratar, consultar /rest/v1/ ou alterar o cache local.
+      if (handleAuthSession.pendingUrlRecovery &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED'].includes(eventName)) {
+        return Promise.resolve(true);
+      }
+      // Enquanto a redefinição de senha estiver ativa, eventos de manutenção da mesma
+      // conta não podem sair do modo recovery nem disparar hidratação antes de USER_UPDATED.
+      if (typeof authMode !== 'undefined' && authMode === 'recovery' &&
+          session?.user && (!activeUser || activeUser.id === session.user.id) &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED'].includes(eventName)) {
+        activeUser = session.user;
+        userStorageKey = STORAGE_KEY + ':' + session.user.id;
+        return Promise.resolve(true);
+      }
       // Um INITIAL_SESSION tardio (ex.: getSession() resolvendo após login rápido)
       // jamais pode sobrescrever ou abortar um evento real já recebido nesta aba.
       if (eventName === 'INITIAL_SESSION' && handleAuthSession.hasLiveEvent) {
@@ -5877,9 +6031,10 @@
         const key = b.dataset.key, now = Date.now();
         const en = db.srs[key] || (db.srs[key] = { streak: 0, mastered: false, wrongCount: 0, reviewsDone: 0, intervalDays: 0, lastReviewedAt: now, nextReviewAt: startOfLocalDay(now) });
         const act = b.dataset.srsQ;
-        if (act === 'today') { en.mastered = false; en.nextReviewAt = startOfLocalDay(now); }
-        else if (act === 'mastered') en.mastered = true;
-        else if (act === 'reset') { en.streak = 0; en.mastered = false; srsSchedule(en, now); }
+        const nextReviewedAt = Math.max(now, (Number(en.lastReviewedAt) || 0) + 1);
+        if (act === 'today') { en.mastered = false; en.nextReviewAt = startOfLocalDay(now); en.lastReviewedAt = nextReviewedAt; }
+        else if (act === 'mastered') { en.mastered = true; en.lastReviewedAt = nextReviewedAt; }
+        else if (act === 'reset') { en.streak = 0; en.mastered = false; srsSchedule(en, now); en.lastReviewedAt = Math.max(en.lastReviewedAt || 0, nextReviewedAt); }
         persistDb();
         renderErrorNotebook();
       });
@@ -8178,6 +8333,19 @@
       pill.title = 'Clique para sincronizar ou resolver conflito entre dispositivos';
       pill.addEventListener('click', async () => {
         if (!activeUser) { showToast('Entre na sua conta para sincronizar.'); return; }
+        if ((typeof authMode !== 'undefined' && authMode === 'recovery') ||
+          (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) {
+          showToast('Conclua a autenticação ou o carregamento da conta antes de sincronizar.');
+          return;
+        }
+        if (restoreOperation) {
+          showToast('Aguarde a conclusão ou o cancelamento da restauração antes de sincronizar.');
+          return;
+        }
+        if (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) {
+          showToast('Aguarde a conclusão da resolução do conflito.');
+          return;
+        }
         if (cloudStale) {
           if (pendingSyncConflict) {
             if (navigator.onLine) await retryPendingSyncConflict();
@@ -8188,8 +8356,14 @@
           return;
         }
         if (!cloudReady) { showToast('Ainda carregando os dados da conta…'); return; }
-        hasPendingCloudSync = true;
-        writeLocalNow();
+        if (saveInFlight || (typeof saveInFlightPromise !== 'undefined' && saveInFlightPromise)) {
+          showToast('Sincronização já está em andamento.');
+          return;
+        }
+        if (!hasPendingCloudSync && !cloudSyncFailed && !(typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent)) {
+          showToast('Sua conta já está sincronizada.');
+          return;
+        }
         pushStudentState();
       });
       bindSrsEvents();
