@@ -5036,10 +5036,6 @@
         };
         const recoveryLanding = isRecoveryLandingUrl();
         if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = recoveryLanding;
-        if (recoveryLanding) {
-          setAuthMode('recovery');
-          setAuthFeedback('Verificando link de recuperação de senha...');
-        }
         const decodeJwtSub = (authHeader) => {
           if (!authHeader || !/^Bearer\s+/i.test(authHeader)) return null;
           const token = authHeader.replace(/^Bearer\s+/i, '').trim();
@@ -5068,7 +5064,8 @@
               err.name = 'AbortError';
               return Promise.reject(err);
             }
-            if (typeof authMode !== 'undefined' && authMode === 'recovery') {
+            if ((typeof authMode !== 'undefined' && authMode === 'recovery') ||
+                (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery)) {
               return Promise.reject(new Error('Operação remota bloqueada durante recuperação de senha.'));
             }
             const meta = signal ? globalThis.__estudoScopedRequests?.signalMeta?.get(signal) : null;
@@ -5100,15 +5097,18 @@
         const { data, error } = await supabaseClient.auth.getSession();
         if (error) {
           if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = false;
-          if (recoveryLanding) setAuthMode('login');
           throw error;
         }
         if (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery) {
-          await Promise.resolve();
-          if (handleAuthSession.pendingUrlRecovery) {
-            handleAuthSession.pendingUrlRecovery = false;
-            setAuthMode('login');
+          if (data.session && data.session.user) {
+            // Em @supabase/supabase-js v2, getSession() pode resolver antes do macrotask
+            // que entrega onAuthStateChange('PASSWORD_RECOVERY'). Como a URL de abertura
+            // trouxe type=recovery válido e getSession() confirmou a sessão, entrar direto
+            // em PASSWORD_RECOVERY impede que INITIAL_SESSION dispare GET/push prematuros.
+            await handleAuthSession(data.session, 'PASSWORD_RECOVERY');
+            return;
           }
+          handleAuthSession.pendingUrlRecovery = false;
         }
         await handleAuthSession(data.session, 'INITIAL_SESSION');
       } catch (err) {
@@ -5121,6 +5121,14 @@
       const incomingUserId = session?.user?.id || null;
       if (eventName === 'PASSWORD_RECOVERY') {
         handleAuthSession.pendingUrlRecovery = false;
+        // Deduplica PASSWORD_RECOVERY repetido (ex.: getSession() + macrotask de onAuthStateChange)
+        // quando já estamos em modo recovery para a mesma identidade.
+        if (typeof authMode !== 'undefined' && authMode === 'recovery' &&
+            session?.user && activeUser?.id === session.user.id && !authPendingCount) {
+          activeUser = session.user;
+          userStorageKey = STORAGE_KEY + ':' + session.user.id;
+          return Promise.resolve(true);
+        }
       }
       // Durante a abertura de um link de recuperação (type=recovery), o SDK do Supabase
       // pode emitir SIGNED_IN/INITIAL_SESSION antes de PASSWORD_RECOVERY; aguardar o

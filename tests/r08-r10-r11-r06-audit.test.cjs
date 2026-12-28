@@ -653,10 +653,13 @@ test('R-06 (complementar): abertura por URL #access_token=...&type=recovery com 
       onAuthStateChange: (cb) => { authCb = cb; return { data: { subscription: { unsubscribe: () => {} } } }; },
       getSession: async () => {
         // Simula GoTrueClient._initialize() com #access_token=...&type=recovery:
-        // emite SIGNED_IN, cede a microtask/rede (onde GET /rest/v1/ podia concluir), e depois emite PASSWORD_RECOVERY.
+        // SIGNED_IN pode chegar antes e PASSWORD_RECOVERY pode ser entregue via macrotask
+        // (setTimeout) DEPOIS de getSession() resolver.
         if (authCb) authCb('SIGNED_IN', session);
-        await new Promise((r) => setTimeout(r, 15));
-        if (authCb) authCb('PASSWORD_RECOVERY', session);
+        setTimeout(() => {
+          if (authCb) authCb('SIGNED_IN', session);
+          if (authCb) authCb('PASSWORD_RECOVERY', session);
+        }, 10);
         return { data: { session }, error: null };
       }
     },
@@ -791,6 +794,7 @@ test('R-06 (complementar): abertura por URL #access_token=...&type=recovery com 
   );
 
   await ctx.initializeAuthentication();
+  await new Promise((r) => setTimeout(r, 25));
   for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
 
   assert.equal(ctx.authMode, 'recovery', 'deve permanecer em modo recovery após abertura do link type=recovery');
