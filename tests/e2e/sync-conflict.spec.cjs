@@ -1845,7 +1845,8 @@ test('Exclusão transacional R-07 (btnWipeAll): falha de quota, alteração dura
 test('Pós-commit real e R-06: perda de resposta após commit real em substituição/wipe exige escolha manual e quota pós-ACK preserva edição de outra aba', async ({browser}) => {
   test.skip(!localQA, 'Homologação R-06 e pós-commit real reservada à stack descartável.');
   const userR06 = await createDisposableUser();
-  const a = await browser.newPage();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
   const b = await browser.newPage();
   const markerBase = 'QA-R06-BASE-' + randomUUID();
   const markerReplaceCommit = 'QA-R06-REPLACE-COMMIT-' + randomUUID();
