@@ -740,3 +740,31 @@ test('R-06: ACK da aba A com quota não descarta edição pendente da aba B na m
   assert.equal(t.storage.get(t.storageKey), peerRaw,
     'ACK da aba A não confirma a edição independente da aba B');
 });
+
+test('R-06: flushPendingPersistence (pagehide/visibilitychange) sem pendência local não sobrescreve cache pendente da aba irmã', async () => {
+  const t = createHarness({ stateRevision: 5, cloudReady: true });
+  t.ctx.hasPendingCloudSync = false;
+  t.ctx.localDebounceTimer = null;
+  t.ctx.pendingSyncConflict = null;
+  // Aba irmã gravou edição pendente no localStorage compartilhado enquanto aba A está limpa
+  const peerCache = {
+    __estudoCache: true,
+    revision: 4,
+    pending: true,
+    manualSyncIntent: 'replace',
+    data: makeFullState({ studyEvents: [makeEvent('peer-unsynced-edit')] }),
+    syncConflict: null,
+    savedAt: '2026-12-28T00:05:00.000Z'
+  };
+  const peerRaw = JSON.stringify(peerCache);
+  t.storage.set(t.storageKey, peerRaw);
+
+  await t.ctx.flushPendingPersistence();
+
+  assert.equal(
+    t.storage.get(t.storageKey),
+    peerRaw,
+    'pagehide/visibilitychange de aba limpa não pode sobrescrever cache pendente gravado por aba irmã'
+  );
+});
+

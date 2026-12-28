@@ -4738,10 +4738,20 @@
       if (!activeUser || authMode === 'recovery' || hydratedUserId !== activeUser.id) return;
       const ownerId = activeUser.id;
       const generation = authGeneration;
+      const hadLocalDebounce = Boolean(localDebounceTimer);
       clearTimeout(localDebounceTimer);
       localDebounceTimer = null;
-      if (activeUser) writeLocalNow();
       const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      const hasLocalPending = Boolean(
+        hadLocalDebounce ||
+        hasPendingCloudSync ||
+        pendingSyncConflict ||
+        (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
+        restoreOperation?.phase === 'rpc' ||
+        (resolvingConflict && conflictResolutionOperation?.phase === 'rpc') ||
+        (typeof writeLocalNow === 'function' && writeLocalNow.volatileCaches?.has(userStorageKey))
+      );
+      if (activeUser && hasLocalPending) writeLocalNow();
       if (restoreOperation?.phase === 'rpc' || resolvingConflict) return;
       if (saveInFlightPromise) {
         try { await saveInFlightPromise; } catch (_) {}
