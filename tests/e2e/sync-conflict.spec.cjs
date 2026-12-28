@@ -1270,6 +1270,277 @@ test('Autenticação e persistência: recuperação após 401/JWT via TOKEN_REFR
   }
 });
 
+test('Persistência D8: carregamento inicial atrasado com visibilitychange, pagehide e online preserva revisão, restorePending e conflito manual', async ({browser}) => {
+  test.skip(!localQA, 'Homologação D8 de carregamento inicial atrasado reservada à stack descartável.');
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerD8 = 'QA-D8-PREHYDRATE-' + randomUUID();
+  let initial, restored, releaseRestore = () => {}, releaseGet = () => {};
+  const restoreFilter = '**/rest/v1/rpc/restore_estudo_state_version';
+  const stateFilter = '**/rest/v1/estudo_student_states?*';
+  try {
+    await login(a);
+    await login(b);
+    initial = await cache(a);
+    check(equal(initial.data, (await reload(b, initial.owner)).data), 'Bases QA diferentes');
+
+    // Cria revisão confirmada com markerD8 para garantir snapshot anterior restaurável.
+    await view(a, 'plan');
+    await add(a, markerD8);
+    await synced(a);
+    const savedState = await cache(a);
+    check(savedState.revision === initial.revision + 1 && savedState.data.studyEvents.some(e => e.title === markerD8),
+      'Revisão base para teste D8 não foi confirmada');
+
+    const snapshots = await versions(a);
+    check(snapshots.length > 0, 'Fixture sem versões preservadas para D8');
+    const target = snapshots[0];
+
+    // Produz restorePending durável (operação incerta) no cache pessoal com revisão > 0 e markerD8 preservado.
+    const restoreGate = new Promise(r => { releaseRestore = r; });
+    await a.route(restoreFilter, async route => {
+      check(new URL(route.request().url()).origin === 'http://127.0.0.1:54321', 'RPC fora do ambiente descartável');
+      const response = await route.fetch();
+      const body = await response.json();
+      restored = Array.isArray(body) ? body[0] : body;
+      await restoreGate;
+      try { await route.abort('internetdisconnected'); } catch (_) {}
+    });
+
+    const restoreBtn = a.locator('[data-restore-version="' + target.id + '"]');
+    await expect(restoreBtn).toBeEnabled();
+    await restoreBtn.click();
+    await a.locator('#btnConfirmOk').click();
+    await expect.poll(() => Boolean(restored?.ok)).toBe(true);
+
+    const beforeReload = await cache(a);
+    check(beforeReload.revision === savedState.revision && beforeReload.pending === true &&
+      beforeReload.restorePending === true && beforeReload.data.studyEvents.some(e => e.title === markerD8),
+      'Estado pendente/incerto esperado antes da recarga não foi persistido no cache');
+
+    // Recarrega retendo o GET inicial antes de a hidratação concluir e dispara visibilitychange, pagehide e online.
+    await a.unroute(restoreFilter);
+    let heldGet = false, markGetInFlight;
+    const getInFlight = new Promise(r => { markGetInFlight = r; });
+    const getGate = new Promise(r => { releaseGet = r; });
+    const preHydrationCalls = [];
+    let watchingPreHydration = true;
+    a.on('request', req => {
+      if (!watchingPreHydration) return;
+      const pathname = new URL(req.url()).pathname;
+      if (['/rest/v1/rpc/save_estudo_state', '/rest/v1/rpc/resolve_estudo_sync_conflict_v2',
+        '/rest/v1/rpc/get_estudo_questions', '/rest/v1/rpc/is_estudo_admin'].includes(pathname)) {
+        preHydrationCalls.push(pathname);
+      }
+    });
+    await a.route(stateFilter, async route => {
+      if (!heldGet && route.request().method() === 'GET') {
+        heldGet = true;
+        markGetInFlight();
+        await getGate;
+      }
+      try { await route.continue(); } catch (_) {}
+    });
+
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    releaseRestore();
+    await withTimeout(getInFlight, 30000, 'GET inicial de estudo_student_states não entrou em voo');
+    await expect(a.locator('.app-shell')).toBeHidden();
+
+    const onDelayedGetStart = await cache(a);
+    check(onDelayedGetStart.revision === savedState.revision && onDelayedGetStart.pending === true &&
+      onDelayedGetStart.restorePending === true && equal(onDelayedGetStart.data, beforeReload.data),
+      'Cache pendente/incerto divergiu na entrada da recarga antes dos eventos de ciclo de vida');
+
+    await a.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new Event('online'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+    await a.waitForTimeout(400);
+
+    const duringDelay = await cache(a);
+    check(equal(duringDelay, onDelayedGetStart),
+      'Eventos visibilitychange/pagehide/online durante GET inicial atrasado alteraram ou sobrescreveram o cache pendente');
+    check(preHydrationCalls.length === 0,
+      'Evento online antes da hidratação inicial disparou RPCs indevidas: ' + preHydrationCalls.join(', '));
+
+    // Libera GET inicial: hidratação deve abrir conflito manual (manualOnly) sem push/merge automático.
+    watchingPreHydration = false;
+    let autoWrites = 0;
+    a.on('request', req => {
+      if (req.method() === 'POST' && (req.url().endsWith('/rpc/save_estudo_state') || req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2'))) {
+        autoWrites++;
+      }
+    });
+    releaseGet();
+    await a.unroute(stateFilter);
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 45000 });
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await a.waitForTimeout(500);
+    check(autoWrites === 0, 'Conflito manual de restauração incerta disparou gravação/mesclagem automática');
+
+    const afterHydration = await cache(a);
+    check(afterHydration.pending === true && afterHydration.syncConflict?.manualOnly === true &&
+      afterHydration.data.studyEvents.some(e => e.title === markerD8),
+      'Marcador manualOnly ou conteúdo pendente não preservados após hidratação');
+
+    // Escolha explícita confirma convergência no servidor.
+    await a.locator('#btnKeepLocalVersion').click();
+    await synced(a);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+
+    const finalRemote = await reload(b, initial.owner);
+    check(finalRemote.revision === restored.revision + 1 &&
+      finalRemote.data.studyEvents.some(e => e.title === markerD8),
+      'Progresso pendente preservado em D8 não convergiu no servidor após escolha explícita');
+    console.log('D8 carregamento inicial atrasado QA: cache, revisão, restorePending e conflito manual preservados; revisão', finalRemote.revision);
+  } finally {
+    releaseRestore();
+    releaseGet();
+    try {
+      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await a.context().close();
+      if (initial) await cleanup(b, initial, [markerD8]);
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+test('Autenticação D8/D8b: PASSWORD_RECOVERY real (Mailpit) com visibilitychange, pagehide e online preserva cache pendente até concluir nova senha', async ({browser}) => {
+  test.skip(!localQA, 'Homologação D8/D8b de PASSWORD_RECOVERY via Mailpit reservada à stack descartável.');
+  const userRec = await createDisposableUser();
+  const newPassword = 'QaRecNew!' + randomUUID();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerInit = 'QA-D8-REC-INIT-' + randomUUID();
+  const markerPending = 'QA-D8-REC-PEND-' + randomUUID();
+  const markerPostRec = 'QA-D8-REC-POST-' + randomUUID();
+  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  try {
+    await login(a, userRec);
+    await view(a, 'plan');
+    await add(a, markerInit);
+    await synced(a);
+    const rev1 = await cacheFor(a, userRec.id);
+    check(rev1 && rev1.revision === 1 && rev1.data.studyEvents.some(e => e.title === markerInit),
+      'Estado inicial da conta sintética de recuperação não foi confirmado');
+
+    // Gera alteração local pendente (sem confirmar no servidor) no cache exclusivo de userRec.
+    await a.route(saveFilter, route => route.fulfill({ status: 503, json: { message: 'QA indisponível pré-recovery' } }));
+    await add(a, markerPending);
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userRec.id);
+      return Boolean(c && c.pending && c.revision === 1 && c.data.studyEvents.some(e => e.title === markerPending));
+    }).toBe(true);
+    const cachedBeforeRecovery = await cacheFor(a, userRec.id);
+
+    // Solicita recuperação real de senha e captura o link via Mailpit local (mantém saveFilter 503 durante unload).
+    const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+    const anonMatch = cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/);
+    const anonKey = process.env.QA_ANON_KEY || (anonMatch && anonMatch[1]) || '';
+    check(anonKey, 'QA_ANON_KEY ausente');
+    const recRes = await fetch('http://127.0.0.1:54321/auth/v1/recover?redirect_to=' + encodeURIComponent(new URL(baseUrl).origin), {
+      method: 'POST',
+      headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: userRec.email })
+    });
+    check(recRes.ok, 'Falha ao solicitar e-mail de recuperação de senha na stack local');
+
+    let recoveryLink = null;
+    for (let i = 0; i < 30 && !recoveryLink; i++) {
+      const list = await (await fetch('http://127.0.0.1:54324/api/v1/messages')).json();
+      const candidates = (list.messages || []).filter(m => m.To?.some(x => x.Address === userRec.email));
+      for (const m of candidates) {
+        const msg = await (await fetch('http://127.0.0.1:54324/api/v1/message/' + m.ID)).json();
+        const html = msg.HTML || msg.Text || '';
+        const match = html.match(/https?:\/\/(?:127\.0\.0\.1|localhost):54321\/auth\/v1\/verify\?[^"'\s<>]+/);
+        const candidateLink = match?.[0]?.replaceAll('&amp;', '&') || '';
+        if (candidateLink.includes('type=recovery')) {
+          recoveryLink = candidateLink.replace('://localhost:', '://127.0.0.1:');
+          break;
+        }
+      }
+      if (!recoveryLink) await new Promise(r => setTimeout(r, 1000));
+    }
+    check(recoveryLink, 'Link de recuperação (type=recovery) não chegou ao Mailpit');
+
+    await a.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
+    await expect(a.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
+    await expect(a.locator('.app-shell')).toBeHidden();
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+
+    // Agora libera a rede (unroute saveFilter) em modo PASSWORD_RECOVERY e monitora qualquer chamada /rest/v1/.
+    await a.unroute(saveFilter);
+    const cachedOnRecoveryEntry = await cacheFor(a, userRec.id);
+    check(cachedOnRecoveryEntry && cachedOnRecoveryEntry.pending === true && cachedOnRecoveryEntry.revision === 1 &&
+      equal(cachedOnRecoveryEntry.data, cachedBeforeRecovery.data),
+      'Cache pendente não estava intacto ao entrar em PASSWORD_RECOVERY');
+
+    const recoveryRestCalls = [];
+    let watchingRecovery = true;
+    a.on('request', req => {
+      if (!watchingRecovery) return;
+      const pathname = new URL(req.url()).pathname;
+      if (pathname.startsWith('/rest/v1/')) recoveryRestCalls.push(pathname);
+    });
+
+    // Dispara visibilitychange, pagehide e online durante PASSWORD_RECOVERY com rede liberada.
+    await a.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new Event('online'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+    await a.waitForTimeout(500);
+
+    const cachedDuringRecovery = await cacheFor(a, userRec.id);
+    check(equal(cachedDuringRecovery, cachedOnRecoveryEntry),
+      'Cache pendente foi alterado ou perdido por visibilitychange/pagehide/online durante PASSWORD_RECOVERY');
+    check(recoveryRestCalls.length === 0,
+      'Evento online durante PASSWORD_RECOVERY disparou chamadas /rest/v1/ indevidas: ' + recoveryRestCalls.join(', '));
+    await expect(a.locator('#authTitle')).toHaveText('Definir nova senha');
+    await expect(a.locator('.app-shell')).toBeHidden();
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+
+    // Conclui a definição da nova senha -> sai de recovery, reidrata e sincroniza markerPending.
+    watchingRecovery = false;
+    await a.locator('#authPassword').fill(newPassword);
+    await a.locator('#authSubmit').click();
+    await synced(a);
+
+    await login(b, { email: userRec.email, password: newPassword });
+    const remoteAfterRec = await reload(b, userRec.id);
+    check(remoteAfterRec.revision === 2 &&
+      remoteAfterRec.data.studyEvents.some(e => e.title === markerInit) &&
+      remoteAfterRec.data.studyEvents.some(e => e.title === markerPending),
+      'Alteração pendente pré-recovery não convergiu no servidor após redefinir senha');
+
+    // Confirma que após sair do modo recovery novas edições voltam a persistir normalmente.
+    await view(a, 'plan');
+    await add(a, markerPostRec);
+    await synced(a);
+    const remotePostRec = await reload(b, userRec.id);
+    check(remotePostRec.revision === 3 &&
+      remotePostRec.data.studyEvents.some(e => e.title === markerPostRec),
+      'Persistência pós-recovery não funcionou após sair do modo recovery');
+    console.log('D8/D8b PASSWORD_RECOVERY QA: cache pendente preservado sob visibilitychange/pagehide/online e sincronizado; revisão', remotePostRec.revision);
+  } finally {
+    try {
+      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
 
 
 
