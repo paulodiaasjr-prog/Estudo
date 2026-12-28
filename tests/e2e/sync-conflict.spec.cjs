@@ -1842,6 +1842,272 @@ test('Exclusão transacional R-07 (btnWipeAll): falha de quota, alteração dura
   }
 });
 
+test('Pós-commit real e R-06: perda de resposta após commit real em substituição/wipe exige escolha manual e quota pós-ACK evita conflito fantasma no reload', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-06 e pós-commit real reservada à stack descartável.');
+  const userR06 = await createDisposableUser();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerBase = 'QA-R06-BASE-' + randomUUID();
+  const markerReplaceCommit = 'QA-R06-REPLACE-COMMIT-' + randomUUID();
+  const markerQuotaPostAck = 'QA-R06-QUOTA-ACK-' + randomUUID();
+  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const file = value => ({ name: 'qa-r06-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
+  async function uploadReplace(value) {
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator('#btnImportBackupReplace').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file(value));
+  }
+  const makeBackup = (baseData, id, title) => ({
+    ...baseData,
+    studyEvents: [{ id, title, date: '2027-04-20', type: 'goal', completed: false, notes: '', createdAt: Date.now() }]
+  });
+  let autoResolveRequests = 0;
+  let countAutoResolve = false;
+  a.on('request', req => {
+    if (countAutoResolve && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) {
+      autoResolveRequests++;
+    }
+  });
+  try {
+    await login(a, userR06);
+    await login(b, userR06);
+    await view(a, 'plan');
+    await add(a, markerBase);
+    await synced(a);
+    const baseA = await cacheFor(a, userR06.id);
+    const baseB = await reload(b, userR06.id);
+    check(baseA.revision === 1 && baseB.revision === 1, 'Base inicial R-06 não sincronizada');
+
+    // Fase A: substituição de backup com commit REAL no Postgres seguido de perda da resposta HTTP.
+    let replaceCommittedRev = 0;
+    let droppedReplace = false;
+    await a.route(saveFilter, async route => {
+      if (!droppedReplace) {
+        droppedReplace = true;
+        const realRes = await route.fetch();
+        const rows = await realRes.json().catch(() => []);
+        replaceCommittedRev = Number(rows?.[0]?.revision) || 0;
+        check(realRes.ok() && rows?.[0]?.ok === true && replaceCommittedRev === 2,
+          'Commit real de substituição não ocorreu no servidor antes da perda de resposta');
+        return route.fulfill({ status: 503, json: { message: 'QA perda de resposta pós-commit (replace)' } });
+      }
+      return route.continue();
+    });
+    await view(a, 'backup');
+    const bkp1 = makeBackup(baseA.data, 'r06-rep-' + randomUUID(), markerReplaceCommit);
+    await uploadReplace(bkp1);
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userR06.id);
+      return Boolean(droppedReplace && replaceCommittedRev === 2 && c?.pending && c.revision === 1 && c.manualSyncIntent === 'replace');
+    }).toBe(true);
+    const serverAfterReplaceDrop = await reload(b, userR06.id);
+    check(serverAfterReplaceDrop.revision === 2 &&
+      serverAfterReplaceDrop.data.studyEvents.some(e => e.title === markerReplaceCommit),
+      'Servidor não refletiu commit real de substituição antes da perda de resposta');
+
+    await a.unroute(saveFilter);
+    autoResolveRequests = 0;
+    countAutoResolve = true;
+    await observe(a, 'estudo_student_states', () => a.reload());
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await a.waitForTimeout(400);
+    check(autoResolveRequests === 0, 'Reload após commit real perdido (replace) disparou auto-merge');
+    const conflictReplace = await cacheFor(a, userR06.id);
+    check(conflictReplace.syncConflict?.manualOnly === true && conflictReplace.manualSyncIntent === 'replace',
+      'Reload pós-commit perdido (replace) não manteve manualOnly/manualSyncIntent');
+    countAutoResolve = false;
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnUseCloudVersion').click());
+    await synced(a);
+    const afterPhaseA = await cacheFor(a, userR06.id);
+    check(afterPhaseA.revision === 2 && !afterPhaseA.pending && !afterPhaseA.manualSyncIntent,
+      'Resolução explícita após commit perdido (replace) não convergiu na rev 2');
+
+    // Fase B: exclusão deliberada (btnWipeAll) com commit REAL no Postgres seguido de perda da resposta HTTP.
+    let wipeCommittedRev = 0;
+    let droppedWipe = false;
+    await a.route(saveFilter, async route => {
+      if (!droppedWipe) {
+        droppedWipe = true;
+        const realRes = await route.fetch();
+        const rows = await realRes.json().catch(() => []);
+        wipeCommittedRev = Number(rows?.[0]?.revision) || 0;
+        check(realRes.ok() && rows?.[0]?.ok === true && wipeCommittedRev === 3,
+          'Commit real de wipe não ocorreu no servidor antes da perda de resposta');
+        return route.fulfill({ status: 503, json: { message: 'QA perda de resposta pós-commit (wipe)' } });
+      }
+      return route.continue();
+    });
+    await view(a, 'backup');
+    await a.locator('#btnWipeAll').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userR06.id);
+      return Boolean(droppedWipe && wipeCommittedRev === 3 && c?.pending && c.revision === 2 && c.manualSyncIntent === 'wipe');
+    }).toBe(true);
+    const serverAfterWipeDrop = await reload(b, userR06.id);
+    check(serverAfterWipeDrop.revision === 3 && serverAfterWipeDrop.data.studyEvents.length === 0,
+      'Servidor não refletiu commit real de wipe antes da perda de resposta');
+
+    await a.unroute(saveFilter);
+    autoResolveRequests = 0;
+    countAutoResolve = true;
+    await observe(a, 'estudo_student_states', () => a.reload());
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await a.waitForTimeout(400);
+    check(autoResolveRequests === 0, 'Reload após commit real perdido (wipe) disparou auto-merge');
+    const conflictWipe = await cacheFor(a, userR06.id);
+    check(conflictWipe.syncConflict?.manualOnly === true && conflictWipe.manualSyncIntent === 'wipe',
+      'Reload pós-commit perdido (wipe) não manteve manualOnly/manualSyncIntent');
+    countAutoResolve = false;
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnUseCloudVersion').click());
+    await synced(a);
+    const afterPhaseB = await cacheFor(a, userR06.id);
+    check(afterPhaseB.revision === 3 && !afterPhaseB.pending && !afterPhaseB.manualSyncIntent,
+      'Resolução explícita após commit perdido (wipe) não convergiu na rev 3');
+
+    // Fase C: falha de quota irrecuperável pós-ACK em substituição de backup -> invalida cache obsoleto pendente evitando conflito fantasma no reload (R-06).
+    let ackQuotaRev = 0;
+    let interceptedAckQuota = false;
+    await a.route(saveFilter, async route => {
+      if (!interceptedAckQuota) {
+        interceptedAckQuota = true;
+        const realRes = await route.fetch();
+        const rows = await realRes.json().catch(() => []);
+        ackQuotaRev = Number(rows?.[0]?.revision) || 0;
+        check(realRes.ok() && rows?.[0]?.ok === true && ackQuotaRev === 4,
+          'Commit real para prova de quota pós-ACK não atingiu rev 4');
+        await a.evaluate(() => {
+          const original = Storage.prototype.setItem;
+          Storage.prototype.setItem = function(key, value) {
+            if (key.startsWith('estudo_student_cache_v1:')) throw new DOMException('QA R06 quota pós-ACK', 'QuotaExceededError');
+            return original.call(this, key, value);
+          };
+          window.__qaRestoreR06Storage = () => { Storage.prototype.setItem = original; delete window.__qaRestoreR06Storage; };
+        });
+        return route.fulfill({ status: realRes.status(), contentType: 'application/json', body: JSON.stringify(rows) });
+      }
+      return route.continue();
+    });
+    await view(a, 'backup');
+    const bkpQuota = makeBackup(afterPhaseB.data, 'r06-qack-' + randomUUID(), markerQuotaPostAck);
+    try {
+      await uploadReplace(bkpQuota);
+      await expect(a.locator('#syncStatus')).toHaveText(/Salvo na nuvem — cache local não atualizado/i, { timeout: 20000 });
+      check(ackQuotaRev === 4, 'ACK remoto sob quota não confirmou rev 4');
+      check(await cacheFor(a, userR06.id) === null,
+        'Cache obsoleto pendente (manualSyncIntent=replace) deveria ser invalidado pós-ACK sob quota irrecuperável');
+    } finally {
+      await a.unroute(saveFilter);
+      await a.evaluate(() => window.__qaRestoreR06Storage && window.__qaRestoreR06Storage());
+    }
+
+    // Recarrega A: deve abrir limpo na rev 4, sem conflito fantasma!
+    await observe(a, 'estudo_student_states', () => a.reload());
+    await synced(a);
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterReloadA = await cacheFor(a, userR06.id);
+    const afterReloadB = await reload(b, userR06.id);
+    check(afterReloadA.revision === 4 && !afterReloadA.pending && !afterReloadA.manualSyncIntent &&
+      afterReloadB.revision === 4 && afterReloadB.data.studyEvents.some(e => e.title === markerQuotaPostAck),
+      'Reload após quota pós-ACK não abriu limpo na rev 4');
+    console.log('R-06 + pós-commit real QA: replace/wipe pós-commit perdido e quota pós-ACK sem conflito fantasma validados; revisão', afterReloadB.revision);
+  } finally {
+    try {
+      await a.evaluate(() => window.__qaRestoreR06Storage && window.__qaRestoreR06Storage()).catch(() => {});
+      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertura offline sem cache preserva dados pessoais e reconexão recarrega biblioteca', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-11 de cache da biblioteca reservada à stack descartável.');
+  const userR11 = await createDisposableUser();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerInit = 'QA-R11-INIT-' + randomUUID();
+  const markerOffline = 'QA-R11-OFFLINE-' + randomUUID();
+  const restFilter = '**/rest/v1/**';
+  try {
+    await login(a, userR11);
+    await view(a, 'plan');
+    await add(a, markerInit);
+    await synced(a);
+    const hasLibAfterLogin = await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1') !== null);
+    check(hasLibAfterLogin, 'Cache da biblioteca deveria estar presente após login online');
+
+    // Fase A: logout explícito limpa estudo_library_cache_v1 e zera o badge de biblioteca em memória.
+    await a.locator('#btnSignOut').click();
+    await expect(a.locator('#authGate')).toBeVisible({ timeout: 20000 });
+    const libAfterSignOut = await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1'));
+    const bankBadgeAfterSignOut = Number((await a.locator('#bankCountBadge').textContent() || '0').trim());
+    check(libAfterSignOut === null && bankBadgeAfterSignOut === 0,
+      'Logout explícito não limpou estudo_library_cache_v1 ou manteve questões em memória');
+
+    // Fase B: novo login, cria alteração pendente offline, remove estudo_library_cache_v1 e recarrega offline -> app abre sem authGate preservando dados pessoais.
+    await a.locator('#authEmail').fill(userR11.email);
+    await a.locator('#authPassword').fill(userR11.password);
+    await a.locator('#authSubmit').click();
+    await synced(a);
+    await view(a, 'plan');
+
+    await a.route(restFilter, route => route.abort('internetdisconnected'));
+    await add(a, markerOffline);
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userR11.id);
+      return Boolean(c?.pending && c.data.studyEvents.some(e => e.title === markerOffline));
+    }).toBe(true);
+    await a.evaluate(() => localStorage.removeItem('estudo_library_cache_v1'));
+    check(await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1')) === null,
+      'Falha ao remover estudo_library_cache_v1 para simular abertura degradada');
+
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#authGate')).toBeHidden();
+    await expect(a.locator('#syncStatus')).toHaveText(/Offline/i);
+    const cacheOffline = await cacheFor(a, userR11.id);
+    check(cacheOffline?.pending === true &&
+      cacheOffline.data.studyEvents.some(e => e.title === markerInit) &&
+      cacheOffline.data.studyEvents.some(e => e.title === markerOffline),
+      'Dados pessoais offline não foram preservados na abertura sem cache de biblioteca');
+
+    // Fase C: reconexão online recarrega biblioteca (get_estudo_questions) e sincroniza pendência pessoal na rev 2.
+    await a.unroute(restFilter);
+    const libRespPromise = a.waitForResponse(
+      r => new URL(r.url()).pathname.endsWith('/rest/v1/rpc/get_estudo_questions') && r.ok(),
+      { timeout: 30000 }
+    );
+    await a.evaluate(() => window.dispatchEvent(new Event('online')));
+    await libRespPromise;
+    await synced(a);
+
+    const hasLibAfterReconnect = await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1') !== null);
+    check(hasLibAfterReconnect, 'Reconexão online não recarregou nem recriou cache da biblioteca');
+    await login(b, userR11);
+    const remoteFinal = await reload(b, userR11.id);
+    check(remoteFinal.revision === 2 &&
+      remoteFinal.data.studyEvents.some(e => e.title === markerInit) &&
+      remoteFinal.data.studyEvents.some(e => e.title === markerOffline),
+      'Alteração pendente offline não convergiu na rev 2 após abertura degradada e reconexão');
+    console.log('R-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
+  } finally {
+    try {
+      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+
 
 
 
