@@ -1106,10 +1106,13 @@ test('Autenticação (duas identidades): transição A -> B com RPC atrasada e q
       !remoteA1.data.studyEvents.some(e => e.title === markerB),
       'Estado remoto da conta A contaminado por dados da conta B');
 
-    // Retorna para Conta A: mesclagem 3-way converge markerA1 (nuvem) + markerA2 (cache local de A) sem perda.
+    // Retorna para Conta A: sem base confirmada em memória após troca de conta, exige resolução manual segura.
     await a.unroute(saveFilter);
     await aAuth.signIn({ email, password });
     await expect(a.locator('#profileEmail')).toHaveText(email, { timeout: 45000 });
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 45000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await a.locator('#btnKeepLocalVersion').click();
     await synced(a);
 
     const remoteA2 = await reload(aVerify, initialA.owner);
@@ -1208,6 +1211,8 @@ test('Autenticação e persistência: recuperação após 401/JWT via TOKEN_REFR
     });
     check(recovered401.rows[0]?.ok === true, 'TOKEN_REFRESHED não retomou gravação pendente após 401');
     await synced(a);
+    await aAuth.close();
+    aAuth = null;
     const after401 = await reload(b, initial.owner);
     check(after401.data.studyEvents.some(e => e.title === marker401), 'Alteração pós-401 não convergiu no servidor');
 
