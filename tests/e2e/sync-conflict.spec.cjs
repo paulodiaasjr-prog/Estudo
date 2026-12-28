@@ -2297,6 +2297,11 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     await expect(aRec.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
     await expect(aRec.locator('.app-shell')).toBeHidden();
     await expect(aRec.locator('#syncConflictModal')).toBeHidden();
+    const cacheOnRecoveryEntry = await cacheFor(aRec, userCase.id);
+    check(cacheOnRecoveryEntry?.restorePending === true && cacheOnRecoveryEntry.pending === true &&
+      cacheOnRecoveryEntry.revision === cacheBeforeRecovery.revision &&
+      equal(cacheOnRecoveryEntry.data, cacheBeforeRecovery.data),
+      'restorePending não estava intacto ao entrar em PASSWORD_RECOVERY');
 
     await aRec.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
@@ -2307,8 +2312,9 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     });
     await aRec.waitForTimeout(400);
     const cacheDuringRec = await cacheFor(aRec, userCase.id);
-    check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true && equal(cacheDuringRec, cacheBeforeRecovery),
-      'restorePending não preservado durante PASSWORD_RECOVERY: ' + JSON.stringify({
+    check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true &&
+      equal(cacheDuringRec, cacheOnRecoveryEntry),
+      'restorePending alterado por visibilitychange/pagehide/online durante PASSWORD_RECOVERY: ' + JSON.stringify({
         restorePending: cacheDuringRec?.restorePending,
         pending: cacheDuringRec?.pending,
         manualOnly: cacheDuringRec?.syncConflict?.manualOnly ?? null,
