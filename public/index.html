@@ -2872,6 +2872,8 @@
     let authPendingCount = 0;
     let hydratedUserId = null;
     let libraryCacheKey = 'estudo_library_cache_v1';
+    const MAX_LIBRARY_CACHE_BYTES = 2 * 1024 * 1024;
+    let libraryLoaded = false;
 
     const $ = (id) => document.getElementById(id);
     const LETTERS = ['A', 'B', 'C', 'D', 'E'];
@@ -3475,6 +3477,26 @@
       return candidate;
     }
 
+    function reclaimExpendableStorageForPersonalCache() {
+      // Libera exclusivamente caches secundários deriváveis/legados sob pressão de quota.
+      // Jamais remove caches pessoais (estudo_student_cache_v1:<uid>) de nenhuma conta.
+      if (typeof localStorage === 'undefined' || typeof localStorage.removeItem !== 'function') return false;
+      let freed = false;
+      const keysToReclaim = [];
+      if (typeof libraryCacheKey !== 'undefined' && libraryCacheKey) keysToReclaim.push(libraryCacheKey);
+      if (typeof STORAGE_KEY !== 'undefined' && STORAGE_KEY) keysToReclaim.push(STORAGE_KEY);
+      for (const key of keysToReclaim) {
+        try {
+          const existed = typeof localStorage.getItem === 'function' ? localStorage.getItem(key) !== null : true;
+          if (existed) {
+            localStorage.removeItem(key);
+            freed = true;
+          }
+        } catch (_) {}
+      }
+      return freed;
+    }
+
     function commitBackupCandidate(candidate, options = {}) {
       // A atualização atômica do item de cache precisa funcionar antes da troca de estado.
       if (!activeUser || !userStorageKey || (typeof STORAGE_KEY !== 'undefined' && userStorageKey !== STORAGE_KEY + ':' + activeUser.id)) {
@@ -3485,7 +3507,7 @@
       const existingIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
         ? pendingManualSyncIntent : null;
       const manualSyncIntent = requestedIntent || existingIntent || null;
-      localStorage.setItem(userStorageKey, JSON.stringify({
+      const serialized = JSON.stringify({
         __estudoCache: true,
         revision: stateRevision,
         pending: true,
@@ -3493,7 +3515,16 @@
         data: serializeStudentState(candidate),
         syncConflict: null,
         savedAt: new Date().toISOString()
-      }));
+      });
+      try {
+        localStorage.setItem(userStorageKey, serialized);
+      } catch (err) {
+        if (reclaimExpendableStorageForPersonalCache()) {
+          localStorage.setItem(userStorageKey, serialized);
+        } else {
+          throw err;
+        }
+      }
       if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(userStorageKey);
       clearTimeout(localDebounceTimer);
       localDebounceTimer = null;
@@ -3585,18 +3616,30 @@
           } : null,
           savedAt: new Date().toISOString()
         });
-      try {
+      const tryWrite = () => {
         localStorage.setItem(userStorageKey, snapshot);
         writeLocalNow.volatileCaches?.delete(userStorageKey);
         quotaWarned = false;
         return true;
+      };
+      try {
+        return tryWrite();
       } catch (e) {
+        if (typeof reclaimExpendableStorageForPersonalCache === 'function' && reclaimExpendableStorageForPersonalCache()) {
+          try {
+            return tryWrite();
+          } catch (_) {}
+        }
         // Último recurso por identidade, apenas nesta aba, somente quando há dados não confirmados na nuvem.
         // Nunca substituir o cache persistente anterior nem entregar dados desta conta a outra identidade.
         if (hasUnconfirmedState) {
           (writeLocalNow.volatileCaches ||= new Map()).set(userStorageKey, snapshot);
         } else {
           writeLocalNow.volatileCaches?.delete(userStorageKey);
+          // Um ACK confirma apenas o payload desta aba. O cache compartilhado
+          // pode conter progresso pendente de outra aba da mesma conta.
+          // Em falha de gravação, nunca remover o item pessoal: a comparação
+          // explícita no próximo carregamento é preferível à perda de dados.
         }
         console.warn('Erro ao salvar o cache pessoal:', e);
         if (!quotaWarned) {
@@ -4695,10 +4738,20 @@
       if (!activeUser || authMode === 'recovery' || hydratedUserId !== activeUser.id) return;
       const ownerId = activeUser.id;
       const generation = authGeneration;
+      const hadLocalDebounce = Boolean(localDebounceTimer);
       clearTimeout(localDebounceTimer);
       localDebounceTimer = null;
-      if (activeUser) writeLocalNow();
       const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      const hasLocalPending = Boolean(
+        hadLocalDebounce ||
+        hasPendingCloudSync ||
+        pendingSyncConflict ||
+        (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
+        restoreOperation?.phase === 'rpc' ||
+        (resolvingConflict && conflictResolutionOperation?.phase === 'rpc') ||
+        (typeof writeLocalNow === 'function' && writeLocalNow.volatileCaches?.has(userStorageKey))
+      );
+      if (activeUser && hasLocalPending) writeLocalNow();
       if (restoreOperation?.phase === 'rpc' || resolvingConflict) return;
       if (saveInFlightPromise) {
         try { await saveInFlightPromise; } catch (_) {}
@@ -4761,8 +4814,16 @@
         (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return;
       // Reconfirma permissões administrativas em segundo plano sem bloquear a sincronização pessoal.
       void refreshAdminStatusOnReconnect();
+      const reloadDegradedLibrary = () => {
+        if (typeof libraryLoaded === 'undefined' || libraryLoaded || typeof loadLibrary !== 'function') return;
+        const generation = authGeneration;
+        loadLibrary({ authGeneration: generation, allowDegraded: true })
+          .then(() => { if (generation === authGeneration) refreshCurrentView(); })
+          .catch((e) => console.warn(e));
+      };
       if (cloudStale && pendingSyncConflict) {
         await retryPendingSyncConflict();
+        reloadDegradedLibrary();
         return;
       }
       if (cloudStale) return;
@@ -4770,10 +4831,12 @@
         const generation = authGeneration;
         await loadFromCloud({ authGeneration: generation });
         if (generation !== authGeneration) return;
-        try { await loadLibrary({ authGeneration: generation }); } catch (e) { console.warn(e); }
+        try { await loadLibrary({ authGeneration: generation, allowDegraded: true }); } catch (e) { console.warn(e); }
         if (generation === authGeneration) refreshCurrentView();
+      } else {
+        if (cloudSyncFailed || hasPendingCloudSync) pushStudentState();
+        reloadDegradedLibrary();
       }
-      else if (cloudSyncFailed || hasPendingCloudSync) pushStudentState();
     }
     window.addEventListener('online', handleOnlineReconnect);
 
@@ -4831,8 +4894,8 @@
       clearTimeout(saveDebounceTimer); saveDebounceTimer = null;
       clearTimeout(localDebounceTimer); localDebounceTimer = null;
       stopTimer();
-      const sharedBank = Array.isArray(db.bank) ? db.bank : [];
-      db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
+      if (typeof libraryLoaded !== 'undefined') libraryLoaded = false;
+      db = { history: [], bank: [], activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
         studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
       currentResultId = null; stateRevision = 0; hydratedUserId = null; confirmedMergeBase = null;
@@ -5077,6 +5140,9 @@
       if (incomingUserId && pending && !saved && typeof showToast === 'function') {
         showToast('Não foi possível gravar o cache da conta anterior no dispositivo; alterações pendentes estão apenas nesta aba até entrar novamente nessa conta.');
       }
+      if (eventName === 'SIGNED_OUT' && !incomingUserId && typeof libraryCacheKey !== 'undefined' && libraryCacheKey) {
+        try { localStorage.removeItem(libraryCacheKey); } catch (_) {}
+      }
       showAuthGate(message);
       return message;
     }
@@ -5092,6 +5158,9 @@
         return true;
       }
       if (!session || !session.user) {
+        if (eventName === 'SIGNED_OUT' && typeof libraryCacheKey !== 'undefined' && libraryCacheKey) {
+          try { localStorage.removeItem(libraryCacheKey); } catch (_) {}
+        }
         if (transitionMessage === null) showAuthGate(eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
         return true;
       }
@@ -5117,7 +5186,7 @@
       try {
         const stateLoaded = await loadFromCloud({ authGeneration: generation });
         if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
-        await loadLibrary({ authGeneration: generation });
+        await loadLibrary({ authGeneration: generation, allowDegraded: true });
         if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
         await loadAdminStatus({ authGeneration: generation });
         if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
@@ -5132,9 +5201,13 @@
             showToast('Sem conexão e não foi possível atualizar o cache deste dispositivo. Mantenha esta aba aberta ou exporte um backup.');
           } else if (loadFromCloud.lastOfflineOutcome === 'unavailable') {
             showToast('Não foi possível carregar os dados da conta sem conexão. A sincronização será retomada quando houver conexão.');
+          } else if (loadLibrary?.lastOutcome === 'degraded') {
+            showToast('Os dados locais deste dispositivo foram preservados. A biblioteca compartilhada será recarregada quando houver conexão.');
           } else {
             showToast('Os dados locais deste dispositivo foram preservados; a sincronização será retomada quando houver conexão.');
           }
+        } else if (loadLibrary?.lastOutcome === 'degraded') {
+          showToast('Não foi possível carregar a biblioteca compartilhada agora; seus dados pessoais foram preservados e a biblioteca será recarregada ao reconectar.');
         }
         return true;
       } catch (err) {
@@ -5242,6 +5315,7 @@
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
       const current = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
       const pageSize = 1000; let offset = 0; const rows = [];
+      loadLibrary.lastOutcome = null;
       try {
         while (true) {
           const pageArgs = { p_limit: pageSize, p_offset: offset };
@@ -5261,16 +5335,57 @@
           return { ...q, bankId: String(q.bankId || row.id), origin: normalizeOriginName(row.origin || q.origin), addedAt: q.addedAt || row.updated_at || new Date().toISOString() };
         }).filter(Boolean);
         db.bank = bank;
-        try { localStorage.setItem(libraryCacheKey, JSON.stringify({ savedAt: Date.now(), bank })); } catch (_) {}
+        if (typeof libraryLoaded !== 'undefined') libraryLoaded = true;
+        loadLibrary.lastOutcome = 'remote';
+        try {
+          const serializedLibrary = JSON.stringify({ savedAt: Date.now(), bank });
+          const maxBytes = typeof MAX_LIBRARY_CACHE_BYTES !== 'undefined' ? MAX_LIBRARY_CACHE_BYTES : (2 * 1024 * 1024);
+          const byteLen = typeof TextEncoder === 'function'
+            ? new TextEncoder().encode(serializedLibrary).length
+            : serializedLibrary.length;
+          if (byteLen <= maxBytes) {
+            localStorage.setItem(libraryCacheKey, serializedLibrary);
+          } else if (typeof localStorage.removeItem === 'function') {
+            localStorage.removeItem(libraryCacheKey);
+          }
+        } catch (_) {
+          try { if (typeof localStorage.removeItem === 'function') localStorage.removeItem(libraryCacheKey); } catch (__) {}
+        }
         updateBankBadge(); return bank;
       } catch (err) {
         if (!current()) return db.bank;
+        if (typeof libraryLoaded !== 'undefined') libraryLoaded = false;
+        const hasCriticalPersonalStatus = Boolean(
+          pendingSyncConflict || cloudStale || cloudSyncFailed ||
+          (typeof loadFromCloud === 'function' && loadFromCloud.lastOfflineOutcome === 'cache_write_failed')
+        );
         try {
           const cached = JSON.parse(localStorage.getItem(libraryCacheKey) || 'null');
           if (cached && Array.isArray(cached.bank)) {
-            db.bank = cached.bank; updateBankBadge(); setSyncPill('error', 'Biblioteca em cache — sem conexão'); return db.bank;
+            const sanitizedBank = cached.bank.map((item) => {
+              const q = sanitizeQuestion(item);
+              if (!q) return null;
+              return {
+                ...q,
+                bankId: String(q.bankId || item.bankId || ''),
+                origin: normalizeOriginName(item.origin || q.origin),
+                addedAt: item.addedAt || new Date().toISOString()
+              };
+            }).filter(Boolean);
+            db.bank = sanitizedBank;
+            loadLibrary.lastOutcome = 'cache';
+            updateBankBadge();
+            if (!hasCriticalPersonalStatus) setSyncPill('error', 'Biblioteca em cache — sem conexão');
+            return db.bank;
           }
         } catch (_) {}
+        if (options.allowDegraded) {
+          db.bank = [];
+          loadLibrary.lastOutcome = 'degraded';
+          updateBankBadge();
+          if (!hasCriticalPersonalStatus) setSyncPill('error', 'Sem conexão — biblioteca indisponível');
+          return db.bank;
+        }
         throw err;
       }
     }
