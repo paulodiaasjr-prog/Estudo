@@ -51,7 +51,18 @@ async function login(page, creds = { email, password }) {
 }
 
 async function synced(page) {
-  await expect(page.locator('.app-shell')).toBeVisible({ timeout: 45000 });
+  try {
+    await expect(page.locator('.app-shell')).toBeVisible({ timeout: 45000 });
+  } catch (err) {
+    const diag = await page.evaluate(() => ({
+      authFeedback: document.getElementById('authFeedback')?.textContent?.trim() || '',
+      authTitle: document.getElementById('authTitle')?.textContent?.trim() || '',
+      syncStatus: document.getElementById('syncStatus')?.textContent?.trim() || '',
+      authGateHidden: document.getElementById('authGate')?.classList?.contains('hidden') ?? null
+    })).catch(() => null);
+    if (diag) err.message += '\n[QA diag] ' + JSON.stringify(diag);
+    throw err;
+  }
   await expect(page.locator('#syncStatus')).toHaveText(/^(Conta )?sincronizad[oa]$/i);
 }
 

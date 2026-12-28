@@ -961,4 +961,27 @@ test('R-04/R-09: abortSignal é anexado antes de maybeSingle(), INITIAL_SESSION 
   assert.equal(t.c.hasPendingCloudSync, false);
 });
 
+test('R-04 (D7): INITIAL_SESSION(null) tardio de getSession() não pode abortar nem derrubar login SIGNED_IN já iniciado', async () => {
+  const t = setup({ includeAuth: true, includeCloudLoad: true });
+  t.c.AbortController = AbortController;
+  t.c.activeUser = null;
+  t.c.hydratedUserId = null;
+  t.c.userStorageKey = null;
+
+  // Login rápido dispara SIGNED_IN antes do retorno tardio de getSession() -> INITIAL_SESSION(null)
+  const loginPromise = t.c.handleAuthSession({ user: { id: 'user-a', email: 'a@example.test' } }, 'SIGNED_IN');
+  await tick(); await tick();
+  assert.equal(t.getCalls.length, 1);
+
+  const genBefore = t.c.authGeneration;
+  const staleInitPromise = t.c.handleAuthSession(null, 'INITIAL_SESSION');
+  assert.equal(t.c.authGeneration, genBefore, 'INITIAL_SESSION tardio não pode incrementar authGeneration');
+  assert.equal(t.c.activeUser?.id, 'user-a', 'INITIAL_SESSION(null) tardio não pode limpar activeUser');
+
+  t.getCalls[0].resolve({ data: { data: makeState([], 1), revision: 1, updated_at: '2026-12-27T10:00:00Z' }, error: null });
+  assert.equal(await staleInitPromise, false, 'INITIAL_SESSION tardio após SIGNED_IN deve ser ignorado');
+  assert.equal(await loginPromise, true, 'hidratação do SIGNED_IN deve concluir normalmente');
+  assert.equal(t.c.hydratedUserId, 'user-a');
+});
+
 

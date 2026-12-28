@@ -4842,6 +4842,14 @@
 
     function handleAuthSession(session, eventName = '') {
       const incomingUserId = session?.user?.id || null;
+      // Um INITIAL_SESSION tardio (ex.: getSession() resolvendo após login rápido)
+      // jamais pode sobrescrever ou abortar um evento real já recebido nesta aba.
+      if (eventName === 'INITIAL_SESSION' && handleAuthSession.hasLiveEvent) {
+        return Promise.resolve(false);
+      }
+      if (eventName && eventName !== 'INITIAL_SESSION') {
+        handleAuthSession.hasLiveEvent = true;
+      }
       const scheduleSameUserResume = (targetUserId, targetGeneration) => {
         const canResumePending = typeof HAS_SUPABASE_SYNC !== 'undefined' && HAS_SUPABASE_SYNC &&
           !authPendingCount && hydratedUserId === targetUserId &&
