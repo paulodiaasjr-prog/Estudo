@@ -3151,7 +3151,7 @@
       // Mantém os índices (respostas são indexadas por posição): questão inválida vira placeholder, nunca é removida
       const qs = Array.isArray(rec.questions) ? rec.questions.map((q) => sanitizeQuestion(q) || { ...PLACEHOLDER_Q }) : [];
       return {
-        id: rec.id ? String(rec.id) : (deterministic ? '' : ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6))),
+        id: rec.id != null && String(rec.id).trim() ? String(rec.id) : (deterministic ? '' : ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6))),
         title: rec.title || 'Simulado FGV',
         mode: rec.mode === 'prova' ? 'prova' : 'estudo',
         timerType: rec.timerType === 'down' ? 'down' : 'up',
@@ -3294,6 +3294,7 @@
       // para uso da conta, cada registro legado precisa de identidade própria:
       // caso contrário, activeExams sem ID colidem com activeExam e desaparecem.
       const repairMissingIds = Boolean(options?.repairMissingIds);
+      const hasValidId = (id) => id != null && String(id).trim().length > 0;
       const usedIds = new Set();
       if (repairMissingIds) {
         for (const value of [
@@ -3302,11 +3303,11 @@
           ...(Array.isArray(parsed.activeExams) ? parsed.activeExams : []),
           ...(Array.isArray(parsed.studyEvents) ? parsed.studyEvents : [])
         ]) {
-          if (value?.id) usedIds.add(String(value.id));
+          if (hasValidId(value?.id)) usedIds.add(String(value.id));
         }
       }
       const withLocalId = (record, kind, index) => {
-        if (!repairMissingIds || !record || typeof record !== 'object' || record.id) return record;
+        if (!repairMissingIds || !record || typeof record !== 'object' || hasValidId(record.id)) return record;
         const prefix = 'legacy_' + kind + '_' + index;
         let id = prefix, suffix = 0;
         while (usedIds.has(id)) id = prefix + '_' + (++suffix);
@@ -3330,7 +3331,7 @@
       loaded.bankStudy = normalizeBankStudyState(parsed.bankStudy, { deterministic });
       loaded.studyEvents = Array.isArray(parsed.studyEvents)
         ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev, i) => withLocalId(ev, 'event', i)).map((ev) => ({
-            id: ev.id ? String(ev.id) : (deterministic ? '' : ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
+            id: hasValidId(ev.id) ? String(ev.id) : (deterministic ? '' : ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
             title: String(ev.title || '').trim(),
             type: ['goal', 'law', 'exam'].includes(ev.type) ? ev.type : 'goal',
             date: String(ev.date),
@@ -3505,7 +3506,11 @@
       }
       candidate.updatedAt = Math.max(Date.now(), (current.updatedAt || 0) + 1);
       const payload = serializeStudentState(candidate);
-      if (syncCore.measureJsonBytes(payload) > MAX_STUDENT_STATE_BYTES) throw new Error('O estado resultante excede 8 MiB.');
+      const estimatedBytes = Math.max(
+        syncCore.measureJsonBytes(payload),
+        typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(payload) : 0
+      );
+      if (estimatedBytes > MAX_STUDENT_STATE_BYTES) throw new Error('O estado resultante excede 8 MiB no formato do banco.');
       return candidate;
     }
 
@@ -3566,6 +3571,7 @@
         clearTimeout(retryTimer);
         retryTimer = null;
       }
+      if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
       if (options?.stopActiveTimer || requestedIntent) {
         if (typeof stopTimer === 'function') stopTimer();
         if (typeof timerPaused !== 'undefined') timerPaused = false;
@@ -3813,7 +3819,10 @@
       if (!pendingSyncConflict || !activeUser || (typeof authMode !== 'undefined' && authMode === 'recovery')) return;
       const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       const localSnapshot = serializeStudentState();
-      const localBytes = syncCore.measureJsonBytes(localSnapshot);
+      const localBytes = Math.max(
+        syncCore.measureJsonBytes(localSnapshot),
+        typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(localSnapshot) : 0
+      );
       const withinLimit = localBytes <= MAX_STUDENT_STATE_BYTES;
       const canChoose = Boolean(canResolve && navigator.onLine && withinLimit && !resolving);
       $('syncConflictLocalSummary').textContent = summarizeStudentVersion(localSnapshot);
@@ -4068,11 +4077,15 @@
 
         const localSnapshot = JSON.parse(startSnapshot);
         const finalData = rpcChoice === 'merged' ? JSON.parse(JSON.stringify(mergedData)) : null;
-        const localBytes = syncCore.measureJsonBytes(localSnapshot);
-        const finalBytes = finalData == null ? 0 : syncCore.measureJsonBytes(finalData);
+        const measureLimitBytes = (v) => Math.max(
+          syncCore.measureJsonBytes(v),
+          typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(v) : 0
+        );
+        const localBytes = measureLimitBytes(localSnapshot);
+        const finalBytes = finalData == null ? 0 : measureLimitBytes(finalData);
         if (localBytes > MAX_STUDENT_STATE_BYTES || finalBytes > MAX_STUDENT_STATE_BYTES) {
           releaseLock();
-          showToast('O estado local ou combinado excede 8 MiB. Faça um backup antes de reorganizar os dados; nenhuma versão foi descartada.');
+          showToast('O estado local ou combinado excede 8 MiB no formato do banco. Faça um backup antes de reorganizar os dados; nenhuma versão foi descartada.');
           return false;
         }
 
@@ -4172,6 +4185,7 @@
         cloudStale = false;
         cloudReady = true;
         cloudSyncFailed = false;
+        if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
         hideSyncConflictModal();
         const cacheSaved = writeLocalNow();
         refreshCurrentView();
@@ -4188,11 +4202,41 @@
         return true;
       } catch (err) {
         console.error('Falha ao resolver conflito entre dispositivos:', err);
+        const permanentRejection = typeof syncCore.isPermanentSyncRejection === 'function'
+          ? syncCore.isPermanentSyncRejection(err)
+          : { permanent: false, oversized: false, code: null };
         if (isCurrent()) {
           const hadSentRpc = operation.phase === 'rpc';
           operation.phase = 'done';
           releaseLock();
-          if (hadSentRpc) {
+          if (hadSentRpc && permanentRejection.permanent) {
+            // Rejeição definitiva de validação no PostgreSQL (ex.: SQLSTATE 22023 / limite de 8 MiB
+            // em jsonb::text) ocorre antes de gravar no banco: preservar dados locais e orientar recuperação.
+            invalidatePendingReads();
+            pendingSyncConflict = {
+              ...conflict,
+              canResolve: true,
+              manualOnly: true
+            };
+            hasPendingCloudSync = true;
+            cloudStale = true;
+            cloudReady = false;
+            cloudSyncFailed = true;
+            const cacheSaved = writeLocalNow();
+            $('syncConflictDescription').textContent = permanentRejection.oversized
+              ? (cacheSaved
+                ? 'O servidor rejeitou esta versão por exceder o limite de 8 MiB no formato do banco. Seus dados locais foram preservados; exporte um backup e reduza o volume local, ou escolha manter a versão da nuvem.'
+                : 'O servidor rejeitou esta versão por exceder o limite de 8 MiB e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup e reduza o volume local, ou escolha a versão da nuvem.')
+              : (cacheSaved
+                ? 'O servidor rejeitou permanentemente esta versão (' + (permanentRejection.code || 'validação') + '). Seus dados locais foram preservados; exporte um backup antes de tentar outra opção.'
+                : 'O servidor rejeitou permanentemente esta versão e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup.');
+            setSyncPill('error', cacheSaved
+              ? (permanentRejection.oversized ? 'Limite de 8 MiB no servidor — exporte um backup' : 'Conflito — versão rejeitada pelo servidor')
+              : 'Limite de 8 MiB no servidor — cache local não atualizado');
+            showToast(permanentRejection.oversized
+              ? 'O servidor rejeitou a resolução por exceder o limite de 8 MiB no formato do banco. Exporte um backup para reduzir os dados locais ou escolha a versão da nuvem.'
+              : 'O servidor rejeitou a resolução por validação permanente. Exporte um backup antes de continuar.');
+          } else if (hadSentRpc) {
             // A falha de transporte não prova que o servidor deixou de executar a resolução.
             invalidatePendingReads();
             pendingSyncConflict = {
@@ -4345,6 +4389,7 @@
         cloudStale = false;
         cloudReady = true;
         cloudSyncFailed = false;
+        if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
         operation.phase = 'done';
         globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
         if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
@@ -4634,7 +4679,7 @@
     }
 
     // Grava apenas os dados pessoais. A biblioteca compartilhada usa outra tabela e permissões próprias.
-    function pushStudentState() {
+    function pushStudentState(options = {}) {
       const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale || restoreOperation?.phase === 'rpc' || resolvingConflict) return Promise.resolve();
       clearTimeout(saveDebounceTimer);
@@ -4644,6 +4689,17 @@
 
       const ownerId = activeUser.id;
       const generation = authGeneration;
+      const manualRetry = Boolean(options && options.manual);
+      const currentPerm = pushStudentState.permanentRejection;
+      if (currentPerm && currentPerm.ownerId === ownerId) {
+        const preflightSnapshot = JSON.stringify(serializeStudentState());
+        if (currentPerm.snapshot === preflightSnapshot) {
+          if (!manualRetry) return Promise.resolve();
+        } else {
+          pushStudentState.permanentRejection = null;
+          oversizedStateWarned = false;
+        }
+      }
       const currentOp = pushStudentState.activeOp;
       if (saveInFlight && currentOp && currentOp.ownerId === ownerId && currentOp.generation === generation) {
         saveQueued = true;
@@ -4661,6 +4717,7 @@
       const drain = async () => {
         let lastSentVersion = -1;
         let lastSentSnapshot = '';
+        let lastAttemptSnapshot = '';
         try {
           do {
             saveQueued = false;
@@ -4670,26 +4727,37 @@
             const expectedRevision = stateRevision;
             const payload = JSON.parse(JSON.stringify(serializeStudentState()));
             const sentSnapshot = JSON.stringify(payload);
-            const payloadBytes = syncCore.measureJsonBytes(payload);
+            lastAttemptSnapshot = sentSnapshot;
+            const compactBytes = syncCore.measureJsonBytes(payload);
+            const jsonbBytes = typeof syncCore.measurePostgresJsonbTextBytes === 'function'
+              ? syncCore.measurePostgresJsonbTextBytes(payload)
+              : compactBytes;
+            const payloadBytes = Math.max(compactBytes, jsonbBytes);
             if (payloadBytes > MAX_STUDENT_STATE_BYTES) {
+              pushStudentState.permanentRejection = {
+                ownerId,
+                snapshot: sentSnapshot,
+                code: 'CLIENT_SIZE_LIMIT',
+                oversized: true
+              };
               hasPendingCloudSync = true;
               cloudSyncFailed = true;
               const cacheSaved = writeLocalNow();
-              setSyncPill('error', cacheSaved !== false ? 'Estado grande demais para sincronizar' : 'Estado grande demais — cache local não atualizado');
-              if (!oversizedStateWarned) {
+              setSyncPill('error', cacheSaved !== false ? 'Limite de 8 MiB atingido — exporte um backup' : 'Limite de 8 MiB — cache local não atualizado');
+              if (!oversizedStateWarned || manualRetry) {
                 oversizedStateWarned = true;
                 showToast(cacheSaved !== false
-                  ? 'Seu progresso excedeu o limite de 8 MiB por estado. O histórico local foi mantido, mas a sincronização está pausada. Exporte um backup antes de reorganizar os dados.'
-                  : 'Seu progresso excedeu o limite de 8 MiB por estado e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup antes de reorganizar os dados.');
+                  ? 'Seu progresso excedeu o limite de 8 MiB no formato do banco. O histórico local foi mantido e a sincronização foi pausada. Exporte um backup e reduza simulados antigos ou sessões salvas para retomar.'
+                  : 'Seu progresso excedeu o limite de 8 MiB no formato do banco e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup e reduza os dados para retomar.');
               }
               return;
             }
             if (payloadBytes >= WARN_STUDENT_STATE_BYTES && !stateSizeWarningShown) {
               stateSizeWarningShown = true;
-              showToast('Seu progresso está próximo do limite de sincronização (8 MiB). Exporte um backup preventivo em Backup e dados.');
+              showToast('Seu progresso está próximo do limite de sincronização (8 MiB no formato do banco). Exporte um backup preventivo em Backup e dados.');
             } else if (payloadBytes < WARN_STUDENT_STATE_BYTES) {
               stateSizeWarningShown = false;
-              oversizedStateWarned = false;
+              if (!pushStudentState.permanentRejection) oversizedStateWarned = false;
             }
             const saveArgs = { p_data: payload, p_expected_revision: expectedRevision };
             const { data, error } = await (typeof runIdentityScoped === 'function'
@@ -4733,6 +4801,8 @@
               throw new Error('Resposta inesperada ao salvar os dados.');
             stateRevision = Number(result.revision);
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
+            pushStudentState.permanentRejection = null;
+            oversizedStateWarned = false;
             rememberConfirmedMergeBase(payload, stateRevision);
             cloudSyncFailed = false;
             lastSentVersion = sentVersion;
@@ -4764,10 +4834,42 @@
             const cacheSaved = writeLocalNow();
             const isAuthError = err?.status === 401 || err?.code === '42501' ||
               /jwt|expired|autentica|unauthorized|invalid claim/i.test(String(err?.message || ''));
+            const perm = typeof syncCore.isPermanentSyncRejection === 'function'
+              ? syncCore.isPermanentSyncRejection(err)
+              : { permanent: false, oversized: false, code: null };
             if (isAuthError) {
               setSyncPill('error', cacheSaved !== false
                 ? 'Sessão expirada — alterações salvas neste dispositivo'
                 : 'Sessão expirada — cache local não atualizado');
+            } else if (perm.permanent) {
+              // R-13: rejeição permanente do servidor (ex.: SQLSTATE 22023 / 8 MiB em jsonb::text / HTTP 413)
+              // não agenda retryTimer infinito, preserva cache/intenção e retoma quando o estado mudar.
+              clearTimeout(retryTimer);
+              retryTimer = null;
+              pushStudentState.permanentRejection = {
+                ownerId,
+                snapshot: lastAttemptSnapshot || JSON.stringify(serializeStudentState()),
+                code: perm.code,
+                oversized: perm.oversized
+              };
+              if (perm.oversized) {
+                setSyncPill('error', cacheSaved !== false
+                  ? 'Limite de 8 MiB no servidor — exporte um backup'
+                  : 'Limite de 8 MiB no servidor — cache local não atualizado');
+                if (!oversizedStateWarned || manualRetry) {
+                  oversizedStateWarned = true;
+                  showToast(cacheSaved !== false
+                    ? 'O servidor rejeitou o salvamento por exceder o limite de 8 MiB no formato do banco. Seus dados locais foram preservados; exporte um backup e remova simulados antigos ou sessões salvas para retomar a sincronização.'
+                    : 'O servidor rejeitou o salvamento por exceder o limite de 8 MiB e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup e reduza os dados para retomar.');
+                }
+              } else {
+                setSyncPill('error', cacheSaved !== false
+                  ? 'Sincronização pausada — revise os dados'
+                  : 'Sincronização pausada — cache local não atualizado');
+                showToast(cacheSaved !== false
+                  ? 'O servidor rejeitou permanentemente o salvamento (' + (perm.code || 'validação') + '). Seus dados locais foram preservados; exporte um backup antes de reorganizar os dados.'
+                  : 'O servidor rejeitou permanentemente o salvamento e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup.');
+              }
             } else {
               setSyncPill('error', cacheSaved !== false
                 ? 'Falha ao sincronizar — nova tentativa'
@@ -4998,7 +5100,10 @@
       restoreOperation = null; conflictResolutionOperation = null; versionHistoryRequest++;
       globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
       if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
-      if (typeof pushStudentState === 'function') pushStudentState.activeOp = null;
+      if (typeof pushStudentState === 'function') {
+        pushStudentState.activeOp = null;
+        pushStudentState.permanentRejection = null;
+      }
       if (typeof signOutUser === 'function') signOutUser.activeOp = null;
       if (typeof syncConflictRefreshInFlight !== 'undefined') syncConflictRefreshInFlight = false;
       isAdmin = false; adminStatusConfirmed = false;
@@ -8364,7 +8469,7 @@
           showToast('Sua conta já está sincronizada.');
           return;
         }
-        pushStudentState();
+        pushStudentState({ manual: true });
       });
       bindSrsEvents();
       $('bankOriginQuestionsPanel').addEventListener('keydown', (e) => {
