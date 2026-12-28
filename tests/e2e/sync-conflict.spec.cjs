@@ -131,22 +131,7 @@ async function createDisposableUser() {
 }
 
 async function openAuthDriver(page) {
-  const root = new URL(baseUrl).origin;
-  const driver = await page.context().newPage();
-  await driver.route('**/*', route => {
-    const u = new URL(route.request().url());
-    if (u.origin === root && u.pathname === '/__qa_auth_driver') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: '<!doctype html><meta charset="utf-8"><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="/config.js"></script>'
-      });
-    }
-    return u.hostname === '127.0.0.1' || u.hostname === 'cdn.jsdelivr.net'
-      ? route.continue() : route.abort();
-  });
-  await driver.goto(root + '/__qa_auth_driver', { waitUntil: 'load' });
-  await driver.evaluate(() => {
+  await page.evaluate(() => {
     window.__qaAuth = window.supabase.createClient(
       window.ESTUDO_CONFIG.supabaseUrl,
       window.ESTUDO_CONFIG.supabaseAnonKey,
@@ -154,22 +139,20 @@ async function openAuthDriver(page) {
     );
   });
   return {
-    page: driver,
     async signIn(creds) {
-      await withTimeout(driver.evaluate(async (c) => {
+      await withTimeout(page.evaluate(async (c) => {
         const { error } = await window.__qaAuth.auth.signInWithPassword(c);
         if (error) throw error;
       }, creds), 30000, 'driver signInWithPassword(' + creds.email + ')');
     },
     async refreshSession() {
-      await withTimeout(driver.evaluate(async () => {
+      await withTimeout(page.evaluate(async () => {
         const { error } = await window.__qaAuth.auth.refreshSession();
         if (error) throw error;
       }), 30000, 'driver refreshSession()');
     },
     async close() {
-      try { await withTimeout(driver.unrouteAll({ behavior: 'ignoreErrors' }), 10000, 'driver unrouteAll'); } catch (_) {}
-      try { await withTimeout(driver.close(), 10000, 'driver close'); } catch (_) {}
+      try { await page.evaluate(() => { delete window.__qaAuth; }); } catch (_) {}
     }
   };
 }
