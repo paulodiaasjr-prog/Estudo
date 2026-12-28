@@ -5021,6 +5021,25 @@
         return;
       }
       try {
+        const isRecoveryLandingUrl = () => {
+          try {
+            const loc = typeof window !== 'undefined' ? window.location : null;
+            if (!loc) return false;
+            const hashParams = new URLSearchParams(String(loc.hash || '').replace(/^#/, ''));
+            const searchParams = new URLSearchParams(String(loc.search || '').replace(/^\?/, ''));
+            if (hashParams.get('error') || searchParams.get('error')) return false;
+            return (hashParams.get('type') === 'recovery' && Boolean(hashParams.get('access_token'))) ||
+              (searchParams.get('type') === 'recovery' && Boolean(searchParams.get('code') || searchParams.get('token_hash') || searchParams.get('token')));
+          } catch (_) {
+            return false;
+          }
+        };
+        const recoveryLanding = isRecoveryLandingUrl();
+        if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = recoveryLanding;
+        if (recoveryLanding) {
+          setAuthMode('recovery');
+          setAuthFeedback('Verificando link de recuperação de senha...');
+        }
         const decodeJwtSub = (authHeader) => {
           if (!authHeader || !/^Bearer\s+/i.test(authHeader)) return null;
           const token = authHeader.replace(/^Bearer\s+/i, '').trim();
@@ -5037,7 +5056,7 @@
         };
         const baseFetch = typeof fetch === 'function' ? fetch.bind(globalThis) : window.fetch.bind(window);
         // Garante que nenhuma requisição /rest/v1/ iniciada por uma sessão saia pela rede
-        // após troca/encerramento de identidade ou com JWT de outro titular.
+        // após troca/encerramento de identidade, durante recovery ou com JWT de outro titular.
         const guardedFetch = (input, init = {}) => {
           const reqUrl = typeof input === 'string'
             ? input
@@ -5048,6 +5067,9 @@
               const err = new Error('Operação cancelada por mudança de sessão.');
               err.name = 'AbortError';
               return Promise.reject(err);
+            }
+            if (typeof authMode !== 'undefined' && authMode === 'recovery') {
+              return Promise.reject(new Error('Operação remota bloqueada durante recuperação de senha.'));
             }
             const meta = signal ? globalThis.__estudoScopedRequests?.signalMeta?.get(signal) : null;
             const headers = new Headers(init?.headers || (input && typeof input === 'object' ? input.headers : undefined));
@@ -5076,7 +5098,18 @@
           handleAuthSession(session, event).catch((err) => console.warn('Falha na transição de autenticação:', err));
         });
         const { data, error } = await supabaseClient.auth.getSession();
-        if (error) throw error;
+        if (error) {
+          if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = false;
+          if (recoveryLanding) setAuthMode('login');
+          throw error;
+        }
+        if (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery) {
+          await Promise.resolve();
+          if (handleAuthSession.pendingUrlRecovery) {
+            handleAuthSession.pendingUrlRecovery = false;
+            setAuthMode('login');
+          }
+        }
         await handleAuthSession(data.session, 'INITIAL_SESSION');
       } catch (err) {
         console.error('Falha ao iniciar Supabase Auth:', err);
@@ -5086,6 +5119,25 @@
 
     function handleAuthSession(session, eventName = '') {
       const incomingUserId = session?.user?.id || null;
+      if (eventName === 'PASSWORD_RECOVERY') {
+        handleAuthSession.pendingUrlRecovery = false;
+      }
+      // Durante a abertura de um link de recuperação (type=recovery), o SDK do Supabase
+      // pode emitir SIGNED_IN/INITIAL_SESSION antes de PASSWORD_RECOVERY; aguardar o
+      // evento de recuperação sem hidratar, consultar /rest/v1/ ou alterar o cache local.
+      if (handleAuthSession.pendingUrlRecovery &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED'].includes(eventName)) {
+        return Promise.resolve(true);
+      }
+      // Enquanto a redefinição de senha estiver ativa, eventos de manutenção da mesma
+      // conta não podem sair do modo recovery nem disparar hidratação antes de USER_UPDATED.
+      if (typeof authMode !== 'undefined' && authMode === 'recovery' &&
+          session?.user && (!activeUser || activeUser.id === session.user.id) &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED'].includes(eventName)) {
+        activeUser = session.user;
+        userStorageKey = STORAGE_KEY + ':' + session.user.id;
+        return Promise.resolve(true);
+      }
       // Um INITIAL_SESSION tardio (ex.: getSession() resolvendo após login rápido)
       // jamais pode sobrescrever ou abortar um evento real já recebido nesta aba.
       if (eventName === 'INITIAL_SESSION' && handleAuthSession.hasLiveEvent) {

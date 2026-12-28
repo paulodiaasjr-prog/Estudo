@@ -2276,13 +2276,7 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     check(recoveryLink, 'Link type=recovery não chegou ao Mailpit');
 
     // Navega para PASSWORD_RECOVERY enquanto a restauração ainda está em trânsito (RPC retida).
-    await a.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
-    await expect(a.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
-    await expect(a.locator('.app-shell')).toBeHidden();
-    await expect(a.locator('#syncConflictModal')).toBeHidden();
-    releaseRestore2();
-    await a.unroute(restoreFilter);
-
+    // Monitora /rest/v1/ desde a abertura do link para comprovar ausência de GET/push prematuros antes de PASSWORD_RECOVERY.
     const recoveryRestCalls = [];
     let watchingRecovery = true;
     a.on('request', req => {
@@ -2290,6 +2284,13 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
       const pathname = new URL(req.url()).pathname;
       if (pathname.startsWith('/rest/v1/')) recoveryRestCalls.push(pathname);
     });
+    await a.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
+    await expect(a.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
+    await expect(a.locator('.app-shell')).toBeHidden();
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    releaseRestore2();
+    await a.unroute(restoreFilter);
+
     await a.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
       document.dispatchEvent(new Event('visibilitychange'));
@@ -2300,7 +2301,13 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     await a.waitForTimeout(400);
     const cacheDuringRec = await cacheFor(a, userCase.id);
     check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true,
-      'restorePending não preservado durante PASSWORD_RECOVERY');
+      'restorePending não preservado durante PASSWORD_RECOVERY: ' + JSON.stringify({
+        restorePending: cacheDuringRec?.restorePending,
+        pending: cacheDuringRec?.pending,
+        manualOnly: cacheDuringRec?.syncConflict?.manualOnly ?? null,
+        revision: cacheDuringRec?.revision ?? null,
+        recoveryRestCalls
+      }));
     check(recoveryRestCalls.length === 0, 'Chamadas /rest/v1/ indevidas durante PASSWORD_RECOVERY: ' + recoveryRestCalls.join(', '));
     await expect(a.locator('#syncConflictModal')).toBeHidden();
 

@@ -589,3 +589,228 @@ test('R-06 (complementar): PASSWORD_RECOVERY da mesma identidade durante restore
   assert.equal(ctx.pendingSyncConflict?.manualOnly, true, 'após sair de recovery, restorePending deve abrir conflito manual');
   assert.equal(rpcCalls.filter((c) => c.name === 'save_estudo_state' || c.name === 'resolve_estudo_sync_conflict_v2').length, 0);
 });
+
+test('R-06 (complementar): abertura por URL #access_token=...&type=recovery com SIGNED_IN prévio e TOKEN_REFRESHED em recovery não consulta /rest/v1/ nem apaga restorePending', async () => {
+  const ownerId = 'user-r06-url';
+  const storageKey = 'estudo_student_cache_v1:' + ownerId;
+  const storage = new Map();
+  const cachedState = makeBaseState({
+    studyEvents: [{ id: 'ev-restore-url', title: 'Antes da restauração', date: '2027-07-01', type: 'goal', completed: false, notes: '', createdAt: 1700000000000 }],
+    updatedAt: 1700000000500
+  });
+  storage.set(storageKey, JSON.stringify({
+    __estudoCache: true,
+    revision: 4,
+    pending: true,
+    restorePending: true,
+    data: cachedState,
+    syncConflict: null,
+    savedAt: '2026-12-28T00:00:00.000Z'
+  }));
+
+  const els = new Map();
+  const makeEl = (id) => {
+    if (els.has(id)) return els.get(id);
+    const classes = new Set();
+    const el = {
+      id,
+      textContent: '',
+      innerHTML: '',
+      value: '',
+      disabled: false,
+      required: false,
+      autocomplete: '',
+      className: '',
+      style: {},
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c)
+      },
+      closest: () => ({ classList: { toggle: () => {} } }),
+      focus: () => {},
+      click: () => {},
+      setAttribute: () => {},
+      removeAttribute: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+    els.set(id, el);
+    return el;
+  };
+  makeEl('syncConflictModal').classList.add('hidden');
+  const appShell = makeEl('__appShell');
+  appShell.classList.add('hidden');
+
+  let stateQueries = 0;
+  let authCb = null;
+  let resolveRecoveryEvents = null;
+  const session = { user: { id: ownerId, email: 'rec@example.test' } };
+
+  const fakeClient = {
+    auth: {
+      onAuthStateChange: (cb) => { authCb = cb; return { data: { subscription: { unsubscribe: () => {} } } }; },
+      getSession: async () => {
+        // Simula GoTrueClient._initialize() com #access_token=...&type=recovery:
+        // emite SIGNED_IN, cede a microtask/rede (onde GET /rest/v1/ podia concluir), e depois emite PASSWORD_RECOVERY.
+        if (authCb) authCb('SIGNED_IN', session);
+        await new Promise((r) => setTimeout(r, 15));
+        if (authCb) authCb('PASSWORD_RECOVERY', session);
+        return { data: { session }, error: null };
+      }
+    },
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          abortSignal() { return this; },
+          maybeSingle: async () => {
+            stateQueries++;
+            return { data: { data: makeBaseState(), revision: 4, updated_at: '2026-12-28T00:00:00.000Z' }, error: null };
+          }
+        })
+      })
+    }),
+    rpc: async () => ({ data: [], error: null })
+  };
+
+  const ctx = vm.createContext({
+    console,
+    Date,
+    Math,
+    JSON,
+    URL,
+    URLSearchParams,
+    Headers,
+    TextEncoder,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    fetch: async () => ({ ok: true }),
+    navigator: { onLine: true },
+    window: {
+      location: { hash: '#access_token=abc.def.ghi&type=recovery', search: '', origin: 'http://127.0.0.1:4173' },
+      supabase: { createClient: () => fakeClient },
+      addEventListener: () => {}
+    },
+    document: {
+      documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+      querySelector: (sel) => (sel === '.app-shell' ? appShell : null),
+      querySelectorAll: () => [],
+      getElementById: makeEl
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    ESTUDO_SYNC_CORE: syncCore,
+    syncCore,
+    SUPABASE_CONFIG: { supabaseUrl: 'http://127.0.0.1:54321', supabaseAnonKey: 'anon-key' },
+    HAS_SUPABASE_SYNC: true,
+    STORAGE_KEY: 'estudo_student_cache_v1',
+    libraryCacheKey: 'estudo_library_cache_v1',
+    DEFAULT_SRS_CONFIG: { active: true, dailyCap: 30 },
+    SRS_PRESETS: { balanced: { intervals: [1, 3, 7, 14, 30] }, intensive: { intervals: [1, 2, 5, 10, 21] }, light: { intervals: [2, 5, 12, 25, 45] } },
+    MAX_ACTIVE_EXAMS: 30,
+    MAX_STUDY_EVENTS: 500,
+    MAX_STUDENT_STATE_BYTES: 8 * 1024 * 1024,
+    MAX_LIBRARY_CACHE_BYTES: 2 * 1024 * 1024,
+    $: makeEl,
+    showToast: () => {},
+    setSyncPill: () => {},
+    renderBank: () => {},
+    renderHistory: () => {},
+    renderPlan: () => {},
+    renderHome: () => {},
+    renderExam: () => {},
+    updateBankBadge: () => {},
+    updateSrsBadge: () => {},
+    refreshCurrentView: () => {},
+    showView: () => {},
+    stopTimer: () => {},
+    loadVersionHistory: async () => {},
+    loadAdminStatus: async () => false,
+    normalizeDifficulty: () => 'Intermediária',
+    normalizeOriginName: (v) => String(v || 'Material sem origem'),
+    escapeHtml: (s) => String(s || ''),
+    formatDateTime: (v) => String(v || ''),
+    fmtTime: (v) => String(v || ''),
+    supabaseClient: null,
+    activeUser: null,
+    userStorageKey: null,
+    hydratedUserId: null,
+    authGeneration: 0,
+    authQueue: Promise.resolve(),
+    authPendingCount: 0,
+    authMode: 'login',
+    pendingUrlRecovery: false,
+    stateRevision: 0,
+    cloudReady: false,
+    cloudStale: false,
+    cloudSyncFailed: false,
+    hasPendingCloudSync: false,
+    pendingSyncConflict: null,
+    pendingManualSyncIntent: null,
+    confirmedMergeBase: null,
+    restoreOperation: null,
+    conflictResolutionOperation: null,
+    saveInFlight: false,
+    saveInFlightPromise: null,
+    saveQueued: false,
+    syncConflictRefreshInFlight: false,
+    cloudRetryTimer: null,
+    retryTimer: null,
+    cloudLoadRetryTimer: null,
+    localDebounceTimer: null,
+    saveDebounceTimer: null,
+    cloudSyncTimer: null,
+    versionHistoryRequest: 0,
+    quotaWarned: false,
+    timerInterval: null,
+    timerPaused: false,
+    isAdmin: false,
+    adminStatusConfirmed: false,
+    libraryLoaded: false,
+    currentView: 'home',
+    currentResultId: null,
+    db: makeBaseState({ updatedAt: 0 })
+  });
+  ctx.globalThis = ctx;
+
+  vm.runInContext(
+    slice('    function sanitizeQuestion(', '    function bankStudyQuestionKey(') +
+    slice('    function buildLoadedStudentDb(', '    async function loadDb(') +
+    slice('    function scheduleCloudLoadRetry(', '    window.addEventListener(\'beforeunload\'') +
+    slice('    function refreshAdminStatusOnReconnect(', '    window.addEventListener(\'online\'') +
+    slice('    function applyTheme(', '    async function submitAuthForm(') +
+    slice('    async function loadLibrary(', '    function renderAdminView('),
+    ctx
+  );
+
+  await ctx.initializeAuthentication();
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+
+  assert.equal(ctx.authMode, 'recovery', 'deve permanecer em modo recovery após abertura do link type=recovery');
+  assert.equal(stateQueries, 0, 'SIGNED_IN prévio durante abertura de link type=recovery não pode disparar GET /rest/v1/');
+  const cacheAfterLanding = JSON.parse(storage.get(storageKey));
+  assert.equal(cacheAfterLanding.restorePending, true, 'restorePending deve permanecer intacto ao pousar no link type=recovery');
+  assert.equal(makeEl('syncConflictModal').classList.contains('hidden'), true, 'modal de conflito não pode abrir durante recovery');
+
+  // TOKEN_REFRESHED ou SIGNED_IN tardio da mesma conta durante authMode='recovery' não pode sair de recovery nem disparar GET
+  await ctx.handleAuthSession(session, 'TOKEN_REFRESHED');
+  await ctx.handleAuthSession(session, 'SIGNED_IN');
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(ctx.authMode, 'recovery', 'TOKEN_REFRESHED/SIGNED_IN durante recovery não podem sair do modo recovery');
+  assert.equal(stateQueries, 0, 'TOKEN_REFRESHED/SIGNED_IN durante recovery não podem disparar GET /rest/v1/');
+  assert.equal(JSON.parse(storage.get(storageKey)).restorePending, true);
+
+  // USER_UPDATED (após updateUser({ password })) sai de recovery e exige escolha manual (manualOnly=true)
+  await ctx.handleAuthSession(session, 'USER_UPDATED');
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(ctx.authMode, 'login', 'USER_UPDATED deve sair do modo recovery');
+  assert.equal(ctx.pendingSyncConflict?.manualOnly, true, 'após USER_UPDATED, restorePending deve exigir escolha manual');
+});
+
