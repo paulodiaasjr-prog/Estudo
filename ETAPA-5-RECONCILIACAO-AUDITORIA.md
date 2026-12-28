@@ -161,3 +161,13 @@ Base analisada: `fix/pr15-auth-transition-candidate` @ `a3b51071269a4ca32912842b
   - Requisição HTTP já entregue ao servidor antes de uma troca de conta pode concluir no banco para a conta original (protegida pelo JWT do titular original + RLS; resposta tardia descartada no cliente e sem contaminação da nova conta).
   - Base de merge 3-way permanece apenas em memória (A-02), exigindo escolha manual segura quando há divergência após troca de conta/recarregamento.
 - **Status para governança:** R-04 e R-09 **implementados e validados na branch candidata `fix/pr15-auth-transition-candidate`** (`ef615349c3aee08c04bdb819845cf17b16d52bcf` + atualização documental); **não declarados definitivamente encerrados** — decisão final reservada à revisão complementar do ChatGPT.
+
+### D8/D8b — hidratação e recuperação de senha (homologação complementar)
+
+- D8 (`25d8493`): `flushPendingPersistence` não grava sem usuário ativo, em `recovery` ou antes da hidratação.
+- D8b (`998ab35`): eventos `online` e `scheduleCloudLoadRetry` também respeitam a mesma proteção; `processAuthSession` encerra o modo recovery ao hidratar.
+- Testes: 135/135 Node; 17/17 Playwright (cenários 16 e 17 cobrem GET inicial atrasado e PASSWORD_RECOVERY real via Mailpit).
+- CI: run 52204107456 (SHA `84a28a8`), sucesso, infraestrutura descartável, execução serial, dados sintéticos.
+- Ajuste de harness (`84a28a8`): a entrada da recarga aceita `restorePending` ou `syncConflict.manualOnly` como marcador incerto, porque a RPC abortada converte um no outro. Nenhuma asserção de preservação do cache foi enfraquecida.
+- Riscos residuais: quota esgotada com a aba fechada; requisição já entregue ao servidor; base de merge em memória (A-02).
+- Status: **não encerrado**. Aguarda parecer independente do ChatGPT.
