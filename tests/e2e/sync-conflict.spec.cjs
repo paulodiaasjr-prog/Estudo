@@ -2134,8 +2134,10 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
   test.skip(!localQA, 'Homologação R-11 e R-06 complementar reservada à stack descartável.');
   const userCase = await createDisposableUser();
   const newPassword = 'QaR06New!' + randomUUID();
-  const a = await browser.newPage();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
   const b = await browser.newPage();
+  let aRec = null;
   const markerBase = 'QA-R11-BASE-' + randomUUID();
   const markerCloud = 'QA-R11-CLOUD-' + randomUUID();
   const markerLocal = 'QA-R11-LOCAL-' + randomUUID();
@@ -2226,7 +2228,7 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     check(afterIdleClick.pending === false, 'Clique em #syncStatus com conta sincronizada criou pendência fictícia no cache');
     watchSaves = false;
 
-    // Fase B (R-06 complementar): PASSWORD_RECOVERY real via Mailpit durante outra restauração em trânsito.
+    // Fase B (R-06 complementar): PASSWORD_RECOVERY real via Mailpit aberto em aba irmã enquanto a restauração está retida em trânsito.
     const snaps2 = await versions(a);
     check(snaps2.length > 0, 'Sem versões preservadas para Fase B (R-06 complementar)');
     let markRestore2Started;
@@ -2244,6 +2246,7 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     await a.locator('#btnConfirmOk').click();
     await restore2Started;
     await expect.poll(async () => Boolean((await cacheFor(a, userCase.id))?.restorePending)).toBe(true);
+    const cacheBeforeRecovery = await cacheFor(a, userCase.id);
 
     // Dispara recovery real e captura link type=recovery no Mailpit local.
     const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
@@ -2275,32 +2278,36 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     }
     check(recoveryLink, 'Link type=recovery não chegou ao Mailpit');
 
-    // Navega para PASSWORD_RECOVERY enquanto a restauração ainda está em trânsito (RPC retida).
+    // Abre o link de PASSWORD_RECOVERY em aba irmã (mesmo localStorage) com a restauração ainda em trânsito na aba a.
     // Monitora /rest/v1/ desde a abertura do link para comprovar ausência de GET/push prematuros antes de PASSWORD_RECOVERY.
+    aRec = await ctxA.newPage();
+    await aRec.route('**/*', route => {
+      const u = new URL(route.request().url());
+      return u.hostname === '127.0.0.1' || u.hostname === 'cdn.jsdelivr.net'
+        ? route.continue() : route.abort();
+    });
     const recoveryRestCalls = [];
     let watchingRecovery = true;
-    a.on('request', req => {
+    aRec.on('request', req => {
       if (!watchingRecovery) return;
       const pathname = new URL(req.url()).pathname;
       if (pathname.startsWith('/rest/v1/')) recoveryRestCalls.push(pathname);
     });
-    await a.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
-    await expect(a.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
-    await expect(a.locator('.app-shell')).toBeHidden();
-    await expect(a.locator('#syncConflictModal')).toBeHidden();
-    releaseRestore2();
-    await a.unroute(restoreFilter);
+    await aRec.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
+    await expect(aRec.locator('#authTitle')).toHaveText('Definir nova senha', { timeout: 30000 });
+    await expect(aRec.locator('.app-shell')).toBeHidden();
+    await expect(aRec.locator('#syncConflictModal')).toBeHidden();
 
-    await a.evaluate(() => {
+    await aRec.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
       document.dispatchEvent(new Event('visibilitychange'));
       window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
       window.dispatchEvent(new Event('online'));
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
     });
-    await a.waitForTimeout(400);
-    const cacheDuringRec = await cacheFor(a, userCase.id);
-    check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true,
+    await aRec.waitForTimeout(400);
+    const cacheDuringRec = await cacheFor(aRec, userCase.id);
+    check(cacheDuringRec?.restorePending === true && cacheDuringRec.pending === true && equal(cacheDuringRec, cacheBeforeRecovery),
       'restorePending não preservado durante PASSWORD_RECOVERY: ' + JSON.stringify({
         restorePending: cacheDuringRec?.restorePending,
         pending: cacheDuringRec?.pending,
@@ -2309,19 +2316,21 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
         recoveryRestCalls
       }));
     check(recoveryRestCalls.length === 0, 'Chamadas /rest/v1/ indevidas durante PASSWORD_RECOVERY: ' + recoveryRestCalls.join(', '));
-    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    await expect(aRec.locator('#syncConflictModal')).toBeHidden();
 
-    // Conclui nova senha -> sai de recovery e exige escolha manual (manualOnly=true) sem auto-merge.
+    // Fecha a aba original sem disparar catch de rede e conclui a nova senha em aRec -> sai de recovery e exige escolha manual (manualOnly=true).
+    await a.close();
+    releaseRestore2();
     watchingRecovery = false;
-    await a.locator('#authPassword').fill(newPassword);
-    await a.locator('#authSubmit').click();
-    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
-    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
-    const afterRecCache = await cacheFor(a, userCase.id);
+    await aRec.locator('#authPassword').fill(newPassword);
+    await aRec.locator('#authSubmit').click();
+    await expect(aRec.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(aRec.locator('#btnUseCloudVersion')).toBeEnabled();
+    const afterRecCache = await cacheFor(aRec, userCase.id);
     check(afterRecCache?.syncConflict?.manualOnly === true,
       'Após sair de recovery com restorePending, conflito deve exigir escolha manual');
-    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnUseCloudVersion').click());
-    await synced(a);
+    await observe(aRec, 'rpc/resolve_estudo_sync_conflict_v2', () => aRec.locator('#btnUseCloudVersion').click());
+    await synced(aRec);
     const c = await browser.newPage();
     try {
       await login(c, { email: userCase.email, password: newPassword });
@@ -2335,8 +2344,9 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
     releaseRestore1();
     releaseRestore2();
     try {
-      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
-      await a.context().close();
+      try { if (!a.isClosed()) await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      try { if (aRec && !aRec.isClosed()) await aRec.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await ctxA.close();
     } finally {
       await b.context().close();
     }
