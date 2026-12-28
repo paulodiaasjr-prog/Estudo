@@ -3381,7 +3381,7 @@
       }
       const ids = new Set();
       for (const exam of [...(value.history || []), ...(value.activeExams || []), ...(value.activeExam ? [value.activeExam] : [])]) {
-        if (typeof exam.id !== 'string' || !exam.id || ids.has(exam.id) || !Array.isArray(exam.questions) || !exam.questions.length)
+        if (typeof exam.id !== 'string' || !exam.id.trim() || ids.has(exam.id) || !Array.isArray(exam.questions) || !exam.questions.length)
           fail('Sessão inválida ou duplicada no backup.');
         ids.add(exam.id);
         if (mode === 'replace' && !['title','mode','timerType','countdownSec','hideDifficulty','currentIndex','answers','confirmed','eliminated','flagged','certainty','notes','errorCauses','timePerQ','elapsedSec','startedAt','finishedAt'].every(k => Object.hasOwn(exam,k)))
@@ -3400,7 +3400,7 @@
       if ((value.activeExams || []).length > 30) fail('O backup excede o limite de 30 sessões salvas.');
       const eventIds = new Set();
       for (const ev of value.studyEvents || []) {
-        if (typeof ev.id !== 'string' || !ev.id || eventIds.has(ev.id) || typeof ev.title !== 'string' || !ev.title.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date))
+        if (typeof ev.id !== 'string' || !ev.id.trim() || eventIds.has(ev.id) || typeof ev.title !== 'string' || !ev.title.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date))
           fail('Compromisso inválido ou duplicado no backup.');
         eventIds.add(ev.id);
       }

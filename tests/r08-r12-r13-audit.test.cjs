@@ -103,7 +103,7 @@ test('R-08 residual: hidratação de IDs compostos apenas por espaços em branco
   vm.createContext(ctx);
   vm.runInContext(
     slice('    function sanitizeQuestion(', '    function bankStudyQuestionKey(') +
-    slice('    function buildLoadedStudentDb(', '    function validateBackup(') +
+    slice('    function buildLoadedStudentDb(', '    function buildBackupCandidate(') +
     slice('    function serializeStudentState(', '    function readUserCache(') +
     slice('    function rememberConfirmedMergeBase(', '    function showSyncConflictModal('),
     ctx
@@ -166,6 +166,16 @@ test('R-08 residual: hidratação de IDs compostos apenas por espaços em branco
   });
   const directRes = syncCore.mergeIndependentStudentVersions(directWhitespaceBase, directWhitespaceBase, directWhitespaceBase);
   assert.equal(directRes.ok, false, 'sync-core.js também deve rejeitar ID somente espaços diretamente');
+
+  // 6) validateBackup rejeita sessões e compromissos com ID composto apenas por espaços em branco
+  assert.throws(
+    () => ctx.validateBackup({ history: [rec('Backup Espaços', '   ')] }, 'merge'),
+    /Sessão inválida/
+  );
+  assert.throws(
+    () => ctx.validateBackup({ studyEvents: [{ id: '\t ', title: 'Compromisso Espaços', date: '2027-05-01' }] }, 'merge'),
+    /Compromisso inválido/
+  );
 });
 
 // ======================== R-13: Expansão jsonb::text, rejeição permanente 22023/413 vs falha transitória ========================
