@@ -202,8 +202,12 @@ async function cleanup(p, initial, markers) {
     await synced(p);
   }
   current = await reload(p, initial.owner);
-  check(equal({...current.data, updatedAt: initial.data.updatedAt}, initial.data),
-    'Falha na recomposição da conta QA');
+  const normalizedCurrent = { ...current.data, updatedAt: initial.data.updatedAt };
+  if (!equal(normalizedCurrent, initial.data)) {
+    const diffKeys = Object.keys(initial.data).filter(k => !equal(normalizedCurrent[k], initial.data[k]));
+    throw new Error('Falha na recomposição da conta QA (chaves divergentes: ' + diffKeys.join(', ') +
+      '; events=' + JSON.stringify((current.data.studyEvents || []).map(e => e.title)) + ')');
+  }
   console.log('QA recomposta, revisão', current.revision);
 }
 
@@ -1275,7 +1279,7 @@ test('Persistência D8: carregamento inicial atrasado com visibilitychange, page
   const a = await browser.newPage();
   const b = await browser.newPage();
   const markerD8 = 'QA-D8-PREHYDRATE-' + randomUUID();
-  let initial, restored, releaseRestore = () => {}, releaseGet = () => {};
+  let initial, restored, primaryErr = null, releaseRestore = () => {}, releaseGet = () => {};
   const restoreFilter = '**/rest/v1/rpc/restore_estudo_state_version';
   const stateFilter = '**/rest/v1/estudo_student_states?*';
   try {
@@ -1399,13 +1403,22 @@ test('Persistência D8: carregamento inicial atrasado com visibilitychange, page
       finalRemote.data.studyEvents.some(e => e.title === markerD8),
       'Progresso pendente preservado em D8 não convergiu no servidor após escolha explícita');
     console.log('D8 carregamento inicial atrasado QA: cache, revisão, restorePending e conflito manual preservados; revisão', finalRemote.revision);
+  } catch (err) {
+    primaryErr = err;
+    throw err;
   } finally {
     releaseRestore();
     releaseGet();
     try {
       try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
       await a.context().close();
-      if (initial) await cleanup(b, initial, [markerD8]);
+      if (initial) {
+        if (primaryErr) {
+          try { await cleanup(b, initial, [markerD8]); } catch (_) {}
+        } else {
+          await cleanup(b, initial, [markerD8]);
+        }
+      }
     } finally {
       await b.context().close();
     }
