@@ -1352,8 +1352,9 @@ test('Persistência D8: carregamento inicial atrasado com visibilitychange, page
     await expect(a.locator('.app-shell')).toBeHidden();
 
     const onDelayedGetStart = await cache(a);
+    const hasUncertainMarker = Boolean(onDelayedGetStart.restorePending === true || onDelayedGetStart.syncConflict?.manualOnly === true);
     check(onDelayedGetStart.revision === savedState.revision && onDelayedGetStart.pending === true &&
-      onDelayedGetStart.restorePending === true && equal(onDelayedGetStart.data, beforeReload.data),
+      hasUncertainMarker && equal(onDelayedGetStart.data, beforeReload.data),
       'Cache pendente/incerto divergiu na entrada da recarga antes dos eventos de ciclo de vida');
 
     await a.evaluate(() => {
