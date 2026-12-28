@@ -3588,7 +3588,7 @@
       ));
     }
 
-    function writeLocalNow(options = {}) {
+    function writeLocalNow() {
       clearTimeout(localDebounceTimer);
       localDebounceTimer = null;
       if (!activeUser || !userStorageKey) return false;
@@ -3636,30 +3636,10 @@
           (writeLocalNow.volatileCaches ||= new Map()).set(userStorageKey, snapshot);
         } else {
           writeLocalNow.volatileCaches?.delete(userStorageKey);
-          // R-06: somente com prova de ACK remoto confirmado e zero edição posterior,
-          // remover cache obsoleto que ainda contenha marcadores pendentes/incertos
-          // (evitando conflito fantasma no recarregamento); preservar cache limpo.
-          if (options?.confirmedAck === true &&
-              typeof localStorage.getItem === 'function' &&
-              typeof localStorage.removeItem === 'function') {
-            try {
-              const prevRaw = localStorage.getItem(userStorageKey);
-              if (prevRaw) {
-                let removeObsoletePending = false;
-                try {
-                  const prev = JSON.parse(prevRaw);
-                  removeObsoletePending = Boolean(
-                    !prev || typeof prev !== 'object' ||
-                    prev.pending || prev.restorePending || prev.resolutionPending ||
-                    prev.manualSyncIntent || prev.syncConflict
-                  );
-                } catch (_) {
-                  removeObsoletePending = true;
-                }
-                if (removeObsoletePending) localStorage.removeItem(userStorageKey);
-              }
-            } catch (_) {}
-          }
+          // Um ACK confirma apenas o payload desta aba. O cache compartilhado
+          // pode conter progresso pendente de outra aba da mesma conta.
+          // Em falha de gravação, nunca remover o item pessoal: a comparação
+          // explícita no próximo carregamento é preferível à perda de dados.
         }
         console.warn('Erro ao salvar o cache pessoal:', e);
         if (!quotaWarned) {
@@ -4099,7 +4079,7 @@
         cloudReady = true;
         cloudSyncFailed = false;
         hideSyncConflictModal();
-        const cacheSaved = writeLocalNow({ confirmedAck: true });
+        const cacheSaved = writeLocalNow();
         refreshCurrentView();
         setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Sincronizado' : 'Salvo na nuvem — cache local não atualizado');
         if (!cacheSaved) {
@@ -4274,7 +4254,7 @@
         operation.phase = 'done';
         globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
         if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
-        const saved = writeLocalNow({ confirmedAck: true });
+        const saved = writeLocalNow();
         refreshCurrentView();
         setSyncPill(saved !== false ? 'synced' : 'error', saved !== false ? 'Sincronizado' : 'Salvo na nuvem — cache local não atualizado');
         showToast(saved
@@ -4451,7 +4431,7 @@
             applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
             rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
-            const cacheSaved = writeLocalNow({ confirmedAck: true });
+            const cacheSaved = writeLocalNow();
             setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Sincronizado' : 'Salvo na nuvem — cache local não atualizado');
           }
         } else {
@@ -4474,7 +4454,7 @@
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
             rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
             hasPendingCloudSync = false;
-            const cacheSaved = writeLocalNow({ confirmedAck: true });
+            const cacheSaved = writeLocalNow();
             setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Conta sincronizada' : 'Conta sincronizada — cache local não atualizado');
           }
         }
@@ -4670,7 +4650,7 @@
               if (cacheSaved === false) setSyncPill('error', 'Salvando alterações — cache local não atualizado');
             } else {
               hasPendingCloudSync = false;
-              const cacheSaved = writeLocalNow({ confirmedAck: true });
+              const cacheSaved = writeLocalNow();
               if (cacheSaved !== false) {
                 setSyncPill('synced', 'Sincronizado');
               } else {

@@ -1842,7 +1842,7 @@ test('Exclusão transacional R-07 (btnWipeAll): falha de quota, alteração dura
   }
 });
 
-test('Pós-commit real e R-06: perda de resposta após commit real em substituição/wipe exige escolha manual e quota pós-ACK evita conflito fantasma no reload', async ({browser}) => {
+test('Pós-commit real e R-06: perda de resposta após commit real em substituição/wipe exige escolha manual e quota pós-ACK preserva edição de outra aba', async ({browser}) => {
   test.skip(!localQA, 'Homologação R-06 e pós-commit real reservada à stack descartável.');
   const userR06 = await createDisposableUser();
   const a = await browser.newPage();
@@ -1970,7 +1970,12 @@ test('Pós-commit real e R-06: perda de resposta após commit real em substitui�
     check(afterPhaseB.revision === 3 && !afterPhaseB.pending && !afterPhaseB.manualSyncIntent,
       'Resolução explícita após commit perdido (wipe) não convergiu na rev 3');
 
-    // Fase C: falha de quota irrecuperável pós-ACK em substituição de backup -> invalida cache obsoleto pendente evitando conflito fantasma no reload (R-06).
+    // Fase C: falha de quota pós-ACK com outra aba compartilhando o localStorage.
+    // O ACK de A não confirma a edição pendente gravada pela aba irmã.
+    const peer = await a.context().newPage();
+    await peer.route('**/*', route => route.fulfill({contentType: 'text/html', body: '<html><body>QA storage peer</body></html>'}));
+    await peer.goto(a.url());
+    const peerMarker = 'QA-R06-PEER-' + randomUUID();
     let ackQuotaRev = 0;
     let interceptedAckQuota = false;
     await a.route(saveFilter, async route => {
@@ -1981,6 +1986,15 @@ test('Pós-commit real e R-06: perda de resposta após commit real em substitui�
         ackQuotaRev = Number(rows?.[0]?.revision) || 0;
         check(realRes.ok() && rows?.[0]?.ok === true && ackQuotaRev === 4,
           'Commit real para prova de quota pós-ACK não atingiu rev 4');
+        // A página irmã tem a mesma origem e contexto; representa uma edição
+        // offline persistida entre o commit no servidor e a entrega do ACK a A.
+        await peer.evaluate(({id, marker}) => {
+          const key = 'estudo_student_cache_v1:' + id;
+          const record = JSON.parse(localStorage.getItem(key));
+          record.data.studyEvents.push({id: marker, title: marker, date: '2027-04-10', type: 'goal', completed: false, notes: '', createdAt: Date.now()});
+          record.pending = true;
+          localStorage.setItem(key, JSON.stringify(record));
+        }, {id: userR06.id, marker: peerMarker});
         await a.evaluate(() => {
           const original = Storage.prototype.setItem;
           Storage.prototype.setItem = function(key, value) {
@@ -1999,23 +2013,31 @@ test('Pós-commit real e R-06: perda de resposta após commit real em substitui�
       await uploadReplace(bkpQuota);
       await expect(a.locator('#syncStatus')).toHaveText(/Salvo na nuvem — cache local não atualizado/i, { timeout: 20000 });
       check(ackQuotaRev === 4, 'ACK remoto sob quota não confirmou rev 4');
-      check(await cacheFor(a, userR06.id) === null,
-        'Cache obsoleto pendente (manualSyncIntent=replace) deveria ser invalidado pós-ACK sob quota irrecuperável');
+      const sharedCache = await cacheFor(a, userR06.id);
+      check(sharedCache?.pending && sharedCache.data.studyEvents.some(e => e.id === peerMarker),
+        'ACK de A não pode apagar dados pendentes da aba irmã sob quota');
     } finally {
       await a.unroute(saveFilter);
       await a.evaluate(() => window.__qaRestoreR06Storage && window.__qaRestoreR06Storage());
     }
 
-    // Recarrega A: deve abrir limpo na rev 4, sem conflito fantasma!
+    // Recarregar exige escolha explícita, preservando a edição da aba irmã.
+    await peer.close();
     await observe(a, 'estudo_student_states', () => a.reload());
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    const pendingPeer = await cacheFor(a, userR06.id);
+    check(pendingPeer?.syncConflict?.manualOnly === true && pendingPeer.data.studyEvents.some(e => e.id === peerMarker),
+      'Reload perdeu a edição pendente da aba irmã');
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnUseCloudVersion').click());
     await synced(a);
     await expect(a.locator('#syncConflictModal')).toBeHidden();
     const afterReloadA = await cacheFor(a, userR06.id);
     const afterReloadB = await reload(b, userR06.id);
     check(afterReloadA.revision === 4 && !afterReloadA.pending && !afterReloadA.manualSyncIntent &&
       afterReloadB.revision === 4 && afterReloadB.data.studyEvents.some(e => e.title === markerQuotaPostAck),
-      'Reload após quota pós-ACK não abriu limpo na rev 4');
-    console.log('R-06 + pós-commit real QA: replace/wipe pós-commit perdido e quota pós-ACK sem conflito fantasma validados; revisão', afterReloadB.revision);
+      'Resolução explícita após quota pós-ACK não convergiu na rev 4');
+    console.log('R-06 + pós-commit real QA: replace/wipe pós-commit perdido e quota pós-ACK preservando aba irmã validados; revisão', afterReloadB.revision);
   } finally {
     try {
       await a.evaluate(() => window.__qaRestoreR06Storage && window.__qaRestoreR06Storage()).catch(() => {});

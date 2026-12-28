@@ -346,7 +346,7 @@ function createHarness(opts = {}) {
   };
 }
 
-// ======================== R-06: Quota segura e invalidação cirúrgica pós-ACK ========================
+// ======================== R-06: Quota segura e preservação de cache pós-ACK ========================
 
 test('R-06: falha de quota em writeLocalNow e commitBackupCandidate libera apenas cache derivável da biblioteca/legado e preserva cache pendente de outra conta', async () => {
   const otherUserCache = {
@@ -386,7 +386,7 @@ test('R-06: falha de quota em writeLocalNow e commitBackupCandidate libera apena
   assert.equal(t.getCache('user-a').manualSyncIntent, 'replace');
 });
 
-test('R-06: quota irrecuperável pós-ACK em substituição de backup e wipe remove cache obsoleto pendente/manualSyncIntent evitando conflito fantasma no reload', async () => {
+test('R-06: quota irrecuperável pós-ACK em substituição de backup e wipe preserva cache pendente/manualSyncIntent para comparação explícita', async () => {
   for (const mode of ['replace', 'wipe']) {
     const t = createHarness({ stateRevision: 4 });
     let pendingRpc;
@@ -410,6 +410,7 @@ test('R-06: quota irrecuperável pós-ACK em substituição de backup e wipe rem
     assert.equal(t.getCache('user-a').pending, true);
     assert.equal(t.getCache('user-a').manualSyncIntent, mode);
 
+    const beforeAck = t.getCache('user-a');
     // Simula falha de quota irrecuperável logo após o servidor confirmar ACK (rev 5)
     t.setQuotaFailPersonal(true);
     pendingRpc({ data: [{ ok: true, revision: 5 }], error: null });
@@ -418,13 +419,10 @@ test('R-06: quota irrecuperável pós-ACK em substituição de backup e wipe rem
     assert.equal(t.ctx.stateRevision, 5);
     assert.equal(t.ctx.hasPendingCloudSync, false);
     assert.match(t.pills.at(-1)?.text || '', /Salvo na nuvem — cache local não atualizado/);
-    assert.equal(
-      t.getCache('user-a'),
-      null,
-      `pós-ACK confirmado (${mode}) sem edição posterior, cache obsoleto pendente não pode permanecer gerando conflito fantasma`
-    );
+    assert.deepEqual(t.getCache('user-a'), beforeAck,
+      `pós-ACK (${mode}) preserva o cache compartilhado se a gravação falhar`);
 
-    // Recarregamento subsequente com nuvem em rev 5 deve abrir limpo, sem conflito fantasma
+    // Recarregamento deve exigir comparação, pois não existe ACK durável do cache
     const remoteFinal = makeFullState({
       updatedAt: 200,
       studyEvents: mode === 'replace' ? [makeEvent('ev-replaced')] : []
@@ -439,12 +437,12 @@ test('R-06: quota irrecuperável pós-ACK em substituição de backup e wipe rem
     });
     await tReload.ctx.loadFromCloud({ authGeneration: 1 });
     await tReload.flushMicrotasks();
-    assert.equal(tReload.ctx.pendingSyncConflict, null, `reload após ACK (${mode}) com quota não pode abrir conflito fantasma`);
-    assert.equal(tReload.ctx.stateRevision, 5);
+    assert.equal(tReload.ctx.pendingSyncConflict?.manualOnly, true);
+    assert.equal(tReload.ctx.pendingSyncConflict?.remoteRevision, 5);
   }
 });
 
-test('R-06: quota irrecuperável pós-ACK em resolveSyncConflict e restoreStudentVersion remove marcador obsoleto resolutionPending/restorePending evitando conflito fantasma', async () => {
+test('R-06: quota irrecuperável pós-ACK em resolveSyncConflict e restoreStudentVersion preserva marcador resolutionPending/restorePending se falhar a gravação', async () => {
   // 1) resolveSyncConflict
   const t1 = createHarness({ stateRevision: 4 });
   t1.ctx.pendingSyncConflict = {
@@ -470,7 +468,7 @@ test('R-06: quota irrecuperável pós-ACK em resolveSyncConflict e restoreStuden
   t1.setQuotaFailPersonal(true);
   resolveRpc({ data: [{ ok: true, revision: 6, latest_data: makeFullState({ studyEvents: [makeEvent('ev-base')] }) }], error: null });
   await pRes;
-  assert.equal(t1.getCache('user-a'), null, 'resolutionPending obsoleto deve ser invalidado após ACK confirmado sem edição');
+  assert.equal(t1.getCache('user-a').resolutionPending, true, 'cache compartilhado não pode ser removido após falha de gravação');
   assert.match(t1.pills.at(-1)?.text || '', /Salvo na nuvem — cache local não atualizado/);
 
   // 2) restoreStudentVersion
@@ -489,7 +487,7 @@ test('R-06: quota irrecuperável pós-ACK em resolveSyncConflict e restoreStuden
   t2.setQuotaFailPersonal(true);
   restoreRpc({ data: [{ ok: true, revision: 5, state_data: makeFullState({ studyEvents: [makeEvent('ev-restored')] }) }], error: null });
   await pRest;
-  assert.equal(t2.getCache('user-a'), null, 'restorePending obsoleto deve ser invalidado após ACK confirmado sem edição');
+  assert.equal(t2.getCache('user-a').restorePending, true, 'cache compartilhado não pode ser removido após falha de gravação');
   assert.match(t2.pills.at(-1)?.text || '', /Salvo na nuvem — cache local não atualizado/);
 });
 
@@ -720,4 +718,25 @@ test('R-11: loadLibrary sanitiza entradas do cache offline e remove cache obsole
   assert.equal(hugeLoaded.length, 1);
   assert.equal(hugeLoaded[0].bankId, 'q-huge', 'biblioteca grande deve permanecer operacional em memória');
   assert.equal(t3.storage.has('estudo_library_cache_v1'), false, 'biblioteca acima do teto seguro não deve estrangular localStorage');
+});
+
+test('R-06: ACK da aba A com quota não descarta edição pendente da aba B na mesma conta', async () => {
+  const t = createHarness({ stateRevision: 4 });
+  let sendAck;
+  t.ctx.hasPendingCloudSync = true;
+  t.ctx.db.studyEvents.push(makeEvent('A-confirmed'));
+  assert.equal(t.ctx.writeLocalNow(), true);
+  t.ctx.supabaseClient.rpc = async () => new Promise(resolve => { sendAck = resolve; });
+  const saving = t.ctx.pushStudentState();
+  await t.flushMicrotasks();
+  const peerCache = { ...t.getCache('user-a'), pending: true,
+    data: makeFullState({ studyEvents: [makeEvent('B-only-unsynced')] }) };
+  const peerRaw = JSON.stringify(peerCache);
+  t.storage.set(t.storageKey, peerRaw);
+  t.setQuotaFailPersonal(true);
+  sendAck({ data: [{ ok: true, revision: 5 }], error: null });
+  await saving;
+  assert.equal(t.ctx.stateRevision, 5);
+  assert.equal(t.storage.get(t.storageKey), peerRaw,
+    'ACK da aba A não confirma a edição independente da aba B');
 });
