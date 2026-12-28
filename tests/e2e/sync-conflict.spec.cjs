@@ -1555,6 +1555,294 @@ test('Autenticação D8/D8b: PASSWORD_RECOVERY real (Mailpit) com visibilitychan
   }
 });
 
+test('Substituição de backup R-05: concorrência entre dispositivos sem auto-merge, falha 503 + recarregamento e escolha explícita', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-05 de substituição de backup reservada à stack descartável.');
+  const userR05 = await createDisposableUser();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerBase = 'QA-R05-BASE-' + randomUUID();
+  const markerOther1 = 'QA-R05-OTHER1-' + randomUUID();
+  const markerBackup1 = 'QA-R05-BKP1-' + randomUUID();
+  const markerBackup2 = 'QA-R05-BKP2-' + randomUUID();
+  const markerOther2 = 'QA-R05-OTHER2-' + randomUUID();
+  const markerBackup3 = 'QA-R05-BKP3-' + randomUUID();
+  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const file = value => ({ name: 'qa-r05-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
+  async function uploadReplace(value) {
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator('#btnImportBackupReplace').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file(value));
+  }
+  const makeBackup = (baseData, id, title) => ({
+    ...baseData,
+    studyEvents: [{ id, title, date: '2027-03-15', type: 'goal', completed: false, notes: '', createdAt: Date.now() }]
+  });
+  let autoResolveRequests = 0;
+  let countAutoResolve = false;
+  a.on('request', req => {
+    if (countAutoResolve && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) {
+      autoResolveRequests++;
+    }
+  });
+  try {
+    await login(a, userR05);
+    await login(b, userR05);
+    await view(a, 'plan');
+    await add(a, markerBase);
+    await synced(a);
+    const baseA = await cacheFor(a, userR05.id);
+    const baseB = await reload(b, userR05.id);
+    check(baseA.revision === 1 && baseB.revision === 1 && baseB.data.studyEvents.some(e => e.title === markerBase),
+      'Base inicial R-05 não sincronizada entre dispositivos');
+
+    // Fase A: outro dispositivo (B) adiciona compromisso independente (rev 2); A substitui por backup (esperando rev 1).
+    await view(b, 'plan');
+    await add(b, markerOther1);
+    await synced(b);
+    const rev2B = await cacheFor(b, userR05.id);
+    check(rev2B.revision === 2 && rev2B.data.studyEvents.some(e => e.title === markerOther1),
+      'Alteração concorrente no dispositivo B não atingiu rev 2');
+
+    await view(a, 'backup');
+    autoResolveRequests = 0;
+    countAutoResolve = true;
+    const backup1 = makeBackup(baseA.data, 'r05-bkp-1-' + randomUUID(), markerBackup1);
+    const staleRpc = await observe(a, 'rpc/save_estudo_state', () => uploadReplace(backup1));
+    check(staleRpc.rows[0]?.stale === true && Number(staleRpc.rows[0]?.revision) === 2,
+      'Substituição concorrente não recebeu stale=true na rev 2');
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await a.waitForTimeout(500);
+    check(autoResolveRequests === 0, 'Substituição por backup disparou mesclagem automática indevida');
+    const conflictA = await cacheFor(a, userR05.id);
+    check(conflictA.manualSyncIntent === 'replace' && conflictA.syncConflict?.manualOnly === true &&
+      conflictA.data.studyEvents.some(e => e.title === markerBackup1) &&
+      !conflictA.data.studyEvents.some(e => e.title === markerOther1),
+      'Conflito de substituição não preservou manualOnly/manualSyncIntent ou misturou dados da nuvem');
+
+    // Escolha explícita: manter o backup aplicado neste dispositivo -> rev 3.
+    countAutoResolve = false;
+    const chosen1 = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    check(chosen1.rows[0]?.ok === true && Number(chosen1.rows[0]?.revision) === 3,
+      'Escolha explícita da substituição não confirmou rev 3');
+    await synced(a);
+    const afterChoice1A = await cacheFor(a, userR05.id);
+    const afterChoice1B = await reload(b, userR05.id);
+    check(!afterChoice1A.manualSyncIntent && !afterChoice1A.pending && afterChoice1B.revision === 3 &&
+      afterChoice1B.data.studyEvents.some(e => e.title === markerBackup1) &&
+      !afterChoice1B.data.studyEvents.some(e => e.title === markerOther1),
+      'Nuvem não convergiu para o backup escolhido após resolução explícita');
+
+    // Fase B: falha 503 durante substituição, alteração concorrente em B (rev 4), recarregamento de A -> conflito manual sem auto-merge.
+    let failCount = 0;
+    await a.route(saveFilter, route => {
+      failCount++;
+      return route.fulfill({ status: 503, json: { message: 'QA R-05 503 temporário' } });
+    });
+    await view(a, 'backup');
+    const backup2 = makeBackup(afterChoice1A.data, 'r05-bkp-2-' + randomUUID(), markerBackup2);
+    await uploadReplace(backup2);
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userR05.id);
+      return Boolean(failCount > 0 && c?.pending && c.revision === 3 && c.manualSyncIntent === 'replace' &&
+        c.data.studyEvents.some(e => e.title === markerBackup2));
+    }).toBe(true);
+
+    await view(b, 'plan');
+    await add(b, markerOther2);
+    await synced(b);
+    const rev4B = await cacheFor(b, userR05.id);
+    check(rev4B.revision === 4, 'Alteração concorrente em B durante falha 503 não atingiu rev 4');
+
+    await a.unroute(saveFilter);
+    autoResolveRequests = 0;
+    countAutoResolve = true;
+    await observe(a, 'estudo_student_states', () => a.reload());
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await a.waitForTimeout(500);
+    check(autoResolveRequests === 0, 'Recarregamento com replace pendente disparou auto-merge');
+    const conflictAfterReload = await cacheFor(a, userR05.id);
+    check(conflictAfterReload.manualSyncIntent === 'replace' && conflictAfterReload.syncConflict?.manualOnly === true &&
+      conflictAfterReload.data.studyEvents.some(e => e.title === markerBackup2),
+      'Intenção de substituição não sobreviveu ao recarregamento após 503');
+
+    countAutoResolve = false;
+    await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    await synced(a);
+    const afterChoice2B = await reload(b, userR05.id);
+    check(afterChoice2B.revision === 5 && afterChoice2B.data.studyEvents.some(e => e.title === markerBackup2) &&
+      !afterChoice2B.data.studyEvents.some(e => e.title === markerOther2),
+      'Escolha explícita pós-reload não convergiu na rev 5');
+
+    // Fase C: recuperação limpa após falha 503 (sem revisão concorrente) -> reload conclui substituição na rev 6.
+    failCount = 0;
+    await a.route(saveFilter, route => {
+      failCount++;
+      return route.fulfill({ status: 503, json: { message: 'QA R-05 503 recuperável' } });
+    });
+    await view(a, 'backup');
+    const backup3 = makeBackup(afterChoice2B.data, 'r05-bkp-3-' + randomUUID(), markerBackup3);
+    await uploadReplace(backup3);
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userR05.id);
+      return Boolean(failCount > 0 && c?.pending && c.revision === 5 && c.manualSyncIntent === 'replace' &&
+        c.data.studyEvents.some(e => e.title === markerBackup3));
+    }).toBe(true);
+    await a.unroute(saveFilter);
+    await observe(a, 'rpc/save_estudo_state', () => a.reload());
+    await synced(a);
+    const afterRecoverA = await cacheFor(a, userR05.id);
+    const afterRecoverB = await reload(b, userR05.id);
+    check(!afterRecoverA.pending && !afterRecoverA.manualSyncIntent && afterRecoverB.revision === 6 &&
+      afterRecoverB.data.studyEvents.some(e => e.title === markerBackup3),
+      'Recuperação de substituição após falha de rede 503 não convergiu na rev 6');
+    console.log('R-05 substituição de backup QA: concorrência manualOnly, 503+reload e recuperação validados; revisão', afterRecoverB.revision);
+  } finally {
+    try {
+      try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+test('Exclusão transacional R-07 (btnWipeAll): falha de quota, alteração durante confirmação, concorrência sem auto-merge e preservação de preferências/biblioteca', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-07 de btnWipeAll reservada à stack descartável.');
+  const userR07 = await createDisposableUser();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  const markerKeep = 'QA-R07-KEEP-' + randomUUID();
+  const markerOther = 'QA-R07-OTHER-' + randomUUID();
+  let saveCalls = 0;
+  let watchSaves = false;
+  let autoResolveRequests = 0;
+  let countAutoResolve = false;
+  a.on('request', req => {
+    const pathname = new URL(req.url()).pathname;
+    if (watchSaves && pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+    if (countAutoResolve && pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) autoResolveRequests++;
+  });
+  try {
+    await login(a, userR07);
+    await login(b, userR07);
+    await view(a, 'plan');
+    await add(a, markerKeep);
+    await synced(a);
+    const baseA = await cacheFor(a, userR07.id);
+    const baseB = await reload(b, userR07.id);
+    check(baseA.revision === 1 && baseB.revision === 1 && baseB.data.studyEvents.some(e => e.title === markerKeep),
+      'Base inicial R-07 não sincronizada');
+
+    // Fase A: falha de armazenamento (QuotaExceededError) no btnWipeAll aborta sem apagar memória, cache ou nuvem.
+    await view(a, 'backup');
+    await a.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith('estudo_student_cache_v1:')) throw new DOMException('QA R07 quota', 'QuotaExceededError');
+        return original.call(this, key, value);
+      };
+      window.__qaRestoreR07Storage = () => { Storage.prototype.setItem = original; delete window.__qaRestoreR07Storage; };
+    });
+    saveCalls = 0;
+    watchSaves = true;
+    try {
+      await a.locator('#btnWipeAll').click();
+      await expect(a.locator('#confirmModal')).toBeVisible();
+      await a.locator('#btnConfirmOk').click();
+      await expect(a.locator('#toast')).toContainText('Exclusão não aplicada');
+      await a.waitForTimeout(400);
+      check(saveCalls === 0, 'Falha de quota no btnWipeAll enviou RPC save_estudo_state indevidamente');
+      const cacheAfterQuota = await cacheFor(a, userR07.id);
+      check(equal(cacheAfterQuota, baseA), 'Falha de quota no btnWipeAll alterou o cache local');
+    } finally {
+      watchSaves = false;
+      await a.evaluate(() => window.__qaRestoreR07Storage && window.__qaRestoreR07Storage());
+    }
+    const remoteAfterQuota = await reload(b, userR07.id);
+    check(remoteAfterQuota.revision === 1 && remoteAfterQuota.data.studyEvents.some(e => e.title === markerKeep),
+      'Falha de quota no btnWipeAll alterou os dados remotos');
+
+    // Fase B: alteração durante a confirmação aberta (já sincronizada na nuvem, avançando revisão e snapshot) cancela o wipe.
+    await a.locator('#btnWipeAll').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await observe(a, 'rpc/save_estudo_state', () => a.evaluate(() => document.getElementById('btnTheme').click()));
+    await synced(a);
+    const themeAfterChange = (await cacheFor(a, userR07.id)).data.theme;
+    check(themeAfterChange !== baseA.data.theme, 'Alteração de tema durante confirmação não foi aplicada');
+    saveCalls = 0;
+    watchSaves = true;
+    await a.locator('#btnConfirmOk').click();
+    await expect(a.locator('#toast')).toContainText('Exclusão cancelada');
+    await a.waitForTimeout(400);
+    watchSaves = false;
+    check(saveCalls === 0, 'Wipe cancelado por mudança durante confirmação enviou RPC indevida');
+    const cacheAfterCancel = await cacheFor(a, userR07.id);
+    const remoteAfterCancel = await reload(b, userR07.id);
+    check(cacheAfterCancel.revision === 2 && remoteAfterCancel.revision === 2 &&
+      cacheAfterCancel.data.studyEvents.some(e => e.title === markerKeep) &&
+      remoteAfterCancel.data.studyEvents.some(e => e.title === markerKeep),
+      'Dados modificados durante a confirmação do wipe foram excluídos indevidamente');
+
+    // Fase C: alteração concorrente em B (rev 3) durante wipe deliberado em A (rev 2) -> bloqueia auto-merge e preserva tema/srsConfig/biblioteca.
+    const bankCountBefore = Number((await a.locator('#bankCountBadge').textContent() || '0').trim());
+    const libraryCacheBefore = await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1'));
+    const srsConfigBefore = cacheAfterCancel.data.srsConfig;
+
+    await view(b, 'plan');
+    await add(b, markerOther);
+    await synced(b);
+    const rev3B = await cacheFor(b, userR07.id);
+    check(rev3B.revision === 3 && rev3B.data.studyEvents.some(e => e.title === markerOther),
+      'Alteração concorrente em B não atingiu rev 3');
+
+    await view(a, 'backup');
+    autoResolveRequests = 0;
+    countAutoResolve = true;
+    await a.locator('#btnWipeAll').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    const wipeStale = await observe(a, 'rpc/save_estudo_state', () => a.locator('#btnConfirmOk').click());
+    check(wipeStale.rows[0]?.stale === true && Number(wipeStale.rows[0]?.revision) === 3,
+      'Wipe concorrente não recebeu stale=true na rev 3');
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await a.waitForTimeout(500);
+    check(autoResolveRequests === 0, 'Exclusão deliberada disparou mesclagem automática indevida');
+    const conflictWipe = await cacheFor(a, userR07.id);
+    check(conflictWipe.manualSyncIntent === 'wipe' && conflictWipe.syncConflict?.manualOnly === true &&
+      conflictWipe.data.studyEvents.length === 0 && conflictWipe.data.theme === themeAfterChange,
+      'Conflito de wipe não preservou manualOnly/manualSyncIntent/tema ou reintroduziu dados');
+
+    // Escolha explícita: manter exclusão deste dispositivo -> rev 4, preservando tema, srsConfig e biblioteca.
+    countAutoResolve = false;
+    const chosenWipe = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    check(chosenWipe.rows[0]?.ok === true && Number(chosenWipe.rows[0]?.revision) === 4,
+      'Escolha explícita do wipe não confirmou rev 4');
+    await synced(a);
+    const finalA = await cacheFor(a, userR07.id);
+    const finalB = await reload(b, userR07.id);
+    const bankCountAfter = Number((await a.locator('#bankCountBadge').textContent() || '0').trim());
+    const libraryCacheAfter = await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1'));
+    check(!finalA.pending && !finalA.manualSyncIntent && finalB.revision === 4 &&
+      finalB.data.studyEvents.length === 0 && finalB.data.history.length === 0 &&
+      finalB.data.theme === themeAfterChange && equal(finalB.data.srsConfig, srsConfigBefore) &&
+      bankCountAfter === bankCountBefore && libraryCacheAfter === libraryCacheBefore,
+      'Estado final pós-wipe não preservou preferências/biblioteca ou deixou dados pessoais');
+    console.log('R-07 wipe transacional QA: quota, mudança durante confirmação, concorrência manualOnly e preservação validados; revisão', finalB.revision);
+  } finally {
+    try {
+      await a.evaluate(() => window.__qaRestoreR07Storage && window.__qaRestoreR07Storage()).catch(() => {});
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+
 
 
 
