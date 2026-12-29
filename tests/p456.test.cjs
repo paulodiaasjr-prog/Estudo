@@ -2,7 +2,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 const app=fs.readFileSync('public/index.html','utf8');
 const slice=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i);assert(i>=0&&j>i);return app.slice(i,j)};
 const c=vm.createContext({LETTERS:['A','B','C','D','E'],formatTime:n=>String(n),formatDate:s=>s,questionBancaLabel:q=>q.banca||'Sem banca informada',bankStudyQuestionKey:q=>q.bankId});
-vm.runInContext(slice('    function escapeHtml(', '    function formatTime(')+slice('    function resultPdfPreset(', '    // ==================== ANALYTICS')+slice('    function uniqueBankQuestions(', '    function updateBankPoolSummary(')+slice('    function computeLiveStudyPerformance(', '    function renderLiveStudyPerformance('),c);
+vm.runInContext(slice('    function escapeHtml(', '    function formatTime(')+slice('    function modeName(', '    function modeSwitchBlockReason(')+slice('    function resultPdfPreset(', '    // ==================== ANALYTICS')+slice('    function uniqueBankQuestions(', '    function updateBankPoolSummary(')+slice('    function computeLiveStudyPerformance(', '    function renderLiveStudyPerformance('),c);
 const {resultPdfPreset,buildResultPdfHtml,getFreeBankCandidates,computeLiveStudyPerformance}=c;
 const plain=x=>JSON.parse(JSON.stringify(x));
 const q=(id,d='Difícil')=>({bankId:id,dificuldade:d,topico:'Tópico <x>',enunciado:'Questão longa áé <script>alert(1)</script>',alternativas:{A:'A certa',B:'B errada',C:'C',D:'D',E:'E'},gabarito:'A',pegadinha_fgv:'Armadilha <x>',comentario:'Explicação <x>',banca:'FGV'});
