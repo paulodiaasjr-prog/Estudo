@@ -24,3 +24,6 @@ jobs:
 
       - name: Testar desempenho por material, tópicos e legado sem login
         run: node tests/result-materials.browser.cjs
+
+      - name: Testar revisão paginada, filtros, exportações e cache sintético sem login
+        run: node tests/result-review.browser.cjs
