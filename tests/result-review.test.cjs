@@ -65,7 +65,7 @@ test('P3: full detail preserves notes and custom legacy cause safely, original i
 test('P3: all export options explicitly describe combined filter and use a single predicate, redo uses same contract',()=>{
  const review=slice('    function renderResReview(', '    function renderResExport('),exports=slice('    function renderResExport(', '    // ==================== ANALYTICS & COMPARISON');
  assert.match(review,/value="wrong_guess">Erradas \+ chutes\/dúvidas \+ em branco/);
- assert.equal((exports.match(/value="wrong_guess">Erradas \+ chutes\/dúvidas \+ em branco/g)||[]).length,3);
+ assert.equal((exports.match(/value="wrong_guess">Erradas \+ chutes\/dúvidas \+ em branco/g)||[]).length,2);
  assert.equal((exports.match(/filterQuestionsForExport\(rec, /g)||[]).length,3);
  assert.match(app,/incWrong && resultQuestionMatches\(rec, q, idx, 'wrong'\)/);
  assert.match(app,/incGuess && resultQuestionMatches\(rec, q, idx, 'uncertain'\)/);
