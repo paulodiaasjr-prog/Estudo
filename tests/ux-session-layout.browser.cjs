@@ -81,6 +81,9 @@ for(const width of [320,360,390,412,768,1280]){
  await page.evaluate(()=>window.testExam('prova',true));
  assert(await page.locator('#studyLivePerformance').isHidden());
  assert.equal(await page.locator('#studyLiveStats').textContent(),'');
+ assert.equal(await page.locator('#btnPauseTimer').isVisible(),false);
+ assert.equal(await page.locator('#qDiffBadge').isVisible(),false);
+ assert.equal(await page.locator('#btnConfirmStudy').isVisible(),false);
  console.log('P6',width,'confirmed only, resume, prova isolation PASS');
  // P9 actual modal/handlers with exclusive synthetic identity and no external transport.
  await page.evaluate(()=>window.p9Prepare());
@@ -133,9 +136,6 @@ for(const width of [320,360,390,412,768,1280]){
    const history=await page.evaluate(()=>window.p9History());assert.equal(history.at(-1).modeTransitions.length,3);
  }
  console.log('P9',width,'cancel, bidirectional switch, locked response, cache, resume, layout and mixed label PASS');
- assert.equal(await page.locator('#btnPauseTimer').isVisible(),false);
- assert.equal(await page.locator('#qDiffBadge').isVisible(),false);
- assert.equal(await page.locator('#btnConfirmStudy').isVisible(),false);
  assert.deepEqual(errors,[]);
  console.log(width,'interaction PASS');
  await ctx.close();
