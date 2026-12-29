@@ -2356,6 +2356,15 @@
   #res-tab-review .rev-pagination .btn:disabled {opacity:.55;cursor:default;}
   @media(max-width:600px) {#res-tab-review .rev-fields {grid-template-columns:minmax(0,1fr);} #res-tab-review .rev-card > summary {padding:12px;} #res-tab-review .rev-detail {padding:0 12px 12px;}}
 
+  #view-home .home-recent-materials {display:grid;gap:8px;min-width:0;}
+  #view-home .home-recent-materials .home-recent-row {display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);padding:10px 12px;min-width:0;}
+  #view-home .home-recent-row > div {flex:1 1 180px;min-width:0;}
+  #view-home .home-recent-name {display:block;font-size:.88rem;color:var(--text);overflow-wrap:anywhere;}
+  #view-home .home-recent-meta {display:block;font-size:.76rem;color:var(--text-muted);margin-top:4px;overflow-wrap:anywhere;}
+  #view-home .home-recent-row .btn {min-height:40px;white-space:normal;}
+  #view-home .home-recent-footer {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+  #view-home .home-recent-footer .btn {min-height:40px;}
+
 </style>
 </head>
 <body>
@@ -2490,6 +2499,11 @@
               <button class="btn btn-primary" id="btnHomeStartSession">Iniciar sessão <span aria-hidden="true">→</span></button>
               <button class="btn" id="btnHomeOpenBank">Explorar banco</button>
             </div>
+          </div>
+
+          <div class="card home-recent-materials-card">
+            <div class="home-section-head"><div><h2>Materiais recentes</h2><div class="home-section-sub">Questões adicionadas nos últimos 30 dias.</div></div></div>
+            <div id="homeRecentMaterials" class="home-recent-materials"></div>
           </div>
 
           <div class="card home-today-card">
@@ -5951,7 +5965,7 @@
         const bank = rows.map((row) => {
           const q = sanitizeQuestion(row.question || {});
           if (!q) return null;
-          return { ...q, bankId: String(q.bankId || row.id), origin: normalizeOriginName(row.origin || q.origin), addedAt: q.addedAt || row.updated_at || new Date().toISOString() };
+          return { ...q, bankId: String(q.bankId || row.id), origin: normalizeOriginName(row.origin || q.origin) };
         }).filter(Boolean);
         db.bank = bank;
         if (typeof libraryLoaded !== 'undefined') libraryLoaded = true;
@@ -5987,8 +6001,7 @@
               return {
                 ...q,
                 bankId: String(q.bankId || item.bankId || ''),
-                origin: normalizeOriginName(item.origin || q.origin),
-                addedAt: item.addedAt || new Date().toISOString()
+                origin: normalizeOriginName(item.origin || q.origin)
               };
             }).filter(Boolean);
             db.bank = sanitizedBank;
@@ -6840,6 +6853,46 @@
       return streak;
     }
 
+    // Derive recency from recorded library metadata; never treat an edit or a load as an addition.
+    function getRecentLibraryMaterials(bank, now = Date.now(), days = 30) {
+      const cutoff = now - days * 86400000;
+      const materials = new Map();
+      for (const q of Array.isArray(bank) ? bank : []) {
+        const name = normalizeOriginName(q.origin || 'Material Importado');
+        if (!materials.has(name)) materials.set(name, { name, total: 0, recent: 0, latest: null });
+        const material = materials.get(name);
+        material.total++;
+        const added = typeof q.addedAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(q.addedAt) ? Date.parse(q.addedAt) : NaN;
+        if (Number.isFinite(added) && added >= cutoff && added <= now) {
+          material.recent++;
+          material.latest = material.latest === null ? added : Math.max(material.latest, added);
+        }
+      }
+      return [...materials.values()].filter(m => m.recent > 0)
+        .sort((a,b) => b.latest - a.latest || a.name.localeCompare(b.name, 'pt-BR'));
+    }
+
+    function renderHomeRecentMaterials() {
+      const host = $('homeRecentMaterials');
+      if (!host) return;
+      const available = Array.isArray(db.bank) ? db.bank : [];
+      const recent = getRecentLibraryMaterials(available);
+      const source = loadLibrary.lastOutcome;
+      const cacheNote = source === 'cache' ? '<p class="home-muted">Biblioteca em cache: a lista pode estar desatualizada.</p>' : '';
+      if (!available.length) {
+        host.innerHTML = '<p class="home-muted">' + (source === 'degraded' ? 'Biblioteca indisponível sem conexão.' : 'Nenhum material disponível na biblioteca.') + '</p>' + cacheNote;
+        return;
+      }
+      host.innerHTML = cacheNote + (recent.length ? recent.slice(0,5).map(m =>
+        '<article class="home-recent-row"><div><strong class="home-recent-name">' + escapeHtml(m.name) + '</strong><span class="home-recent-meta">' +
+        m.recent.toLocaleString('pt-BR') + ' adicionada(s) · ' + m.total.toLocaleString('pt-BR') + ' no material · Última adição: ' +
+        escapeHtml(new Date(m.latest).toLocaleDateString('pt-BR')) + '</span></div><button type="button" class="btn btn-sm btn-soft-primary" data-home-recent-origin="' +
+        escapeHtml(m.name) + '">Ver questões →</button></article>').join('') :
+        '<p class="home-muted">Nenhuma adição com data registrada nos últimos 30 dias.</p>') +
+        '<div class="home-recent-footer">' + (recent.length > 5 ? '<span class="home-muted">5 de ' + recent.length + ' materiais recentes</span>' : '') +
+        '<button type="button" class="btn btn-sm" data-home-recent-all>Explorar biblioteca →</button></div>';
+    }
+
     function renderHomeDashboard() {
       const today = Date.now();
       const todayKey = localDateKey(today);
@@ -6889,6 +6942,7 @@
       setText('homeKpiDueSub', `${late} atrasada(s) · ${Math.max(0, dueList.length - late)} para hoje`);
       setText('homeKpiBank', (db.bank || []).length.toLocaleString('pt-BR'));
       setText('homeKpiBankSub', 'Questões disponíveis para novas baterias');
+      renderHomeRecentMaterials();
 
       setText('homeSrsDue', dueList.length.toLocaleString('pt-BR'));
       setText('homeSrsLate', late.toLocaleString('pt-BR'));
@@ -9201,6 +9255,21 @@ ${escapeHtml(note)}</textarea>
       });
       $('btnHomeStartSession').addEventListener('click', () => showView('solve'));
       $('btnHomeOpenBank').addEventListener('click', () => { showView('solve'); const target = $('bankWorkspace'); if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      $('homeRecentMaterials').addEventListener('click', e => {
+        const material = e.target.closest('[data-home-recent-origin]');
+        const all = e.target.closest('[data-home-recent-all]');
+        if (!material && !all) return;
+        const origin = material ? material.dataset.homeRecentOrigin : null;
+        if (origin && !db.bank.some(q => normalizeOriginName(q.origin || 'Material Importado') === origin)) {
+          renderHomeRecentMaterials(); showToast('Este material não está mais disponível.'); return;
+        }
+        clearTimeout(bankExplorerSearchTimer); bankExplorerSearchTimer = null;
+        selectedBankOrigin = origin; bankExplorerPage = 1; bankExplorerSearch = ''; bankExplorerTopic = '';
+        bankExplorerDifficulty = ''; bankExplorerBanca = ''; bankExplorerPersonalFilter = '';
+        bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded = Boolean(origin);
+        showView('solve');
+        $('bankOriginQuestionsPanel').scrollIntoView({ behavior:'smooth', block:'start' });
+      });
       $('btnHomeOpenCalendar').addEventListener('click', () => showView('plan'));
       $('btnHomeOpenPerformance').addEventListener('click', () => showView('analytics'));
       $('btnHomeStartReview').addEventListener('click', startSrsBattery);
