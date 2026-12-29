@@ -10,7 +10,7 @@ const fixture=html.replace(init,`
     $('authGate').classList.add('hidden');
     document.querySelector('.app-shell').classList.remove('hidden');
     activeUser={id:'p3-fixture-only'}; userStorageKey=STORAGE_KEY+':'+activeUser.id; hydratedUserId=activeUser.id;
-    const q=i=>({enunciado:'IDQ-'+String(i+1).padStart(3,'0')+' '+('Texto de questão sintética. '.repeat(18))+'<img src=x onerror=alert(1)>',alternativas:{A:'Resposta correta',B:'Alternativa errada',C:'C',D:'D',E:'E'},gabarito:'A',dificuldade:i%3===0?'Cirúrgica':'Difícil',topico:'Tema '+('muito longo '.repeat(12)),origin:i===122?undefined:i<60?'Material A':'Material B',comentario:'Comentário integral <script>teste</script>',pegadinha_fgv:'Pegadinha sintética'});
+    const q=i=>({enunciado:'IDQ-'+String(i+1).padStart(3,'0')+' '+('Texto de questão sintética. '.repeat(18))+'<img src=x onerror=alert(1)>',alternativas:{A:'Resposta correta',B:'Alternativa errada',C:'C',D:'D',E:'E'},gabarito:'A',dificuldade:i%3===0?'Cirúrgica':'Difícil',topico:'Tema '+('muito longo '.repeat(12)),origin:i===122?undefined:i<60?'Material A':'Material B',comentario:'Comentário integral <script>teste</scr'+'ipt>',pegadinha_fgv:'Pegadinha sintética'});
     const questions=Array.from({length:123},(_,i)=>q(i));
     const answers={},certainty={},timePerQ={},flagged={};
     for(let i=0;i<123;i++){if(i!==122)answers[i]=i%4===0?'B':'A';certainty[i]=i%5===1?'Dúvida':i%5===2?'Chute':'Certeza';if(i%7===0)flagged[i]=true;if(i!==122)timePerQ[i]=i;}
@@ -43,6 +43,8 @@ const idFor=i=>'IDQ-'+String(i+1).padStart(3,'0');
    return route.abort();});
   const page=await ctx.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto('http://estudo.test/');
+  assert.deepEqual(errors,[], 'fixture initialization');
+  assert.equal(await page.evaluate(()=>typeof window.reviewFixtureState),'function');
   const tab=page.locator('#resSubtabs [data-tab="review"]');
   const cards=page.locator('#revList .rev-card');
   await tab.click();await cards.first().waitFor();
