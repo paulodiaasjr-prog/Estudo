@@ -26,6 +26,7 @@ const fixture=html.replace(init,`
       db.bank=Array.from({length:474},(_,i)=>({...q('large-'+i,'Volume teste',i%2?'FGV':'FCC',date(1)),dificuldade:i%3?'Difícil':'Cirúrgica'}));
       showView('solve');renderBankView();
     };
+    window.p5Manual=()=>{bankManualSelection.add('large-0');bankManualSelection.add('large-1');updateBankPoolSummary();};
     window.p78Cache=async()=>{cacheMode=true;await loadLibrary({allowDegraded:true});showView('home');cacheMode=false;};
     window.p78Result=()=>{currentResultId='snapshot';showView('results');};
     window.print=()=>{};
@@ -119,6 +120,7 @@ const fixture=html.replace(init,`
     assert((await page.locator('#revList .rev-card').first().innerText()).includes('Banca: FGV'));
     await page.locator('#resSubtabs [data-tab="export"]').click();
     await page.locator('#btnPrintPdf').click();assert((await page.locator('#printArea .print-meta').allTextContents()).some(t=>t.includes('Banca: FGV')));
+    await page.locator('#pdfFilter').selectOption('flagged');assert(await page.locator('#btnPrintPdf').isDisabled());assert((await page.locator('#pdfSelectionCount').innerText()).includes('0 de 1'));
     await page.locator('#pdfPreset').selectOption('compact');await page.locator('#pdfFilter').selectOption('all');await page.locator('#btnPrintPdf').click();assert((await page.locator('#printArea .print-meta').allTextContents()).some(t=>t.includes('Banca: FGV')));
     await page.locator('#ankiFilter').selectOption('all');const csvDownload=page.waitForEvent('download');await page.locator('#btnExportAnki').click();assert(fs.readFileSync(await (await csvDownload).path(),'utf8').includes('Banca: FGV'));
     await page.locator('#brandHome').click();await page.locator('[data-home-recent-origin="Material A"]').click();await page.locator('#bankExplorerBanca').selectOption('b:autoral');
@@ -129,6 +131,16 @@ const fixture=html.replace(init,`
     await page.locator('#bankBuilderBanca').selectOption('');
     await page.locator('#bankSmartFilter').selectOption('all');
     await page.locator('#bankDistMode').selectOption('free');
+    await page.locator('#bankAllQty').check();
+    await page.evaluate(()=>window.p5Manual());
+    await page.locator('#bankBuilderBanca').selectOption('b:fgv');
+    assert((await page.locator('#bankAllQtyLabel').innerText()).includes('(238)'));
+    await page.locator('#btnGenerateFromBank').click();
+    const mixed=(await page.evaluate(()=>window.p78State())).active;
+    assert.equal(mixed.questions.length,238);assert.equal(new Set(mixed.questions.map(q=>q.bankId)).size,238);
+    assert(mixed.questions.some(q=>q.bankId==='large-0'));assert(mixed.questions.some(q=>q.bankId==='large-1'));
+    await page.evaluate(()=>window.p5Large());await page.locator('#btnBankAllOrigins').click();
+    await page.locator('#bankBuilderBanca').selectOption('');
     await page.locator('#bankAllQty').check();
     assert((await page.locator('#bankAllQtyLabel').innerText()).includes('(474)'));
     await page.locator('#btnGenerateFromBank').click();
