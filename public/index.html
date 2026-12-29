@@ -689,6 +689,7 @@
       .no-print { display: none !important; }
       #printArea { display: block !important; font-size: 11pt; line-height: 1.45; }
       .print-q { break-inside: avoid; page-break-inside: avoid; border: 1px solid #888; padding: 10pt; margin-bottom: 12pt; border-radius: 4pt; }
+      #printArea { overflow-wrap: anywhere; }
       .print-meta { font-size: 9pt; color: #333; margin-bottom: 6pt; font-weight: 700; }
       .print-alt { margin: 3pt 0; padding-left: 8pt; }
       .print-alt.is-correct { font-weight: 700; }
@@ -8031,7 +8032,8 @@ ${escapeHtml(note)}</textarea>
       $('res-tab-export').innerHTML = `
         <div class="grid-2">
           <div class="card" style="background:var(--surface-2);margin:0;">
-            <h4 style="margin-top:0;">Exportação de relatório em PDF</h4>
+            <h4 style="margin-top:0;">Exportar PDF</h4>
+            <div class="form-group"><label class="form-label" for="pdfPreset">Configuração</label><select id="pdfPreset" class="select"><option value="full">Relatório completo</option><option value="compact">Caderno compacto</option><option value="custom">Personalizada</option></select></div>
             <div class="form-group">
               <label class="form-label" for="pdfFilter">Filtro de Questões</label>
               <select id="pdfFilter" class="select">
@@ -8045,11 +8047,13 @@ ${escapeHtml(note)}</textarea>
             <div style="display:flex;flex-direction:column;gap:0.45rem;margin-bottom:1rem;font-size:0.88rem;">
               <label><input type="checkbox" id="pdfIncSummary" checked /> Incluir resumo estatístico (nota, tempo, níveis e chutes)</label>
               <label><input type="checkbox" id="pdfIncAlts" checked /> Incluir enunciados e alternativas (marcando sua resposta vs. gabarito)</label>
-              <label><input type="checkbox" id="pdfIncComments" checked /> Incluir "Pegadinha FGV" e comentários detalhados</label>
+              <label><input type="checkbox" id="pdfIncTrap" checked /> Incluir pegadinhas</label>
+              <label><input type="checkbox" id="pdfIncComments" checked /> Incluir comentário explicativo completo</label>
               <label><input type="checkbox" id="pdfIncNotes" checked /> Incluir minhas Anotações Pessoais</label>
               <label><input type="checkbox" id="pdfIncLines" /> Incluir linhas em branco para anotações manuais</label>
             </div>
-            <button class="btn btn-primary" id="btnPrintPdf">Gerar PDF para revisão</button>
+            <p id="pdfSelectionCount" role="status" class="text-muted"></p>
+            <button class="btn btn-primary" id="btnPrintPdf">Gerar PDF</button>
           </div>
 
           <div class="card" style="background:var(--surface-2);margin:0;">
@@ -8069,72 +8073,27 @@ ${escapeHtml(note)}</textarea>
             </div>
             <button class="btn btn-soft-primary" id="btnExportAnki">Baixar CSV para Anki</button>
           </div>
-          <div class="card" style="background:var(--warning-soft);margin:1rem 0 0;">
-            <h4 style="margin-top:0;">Caderno de pegadinhas — PDF compacto</h4>
-            <p style="font-size:.85rem;margin-top:0;">Reúne o enunciado, as alternativas, o gabarito e a armadilha conceitual, sem o resumo estatístico extenso.</p>
-            <div class="form-group"><label class="form-label" for="pegadinhaFilter">Questões incluídas</label>
-              <select id="pegadinhaFilter" class="select"><option value="wrong_guess">Erradas + chutes/dúvidas + em branco</option><option value="wrong">Apenas Erradas/Em branco</option><option value="flagged">Marcadas para revisão</option><option value="hard_cir">Difíceis + Cirúrgicas</option><option value="all">Todas as questões</option></select></div>
-            <label style="display:block;font-size:.85rem;margin-bottom:.8rem;"><input type="checkbox" id="pegadinhaIncludeComment" /> Incluir comentário explicativo completo</label>
-            <button class="btn btn-primary" id="btnPrintPegadinhas">Gerar caderno de pegadinhas</button>
-          </div>
         </div>
       `;
 
+      const pdfFields = {summary:'pdfIncSummary', alts:'pdfIncAlts', trap:'pdfIncTrap', comments:'pdfIncComments', notes:'pdfIncNotes', lines:'pdfIncLines'};
+      const readPdfOptions = () => Object.fromEntries(Object.entries(pdfFields).map(([key,id]) => [key,$(id).checked]));
+      $('pdfPreset').addEventListener('change', () => {
+        const preset = resultPdfPreset($('pdfPreset').value);
+        if (preset) Object.entries(pdfFields).forEach(([key,id]) => { $(id).checked = preset[key]; });
+      });
+      Object.values(pdfFields).forEach(id => $(id).addEventListener('change', () => { $('pdfPreset').value = 'custom'; }));
+      const updatePdfCount = () => {
+        const count = filterQuestionsForExport(rec, $('pdfFilter').value).length;
+        $('pdfSelectionCount').textContent = count + ' de ' + rec.questions.length + ' questões selecionadas.';
+        $('btnPrintPdf').disabled = count === 0;
+      };
+      $('pdfFilter').addEventListener('change', updatePdfCount);
+      updatePdfCount();
       $('btnPrintPdf').addEventListener('click', () => {
         const items = filterQuestionsForExport(rec, $('pdfFilter').value);
-        if (items.length === 0) {
-          showToast('Nenhuma questão encontrada para o filtro selecionado.');
-          return;
-        }
-        const incSummary = $('pdfIncSummary').checked;
-        const incAlts = $('pdfIncAlts').checked;
-        const incComments = $('pdfIncComments').checked;
-        const incNotes = $('pdfIncNotes').checked;
-        const incLines = $('pdfIncLines').checked;
-
-        let html = `<h1 style="margin:0 0 4pt 0;font-size:16pt;">${escapeHtml(rec.title)}</h1>`;
-        html += `<div style="font-size:9.5pt;margin-bottom:10pt;">Data: ${formatDate(rec.finishedAt)} | Modo: ${rec.mode === 'prova' ? 'Prova' : 'Estudo'} | Questões no PDF: ${items.length}</div>`;
-
-        if (incSummary) {
-          html += `
-            <div class="print-summary">
-              <strong>Resumo Estatístico:</strong>
-              Acerto Geral: ${m.pct}% (${m.correct}/${m.total}) | Tempo Total: ${formatTime(rec.elapsedSec)} (Média: ${formatTime(m.avgSec)}/q) |
-              Intermediária: ${m.byDiff['Intermediária'].correct}/${m.byDiff['Intermediária'].total} |
-              Difícil: ${m.byDiff['Difícil'].correct}/${m.byDiff['Difícil'].total} |
-              Cirúrgica: ${m.byDiff['Cirúrgica'].correct}/${m.byDiff['Cirúrgica'].total} |
-              Acertos por Chute: ${m.guessCorrect}
-            </div>
-          `;
-        }
-
-        items.forEach(({ q, idx }) => {
-          const ans = rec.answers[idx] || 'Em branco';
-          const ok = ans === q.gabarito;
-          const note = rec.notes[idx] || '';
-          html += `<div class="print-q">`;
-          html += `<div class="print-meta">Questão ${idx + 1} | ${escapeHtml(q.dificuldade)} | ${escapeHtml(q.topico)} | Banca: ${escapeHtml(questionBancaLabel(q))} | Sua resposta: ${escapeHtml(ans)} | Gabarito: ${q.gabarito} (${ans === 'Em branco' ? 'EM BRANCO' : ok ? 'ACERTO' : 'ERRO'})</div>`;
-          if (incAlts) {
-            html += `<div>${renderParagraphs(q.enunciado)}</div>`;
-            html += LETTERS.map((L) => {
-              const mark = (L === q.gabarito ? ' [GABARITO]' : '') + (L === ans && !ok ? ' [SUA RESPOSTA]' : '');
-              return `<div class="print-alt ${L === q.gabarito ? 'is-correct' : ''}">${L}) ${escapeHtml(q.alternativas[L])}${mark}</div>`;
-            }).join('');
-          }
-          if (incComments) {
-            if (q.pegadinha_fgv) html += `<div class="print-box"><strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv)}</div>`;
-            html += `<div class="print-box"><strong>Comentário:</strong>${renderParagraphs(q.comentario)}</div>`;
-          }
-          if (incNotes && note) {
-            html += `<div class="print-box"><strong>Anotação Pessoal:</strong>${renderParagraphs(note)}</div>`;
-          }
-          if (incLines) {
-            html += `<div class="print-lines"><div class="print-line"></div><div class="print-line"></div><div class="print-line"></div></div>`;
-          }
-          html += `</div>`;
-        });
-
-        $('printArea').innerHTML = html;
+        if (!items.length) { showToast('Nenhuma questão encontrada para o filtro selecionado.'); return; }
+        $('printArea').innerHTML = buildResultPdfHtml(rec, m, items, readPdfOptions());
         window.print();
       });
 
@@ -8159,25 +8118,33 @@ ${escapeHtml(note)}</textarea>
         showToast(`Exportados ${items.length} cards para o Anki!`);
       });
 
-      $('btnPrintPegadinhas').addEventListener('click', () => {
-        const items = filterQuestionsForExport(rec, $('pegadinhaFilter').value);
-        if (!items.length) { showToast('Nenhuma questão corresponde ao filtro escolhido.'); return; }
-        const includeComment = $('pegadinhaIncludeComment').checked;
-        let printHtml = `<h1 style=\"font-size:17pt;margin:0 0 3pt;\">Caderno de Pegadinhas FGV</h1>`;
-        printHtml += `<div style=\"font-size:9pt;margin-bottom:10pt;\">${escapeHtml(rec.title)} • ${formatDate(rec.finishedAt)} • ${items.length} questão(ões)</div>`;
-        items.forEach(({ q, idx }) => {
-          const answer = rec.answers[idx] || 'Em branco';
-          const isCorrect = answer === q.gabarito;
-          printHtml += `<div class=\"print-q\"><div class=\"print-meta\">Questão ${idx + 1} • ${escapeHtml(q.topico || 'Geral')} • ${escapeHtml(q.dificuldade)} • Banca: ${escapeHtml(questionBancaLabel(q))} • Sua resposta: ${escapeHtml(answer)} • Gabarito: ${q.gabarito}${isCorrect ? ' • Acerto' : ' • Revisar'}</div>`;
-          printHtml += `<div style=\"font-weight:600;margin-bottom:6pt;\">${renderParagraphs(q.enunciado)}</div>`;
-          printHtml += LETTERS.map((L) => `<div class=\"print-alt ${L === q.gabarito ? 'is-correct' : ''}\">${L}) ${escapeHtml(q.alternativas[L])}${L === q.gabarito ? ' [GABARITO]' : ''}</div>`).join('');
-          printHtml += `<div class=\"print-box\"><strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv || 'Não registrada.')}</div>`;
-          if (includeComment && q.comentario) printHtml += `<div class=\"print-box\"><strong>Explicação:</strong>${renderParagraphs(q.comentario)}</div>`;
-          printHtml += '</div>';
-        });
-        $('printArea').innerHTML = printHtml;
-        window.print();
+    }
+
+    function resultPdfPreset(name) {
+      if (name === 'full') return {summary:true, alts:true, trap:true, comments:true, notes:true, lines:false};
+      if (name === 'compact') return {summary:false, alts:true, trap:true, comments:false, notes:false, lines:false};
+      return null;
+    }
+
+    function buildResultPdfHtml(rec, m, items, options) {
+      let html = `<h1 style="margin:0 0 4pt;font-size:16pt;">${escapeHtml(rec.title)}</h1><div style="font-size:9.5pt;margin-bottom:10pt;">Data: ${formatDate(rec.finishedAt)} | Modo: ${rec.mode === 'prova' ? 'Prova' : 'Estudo'} | Questões no PDF: ${items.length}</div>`;
+      if (options.summary) html += `<div class="print-summary"><strong>Resumo estatístico da sessão completa:</strong> Acerto geral: ${m.pct}% (${m.correct}/${m.total}) | Tempo total: ${formatTime(rec.elapsedSec)} (Média: ${formatTime(m.avgSec)}/q) | Intermediária: ${m.byDiff['Intermediária'].correct}/${m.byDiff['Intermediária'].total} | Difícil: ${m.byDiff['Difícil'].correct}/${m.byDiff['Difícil'].total} | Cirúrgica: ${m.byDiff['Cirúrgica'].correct}/${m.byDiff['Cirúrgica'].total} | Acertos por chute: ${m.guessCorrect}</div>`;
+      items.forEach(({q, idx}) => {
+        const ans = LETTERS.includes(rec.answers[idx]) ? rec.answers[idx] : 'Em branco';
+        const ok = ans === q.gabarito;
+        const note = rec.notes[idx] || '';
+        html += `<div class="print-q"><div class="print-meta">Questão ${idx + 1} | ${escapeHtml(q.dificuldade)} | ${escapeHtml(q.topico || 'Geral')} | Banca: ${escapeHtml(questionBancaLabel(q))} | Sua resposta: ${escapeHtml(ans)} | Gabarito: ${escapeHtml(q.gabarito)} (${ans === 'Em branco' ? 'EM BRANCO' : ok ? 'ACERTO' : 'ERRO'})</div>`;
+        if (options.alts) {
+          html += `<div>${renderParagraphs(q.enunciado)}</div>`;
+          html += LETTERS.map(L => `<div class="print-alt ${L === q.gabarito ? 'is-correct' : ''}">${L}) ${escapeHtml(q.alternativas[L])}${L === q.gabarito ? ' [GABARITO]' : ''}${L === ans && !ok ? ' [SUA RESPOSTA]' : ''}</div>`).join('');
+        }
+        if (options.trap) html += `<div class="print-box"><strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv || 'Não registrada.')}</div>`;
+        if (options.comments && q.comentario) html += `<div class="print-box"><strong>Comentário:</strong>${renderParagraphs(q.comentario)}</div>`;
+        if (options.notes && note) html += `<div class="print-box"><strong>Anotação Pessoal:</strong>${renderParagraphs(note)}</div>`;
+        if (options.lines) html += '<div class="print-lines"><div class="print-line"></div><div class="print-line"></div><div class="print-line"></div></div>';
+        html += '</div>';
       });
+      return html;
     }
 
     // ==================== ANALYTICS & COMPARISON ====================
