@@ -2595,7 +2595,7 @@
                   <label><input type="checkbox" class="bank-diff-cb" value="Cirúrgica" checked /><span class="badge diff-Cirúrgica">Cirúrgica</span></label>
                 </div>
               </div>
-              <div class="form-group"><label class="form-label" for="bankTotalQty">Quantidade total de questões</label><input id="bankTotalQty" type="number" min="1" max="300" value="20" class="input" /></div>
+              <div class="form-group"><label class="form-label" for="bankTotalQty">Quantidade total de questões</label><input id="bankTotalQty" type="number" min="1" max="300" value="20" class="input" /><label style="display:flex;gap:.5rem;align-items:center;margin-top:.6rem;"><input id="bankAllQty" type="checkbox" /> <span id="bankAllQtyLabel">Todas as questões elegíveis</span></label></div>
             </div>
             <div id="bankExactWrap" class="hidden"><div class="grid-3 bank-exact-quantities">
               <div><label class="form-label" for="bankQtyInt">Intermediária</label><input id="bankQtyInt" type="number" min="0" value="5" class="input" /></div>
@@ -7117,6 +7117,23 @@
       return pool.map((item) => item.question);
     }
 
+    function uniqueBankQuestions(questions) {
+      const keys = new Set();
+      return questions.filter(q => {
+        const key = bankStudyQuestionKey(q);
+        if (keys.has(key)) return false;
+        keys.add(key);
+        return true;
+      });
+    }
+
+    function getFreeBankCandidates(pool, manual, allowedDiffs) {
+      const selected = uniqueBankQuestions(manual);
+      const manualKeys = new Set(selected.map(bankStudyQuestionKey));
+      const automatic = uniqueBankQuestions(pool.filter(q => allowedDiffs.has(q.dificuldade) && !manualKeys.has(bankStudyQuestionKey(q))));
+      return {selected, automatic, total:selected.length + automatic.length};
+    }
+
     function updateBankPoolSummary() {
       const pool = getFilteredBankPool();
       const counts = { intermediate: 0, difficult: 0, surgical: 0 };
@@ -7125,7 +7142,15 @@
         else if (q.dificuldade === 'Difícil') counts.difficult++;
         else if (q.dificuldade === 'Cirúrgica') counts.surgical++;
       });
-      const manualCount = bankManualSelection.size;
+      const manual = db.bank.filter(q => bankManualSelection.has(bankStudyQuestionKey(q)));
+      const allowed = new Set(Array.from(document.querySelectorAll('.bank-diff-cb:checked')).map(cb => cb.value));
+      const free = getFreeBankCandidates(pool, manual, allowed);
+      const manualCount = free.selected.length;
+      const allControl = $('bankAllQty');
+      if (allControl) {
+        $('bankAllQtyLabel').textContent = 'Todas as questões elegíveis (' + free.total + ')';
+        $('bankTotalQty').disabled = allControl.checked;
+      }
       const summary = $('bankAvailableSummary');
       if (summary) summary.innerHTML = '<strong>Banco disponível para sorteio:</strong> ' + pool.length +
         ' questão(ões) — Intermediária: ' + counts.intermediate + ' | Difícil: ' + counts.difficult +
@@ -9339,25 +9364,29 @@ ${escapeHtml(note)}</textarea>
         updateBankPoolSummary();
       });
       $('bankSmartFilter').addEventListener('change', updateBankPoolSummary);
+      $('bankAllQty').addEventListener('change', updateBankPoolSummary);
+      document.querySelectorAll('.bank-diff-cb').forEach(cb => cb.addEventListener('change', updateBankPoolSummary));
       $('bankBuilderBanca').addEventListener('change', updateBankPoolSummary);
       $('bankDistMode').addEventListener('change', () => {
         const isExact = $('bankDistMode').value === 'exact';
         $('bankFreeWrap').classList.toggle('hidden', isExact);
         $('bankExactWrap').classList.toggle('hidden', !isExact);
+        updateBankPoolSummary();
       });
 
       $('btnGenerateFromBank').addEventListener('click', () => {
         const smart = $('bankSmartFilter').value;
-        const selectedManually = db.bank.filter(q => bankManualSelection.has(bankStudyQuestionKey(q)));
+        const selectedManually = uniqueBankQuestions(db.bank.filter(q => bankManualSelection.has(bankStudyQuestionKey(q))));
         const manualKeys = new Set(selectedManually.map(bankStudyQuestionKey));
-        const pool = getFilteredBankPool().filter(q => !manualKeys.has(bankStudyQuestionKey(q)));
+        const pool = uniqueBankQuestions(getFilteredBankPool().filter(q => !manualKeys.has(bankStudyQuestionKey(q))));
         let automaticallyChosen = [];
         let manualExceedsTarget = false;
 
         if ($('bankDistMode').value === 'free') {
           const allowedDiffs = new Set(Array.from(document.querySelectorAll('.bank-diff-cb:checked')).map(cb => cb.value));
-          const filtered = pool.filter(q => allowedDiffs.has(q.dificuldade));
-          const target = Math.max(1, Math.min(300, Number($('bankTotalQty').value) || 10));
+          const free = getFreeBankCandidates(pool, selectedManually, allowedDiffs);
+          const filtered = free.automatic;
+          const target = $('bankAllQty').checked ? free.total : Math.max(1, Math.min(300, Math.floor(Number($('bankTotalQty').value) || 10)));
           const remaining = Math.max(0, target - selectedManually.length);
           const ordered = smart === 'weak' ? filtered : shuffleArray(filtered);
           automaticallyChosen = shuffleArray(ordered.slice(0, remaining));
