@@ -2296,6 +2296,33 @@
     #view-exam .timer-box.urgent {animation:none;}
   }
 
+  /* P2: resultado individual por material, sem alterar as demais telas. */
+  #view-results .res-materials {display:grid;gap:10px;min-width:0;}
+  #view-results .res-material-card {border:1px solid var(--border);border-radius:11px;background:var(--surface-2);min-width:0;}
+  #view-results .res-material-card > summary {display:block;list-style:none;padding:14px;cursor:pointer;border-radius:10px;}
+  #view-results .res-material-card > summary::-webkit-details-marker {display:none;}
+  #view-results .res-material-card > summary:focus-visible {outline:2px solid var(--primary);outline-offset:2px;}
+  #view-results .res-material-head {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:start;}
+  #view-results .res-material-name {font-size:.96rem;overflow-wrap:anywhere;color:var(--text);}
+  #view-results .res-material-rate {font-size:1.22rem;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap;}
+  #view-results .res-material-counts {display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.82rem;color:var(--text-muted);margin:6px 0 9px;}
+  #view-results .res-material-counts strong {color:var(--text);}
+  #view-results .res-material-foot {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 12px;color:var(--text-muted);font-size:.78rem;margin-top:8px;}
+  #view-results .res-material-toggle {display:inline-flex;align-items:center;gap:6px;color:var(--text);font-weight:650;}
+  #view-results .res-material-toggle::before {content:"";width:7px;height:7px;display:inline-block;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin-top:-4px;}
+  #view-results .res-material-card[open] .res-material-toggle::before {transform:rotate(225deg);margin-top:3px;}
+  #view-results .res-material-card:not([open]) .res-hide-open,#view-results .res-material-card[open] .res-show-closed {display:none;}
+  #view-results .res-material-track {height:7px;border-radius:10px;overflow:hidden;background:var(--border);}
+  #view-results .res-material-fill {display:block;height:100%;border-radius:10px;}
+  #view-results .res-topic-list {margin:0;padding:0 14px 13px;list-style:none;}
+  #view-results .res-topic-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 10px;padding:10px 0;border-top:1px solid var(--border);align-items:start;}
+  #view-results .res-topic-name {font-size:.85rem;overflow-wrap:anywhere;}
+  #view-results .res-topic-pct {font-size:.83rem;white-space:nowrap;font-variant-numeric:tabular-nums;}
+  #view-results .res-topic-meta {grid-column:1/-1;color:var(--text-muted);font-size:.77rem;overflow-wrap:anywhere;}
+  #view-results .res-topic-note {font-size:.78rem;color:var(--text-muted);margin:0 14px 9px;}
+  #view-results .res-difficulty-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
+  @media(max-width:600px) {#view-results .res-difficulty-grid {grid-template-columns:1fr;gap:5px;} #view-results .res-material-card > summary {padding:12px;} #view-results .res-topic-row {grid-template-columns:minmax(0,1fr);} #view-results .res-topic-meta {grid-column:1;}}
+
 </style>
 </head>
 <body>
@@ -2659,7 +2686,7 @@
 
       <div class="card">
         <div class="subtabs" id="resSubtabs">
-          <button class="subtab active" data-tab="overview">Desempenho por Nível &amp; Tópico</button>
+          <button class="subtab active" data-tab="overview">Desempenho por Material, Tópico e Nível</button>
           <button class="subtab" data-tab="calibration">Matriz de Calibração &amp; Direção</button>
           <button class="subtab" data-tab="review">Revisão das Questões</button>
           <button class="subtab" data-tab="export">Exportar PDF &amp; Anki</button>
@@ -6190,8 +6217,8 @@
       el.innerHTML = `<strong style="font-size:0.86rem;">Distribuição dos gabaritos:</strong> ${chips}${bias ? '<div style="font-size:0.8rem;color:var(--danger);margin-top:0.3rem;">Alguma letra passa de 32%: possível viés do material. Considere embaralhar as alternativas.</div>' : ''}`;
     }
 
-    function renderResCalibration(rec, m) {
-      renderResCalibrationBase(rec, m);
+    function renderResCalibration(rec, m, materials = computeResultMaterials(rec, db.bank)) {
+      renderResCalibrationBase(rec, m, materials);
       const n = rec.questions.length;
       if (n < 3) return;
       const th = [0, 1, 2].map((t) => {
@@ -6489,7 +6516,7 @@
         'Difícil': { total: 0, correct: 0 },
         'Cirúrgica': { total: 0, correct: 0 }
       };
-      const byTopic = {};
+      const byTopic = Object.create(null);
       const byCert = {
         'Certeza': { total: 0, correct: 0 },
         'Dúvida': { total: 0, correct: 0 },
@@ -6538,6 +6565,146 @@
         cirPct, guessCorrect, doubtCorrect, avgSec,
         byDiff, byTopic, byCert, byCause
       };
+    }
+
+    // P2: immutable session snapshot is authoritative. Never infer origin from the session title.
+    function resultMaterialName(question) {
+      const q = question || {};
+      for (const field of [q.origin, q.material]) {
+        if (typeof field === 'string' && field.trim()) return normalizeOriginName(field);
+      }
+      return null;
+    }
+
+    function resultQuestionSignature(question) {
+      const q = question || {};
+      const text = typeof q.enunciado === 'string' ? q.enunciado.trim() : '';
+      const alts = q.alternativas;
+      if (!text || !alts || typeof alts !== 'object' || !Object.prototype.hasOwnProperty.call(alts, q.gabarito)) return null;
+      const options = Object.values(alts);
+      if (options.length < 2 || options.some(value => typeof value !== 'string' || !value.trim())) return null;
+      // Correct alternative text + sorted options survive the existing option shuffling.
+      return JSON.stringify([text, options.map(value => value.trim()).sort(), alts[q.gabarito].trim()]);
+    }
+
+    function resultBankIdentity(question) {
+      const id = question && question.bankId;
+      return typeof id === 'string' && id.trim() ? id.trim() : null;
+    }
+
+    function buildResultMaterialLookup(bank) {
+      const byContent = new Map(), byId = new Map();
+      for (const q of Array.isArray(bank) ? bank : []) {
+        const signature = resultQuestionSignature(q);
+        const origin = resultMaterialName(q);
+        const id = resultBankIdentity(q);
+        if (signature) {
+          if (!byContent.has(signature)) byContent.set(signature, new Set());
+          byContent.get(signature).add(origin);
+        }
+        if (id) {
+          if (!byId.has(id)) byId.set(id, []);
+          byId.get(id).push({ signature, origin });
+        }
+      }
+      return { byContent, byId };
+    }
+
+    function resolveResultMaterial(question, lookup) {
+      const explicit = resultMaterialName(question);
+      if (explicit !== null) return { name: explicit, inferred: false };
+      const signature = resultQuestionSignature(question);
+      if (!signature || !lookup) return { name: null, inferred: false };
+      const id = resultBankIdentity(question);
+      let candidates;
+      if (id) {
+        // A removed, edited or ambiguous ID is not replaced by another bank question.
+        const rows = lookup.byId.get(id) || [];
+        if (rows.length !== 1 || rows[0].signature !== signature) return { name: null, inferred: false };
+        candidates = new Set([rows[0].origin]);
+      } else {
+        candidates = lookup.byContent.get(signature);
+      }
+      const name = candidates && candidates.size === 1 ? candidates.values().next().value : null;
+      return { name: name || null, inferred: Boolean(name) };
+    }
+
+    function resultStats() {
+      return { total: 0, correct: 0, wrong: 0, blank: 0, timeSec: 0, timed: 0, inferred: 0 };
+    }
+
+    function computeResultMaterials(rec, bank = []) {
+      const questions = Array.isArray(rec && rec.questions) ? rec.questions : [];
+      const lookup = questions.some(q => resultMaterialName(q) === null) ? buildResultMaterialLookup(bank) : null;
+      const byMaterial = new Map();
+      questions.forEach((q, index) => {
+        const resolved = resolveResultMaterial(q, lookup);
+        const answer = rec.answers && rec.answers[index];
+        const time = rec.timePerQ && rec.timePerQ[index];
+        const topic = q && typeof q.topico === 'string' && q.topico.trim() ? q.topico.trim() : null;
+        if (!byMaterial.has(resolved.name)) byMaterial.set(resolved.name, { ...resultStats(), topics: new Map() });
+        const material = byMaterial.get(resolved.name);
+        if (!material.topics.has(topic)) material.topics.set(topic, resultStats());
+        for (const stats of [material, material.topics.get(topic)]) {
+          stats.total++;
+          if (!answer) stats.blank++;
+          else if (answer === q.gabarito) stats.correct++;
+          else stats.wrong++;
+          if (Number.isFinite(time) && time >= 0 && time <= Number.MAX_SAFE_INTEGER) { stats.timeSec += time; stats.timed++; }
+          if (resolved.inferred) stats.inferred++;
+        }
+      });
+      return byMaterial;
+    }
+
+    function sortedResultGroups(groups) {
+      return Array.from(groups.entries()).sort(([nameA, a], [nameB, b]) =>
+        Number(nameA === null) - Number(nameB === null) ||
+        a.correct / a.total - b.correct / b.total ||
+        b.total - a.total || String(nameA).localeCompare(String(nameB), 'pt-BR'));
+    }
+
+    // Minimum of three actual answers for an actionable suggestion, not statistical proof of mastery.
+    function resultReviewPriorities(groups) {
+      const eligible = st => st.correct + st.wrong >= 3 && st.correct / st.total < 0.7;
+      const materials = sortedResultGroups(groups).filter(([name, st]) => name !== null && eligible(st)).slice(0, 4);
+      const topics = sortedResultGroups(groups).flatMap(([material, st]) => material === null ? [] :
+        sortedResultGroups(st.topics).filter(([topic, ts]) => topic !== null && topic.toLocaleLowerCase('pt-BR') !== 'geral' && eligible(ts))
+          .map(([topic, ts]) => ({ material, topic, stats: ts })))
+        .sort((a,b) => a.stats.correct / a.stats.total - b.stats.correct / b.stats.total || b.stats.total - a.stats.total)
+        .slice(0, 4);
+      return { materials, topics };
+    }
+
+    function resultTimeLabel(st) {
+      if (!st.timed) return 'Tempo médio: —';
+      const average = formatTime(Math.round(st.timeSec / st.timed));
+      return 'Tempo médio: ' + average + (st.timed < st.total ? ' (' + st.timed + '/' + st.total + ' com tempo registrado)' : '/questão');
+    }
+
+    function renderResultMaterialGroups(groups) {
+      if (!groups.size) return '<p class="text-muted">Nenhuma questão nesta sessão.</p>';
+      return '<div class="res-materials">' + sortedResultGroups(groups).map(([name, st]) => {
+        const pct = Math.round(100 * st.correct / st.total);
+        const tone = pct >= 70 ? 'var(--success)' : pct >= 50 ? 'var(--warning)' : 'var(--danger)';
+        const topics = sortedResultGroups(st.topics).map(([topic, ts]) => {
+          const topicPct = Math.round(100 * ts.correct / ts.total);
+          return '<li class="res-topic-row"><span class="res-topic-name">' + escapeHtml(topic === null ? 'Sem tópico informado' : topic) +
+            '</span><strong class="res-topic-pct">' + topicPct + '% (' + ts.correct + '/' + ts.total + ')</strong>' +
+            '<div class="res-topic-meta">' + ts.wrong + ' erro(s) · ' + ts.blank + ' em branco · ' + resultTimeLabel(ts) +
+            (ts.correct + ts.wrong < 3 ? ' · Amostra pequena' : '') + '</div></li>';
+        }).join('');
+        return '<details class="res-material-card"><summary>' +
+          '<span class="res-material-head"><strong class="res-material-name">' + escapeHtml(name === null ? 'Material sem origem' : name) +
+          '</strong><strong class="res-material-rate">' + pct + '%</strong></span>' +
+          '<span class="res-material-counts"><span><strong>' + st.total + '</strong> questões</span><span><strong>' + st.correct +
+          '</strong> acertos</span><span><strong>' + st.wrong + '</strong> erros</span><span><strong>' + st.blank + '</strong> em branco</span></span>' +
+          '<span class="res-material-track" style="display:block;" aria-hidden="true"><span class="res-material-fill" style="width:' + pct + '%;background:' + tone + ';"></span></span>' +
+          '<span class="res-material-foot"><span>' + resultTimeLabel(st) + (st.correct + st.wrong < 3 ? ' · Amostra pequena' : '') +
+          (st.inferred ? ' · ' + st.inferred + ' origem(ns) recuperada(s) do banco atual' : '') +
+          '</span><span class="res-material-toggle"><span class="res-show-closed">Ver tópicos</span><span class="res-hide-open">Ocultar tópicos</span> (' + st.topics.size + ')</span></span>' +
+          '</summary><p class="res-topic-note">Tópicos cadastrados no histórico da sessão.</p><ul class="res-topic-list">' + topics + '</ul></details>';
+      }).join('') + '</div>';
     }
 
     function homeActivityIcon(positive) {
@@ -7453,13 +7620,14 @@
         </div>
       `;
 
-      renderResOverview(rec, m);
-      renderResCalibration(rec, m);
+      const materials = computeResultMaterials(rec, db.bank);
+      renderResOverview(rec, m, materials);
+      renderResCalibration(rec, m, materials);
       renderResReview(rec);
       renderResExport(rec, m);
     }
 
-    function renderResOverview(rec, m) {
+    function renderResOverview(rec, m, materials) {
       const diffHtml = ['Intermediária', 'Difícil', 'Cirúrgica'].map((d) => {
         const st = m.byDiff[d];
         const p = st.total ? Math.round((st.correct / st.total) * 100) : 0;
@@ -7474,37 +7642,18 @@
         `;
       }).join('');
 
-      const topicRows = Object.entries(m.byTopic)
-        .sort((a, b) => (a[1].correct / a[1].total) - (b[1].correct / b[1].total))
-        .map(([t, st]) => {
-          const p = Math.round((st.correct / st.total) * 100);
-          return `
-            <tr>
-              <td>${escapeHtml(t)}</td>
-              <td><strong>${p}%</strong> (${st.correct}/${st.total})</td>
-              <td>${formatTime(Math.round(st.timeSec / st.total))}</td>
-              <td><div class="bar-track" style="min-width:90px;"><div class="bar-fill" style="width:${p}%;background:${p >= 70 ? 'var(--success)' : p >= 50 ? 'var(--warning)' : 'var(--danger)'};"></div></div></td>
-            </tr>
-          `;
-        }).join('');
-
       $('res-tab-overview').innerHTML = `
-        <div class="grid-2">
-          <div>
-            <h4 style="margin-top:0;">Desempenho por Nível de Dificuldade</h4>
-            ${diffHtml}
-          </div>
-          <div>
-            <h4 style="margin-top:0;">Desempenho por Tópico (do mais fraco ao mais forte)</h4>
-            <div style="overflow-x:auto;">
-              <table><thead><tr><th>Tópico</th><th>Acerto</th><th>Tempo/Q</th><th>Progresso</th></tr></thead><tbody>${topicRows}</tbody></table>
-            </div>
-          </div>
+        <div>
+          <h4 style="margin-top:0;">Desempenho por Nível de Dificuldade</h4>
+          <div class="res-difficulty-grid">${diffHtml}</div>
+          <h4 style="margin:1.1rem 0 .3rem;">Desempenho por Material/Origem</h4>
+          <p class="text-muted" style="font-size:.82rem;margin:0 0 .8rem;">Acertos sobre o total de questões de cada material, incluindo as deixadas em branco. Abra um material para ver seus tópicos.</p>
+          ${renderResultMaterialGroups(materials)}
         </div>
       `;
     }
 
-    function renderResCalibrationBase(rec, m) {
+    function renderResCalibrationBase(rec, m, materials) {
       const certRows = ['Certeza', 'Dúvida', 'Chute', 'Não informado'].map((c) => {
         const st = m.byCert[c];
         if (!st || st.total === 0) return '';
@@ -7521,23 +7670,28 @@
         ? `<tr><td colspan="2" style="color:var(--text-muted);">Nenhum erro registrado neste simulado.</td></tr>`
         : causeEntries.map(([cause, count]) => `<tr><td>${escapeHtml(cause)}</td><td><strong>${count}</strong></td></tr>`).join('');
 
-      const weakTopics = Object.entries(m.byTopic)
-        .filter(([, st]) => (st.correct / st.total) < 0.7)
-        .sort((a, b) => (a[1].correct / a[1].total) - (b[1].correct / b[1].total))
-        .slice(0, 4);
-
+      const priorities = resultReviewPriorities(materials);
       const recs = [];
-      if (weakTopics.length > 0) {
-        recs.push(`Priorize revisão imediata nos tópicos abaixo de 70%: <strong>${weakTopics.map(([t]) => escapeHtml(t)).join(', ')}</strong>.`);
+      if (priorities.materials.length) {
+        recs.push('Priorize os materiais abaixo de 70% com pelo menos três respostas registradas: ' +
+          priorities.materials.map(([name, st]) => '<strong>' + escapeHtml(name) + '</strong> (' + st.correct + '/' + st.total +
+            '; ' + Math.round(st.correct / st.total * 100) + '%' + (st.inferred ? ', origem parcialmente recuperada' : '') + ')').join(', ') + '.');
+      }
+      if (priorities.topics.length) {
+        recs.push('Dentro dos materiais, revise também: ' + priorities.topics.map(({material, topic, stats}) =>
+          '<strong>' + escapeHtml(material) + ' — ' + escapeHtml(topic) + '</strong> (' + stats.correct + '/' + stats.total + ')').join(', ') + '.');
+      }
+      if (!priorities.materials.length && !priorities.topics.length) {
+        recs.push('Nenhum material ou tópico identificado abaixo de 70% com pelo menos três respostas registradas. Isso não comprova domínio; amplie as amostras e revise erros e questões incertas.');
+      }
+      if (m.unanswered > 0) {
+        recs.push('Questões em branco: <strong>' + m.unanswered + '</strong>. Considere incluí-las na revisão.');
       }
       if (m.guessCorrect > 0) {
         recs.push(`Você teve <strong>${m.guessCorrect} acerto(s) por Chute</strong>. Use o botão "Refazer Erradas / Chutes" para validar se realmente domina esses pontos.`);
       }
-      if (m.cirPct !== null && m.cirPct < 60) {
+      if (m.cirPct !== null && m.byDiff['Cirúrgica'].total >= 3 && m.cirPct < 60) {
         recs.push(`Seu desempenho em questões <strong>Cirúrgicas (${m.cirPct}%)</strong> indica necessidade de leitura atenta aos pares mínimos e exceções literais da norma.`);
-      }
-      if (recs.length === 0) {
-        recs.push('Excelente calibração e domínio geral! Avance para simulados mistos com maior proporção de questões Cirúrgicas.');
       }
 
       $('res-tab-calibration').innerHTML = `
