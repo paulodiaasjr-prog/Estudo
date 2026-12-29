@@ -1479,7 +1479,9 @@
   .material-performance-fill.mid { background:#a99772; }
   .material-performance-fill.low { background:#9b7470; }
   .material-performance-meta { margin-top:4px; color:var(--muted-2); font-size:9px; }
-  .bank-explorer-toolbar { display:grid; grid-template-columns:minmax(220px,2fr) repeat(3,minmax(145px,1fr)); gap:8px; margin:12px 0; }
+  .bank-explorer-toolbar { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:8px; margin:12px 0; }
+  .bank-explorer-toolbar > .form-group,.bank-explorer-toolbar .input,.bank-explorer-toolbar .select {min-width:0;max-width:100%;}
+  .bank-explorer-question-head .badge {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
   .bank-explorer-toolbar .form-group { margin:0; }
   .bank-explorer-question { border:1px solid var(--border-soft); border-radius:10px; background:#1b2021; overflow:hidden; }
   .bank-explorer-question + .bank-explorer-question { margin-top:9px; }
@@ -2556,6 +2558,7 @@
               <div class="bank-builder-material-actions"><button class="btn btn-sm" id="btnBankAllOrigins" type="button">Todos</button><button class="btn btn-sm" id="btnBankClearOrigins" type="button">Limpar</button></div>
             </div>
             <div id="bankMaterialsGrid" class="bank-material-grid" aria-live="polite"></div>
+            <div class="form-group"><label class="form-label" for="bankBuilderBanca">Banca do sorteio</label><select id="bankBuilderBanca" class="select"><option value="">Todas as bancas</option></select></div>
             <div class="form-group bank-smart-filter"><label class="form-label" for="bankSmartFilter">Critério inteligente de seleção</label>
               <select id="bankSmartFilter" class="select">
                 <option value="all">Todas as questões disponíveis (ordem aleatória)</option>
@@ -2883,6 +2886,7 @@
         <div class="card">
           <div class="card-title"><span>Publicar questões</span><span class="badge badge-topic">Acesso administrativo</span></div>
           <div class="form-group"><label class="form-label" for="adminOriginInput">Material / Origem (opcional)</label><input id="adminOriginInput" class="input" type="text" placeholder="Ex.: Resolução CFP nº 006/2019" /></div>
+          <div class="form-group"><label class="form-label" for="adminBancaInput">Banca padrão (opcional)</label><input id="adminBancaInput" class="input" type="text" list="bancaSuggestions" maxlength="120" placeholder="Ex.: FGV, Cebraspe ou Autoral" /><datalist id="bancaSuggestions"><option value="Autoral"></option><option value="FGV"></option><option value="Cebraspe"></option><option value="FCC"></option><option value="Vunesp"></option></datalist><p class="text-muted" style="font-size:.78rem;margin:4px 0 0;">Usada apenas quando o JSON não informa uma banca; deixe vazia se desconhecida.</p></div>
           <label class="admin-file-label" for="adminJsonFileInput"><strong>Selecionar arquivos JSON</strong><br />Você pode selecionar vários arquivos; o título de cada arquivo será usado como origem quando não houver título no conteúdo.</label>
           <input id="adminJsonFileInput" type="file" accept=".json,application/json" multiple class="hidden" />
           <div class="form-group"><label class="form-label" for="adminJsonTextarea">Ou cole o JSON</label><textarea id="adminJsonTextarea" class="textarea" rows="12" placeholder='{"titulo":"Material de estudo","questoes":[...]} ou [...]'></textarea></div>
@@ -2965,7 +2969,8 @@
           <div class="form-group"><label class="form-label" for="editQTopic">Tópico</label><input class="input" id="editQTopic" required /></div>
           <div class="form-group"><label class="form-label" for="editQDifficulty">Dificuldade</label><select class="select" id="editQDifficulty"><option>Intermediária</option><option>Difícil</option><option>Cirúrgica</option></select></div>
         </div>
-        <div class="form-group"><label class="form-label" for="editQStatement">Enunciado</label><textarea class="textarea" id="editQStatement" required></textarea></div>
+        <div class="form-group"><label class="form-label" for="editQBanca">Banca (opcional)</label><input id="editQBanca" class="input" list="bancaSuggestions" maxlength="120" placeholder="Sem banca informada" /></div>
+          <div class="form-group"><label class="form-label" for="editQStatement">Enunciado</label><textarea class="textarea" id="editQStatement" required></textarea></div>
         <div class="grid-2">
           <div class="form-group"><label class="form-label" for="editQAltA">Alternativa A</label><textarea class="textarea edit-q-alt" id="editQAltA" style="min-height:76px;"></textarea></div>
           <div class="form-group"><label class="form-label" for="editQAltB">Alternativa B</label><textarea class="textarea edit-q-alt" id="editQAltB" style="min-height:76px;"></textarea></div>
@@ -3104,6 +3109,7 @@
     let bankExplorerSearch = '';
     let bankExplorerTopic = '';
     let bankExplorerDifficulty = '';
+    let bankExplorerBanca = '';
     let bankExplorerPersonalFilter = '';
     let bankExplorerExpanded = new Set();
     let bankExplorerRevealed = new Set();
@@ -3253,6 +3259,46 @@
       s = s.replace(/\s*[\(\[\-–—|,]*\s*(?:lote|parte|bloco|bateria)\s*\d+(?:\s*(?:de|\/)\s*\d+)?\s*[\)\]]*\s*$/i, '').trim();
       s = s.replace(/[\-–—:|,\s]+$/, '').trim();
       return s || 'Material Importado';
+    }
+
+    // Banca is optional editorial metadata; never infer it from titles, traps or origin.
+    function normalizeBancaName(value) {
+      if (typeof value !== 'string') return '';
+      const name = value.trim().replace(/\s+/g, ' ');
+      return name.toLocaleLowerCase('pt-BR') === 'autoral' ? 'Autoral' : name;
+    }
+
+    function validateBancaName(value) {
+      if (value == null || value === '') return '';
+      if (typeof value !== 'string') throw new Error('Banca deve ser um texto.');
+      const name = normalizeBancaName(value);
+      if (name.length > 120) throw new Error('Banca deve ter até 120 caracteres.');
+      return name;
+    }
+
+    function questionBancaLabel(q) {
+      return normalizeBancaName(q?.banca) || 'Sem banca informada';
+    }
+
+    function questionBancaKey(q) {
+      const name = normalizeBancaName(q?.banca);
+      return name ? 'b:' + name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR') : 'sem-banca';
+    }
+
+    function questionMatchesBanca(q, filter) {
+      return !filter || questionBancaKey(q) === filter;
+    }
+
+    function bancaFilterOptions(questions, selected = '') {
+      const names = new Map();
+      for (const q of questions) {
+        const key = questionBancaKey(q);
+        if (!names.has(key)) names.set(key, questionBancaLabel(q));
+      }
+      const entries = [...names].sort((a,b) => a[0] === 'sem-banca' ? 1 : b[0] === 'sem-banca' ? -1 : a[1].localeCompare(b[1], 'pt-BR'));
+      if (selected && !names.has(selected)) entries.push([selected, 'Banca indisponível neste recorte']);
+      return '<option value="">Todas as bancas</option>' + entries.map(([key,label]) =>
+        '<option value="' + escapeHtml(key) + '"' + (selected === key ? ' selected' : '') + '>' + escapeHtml(label) + '</option>').join('');
     }
 
     // Resolve a origem de uma questão mesmo em históricos antigos que não guardavam q.origin.
@@ -6058,6 +6104,7 @@
       const selectedFiles = Array.from($('adminJsonFileInput').files || []);
       const originDefault = $('adminOriginInput').value.trim();
       try {
+        const bancaDefault = validateBancaName($('adminBancaInput').value);
         if (rawText) {
           const parsed = parseAndValidateJson(rawText, originDefault || '');
           const origin = normalizeOriginName(originDefault || parsed.title || 'Material Importado');
@@ -6077,6 +6124,7 @@
         candidates.forEach((raw) => {
           const q = sanitizeQuestion(raw);
           if (!q) return;
+          if (!normalizeBancaName(q.banca) && bancaDefault) q.banca = bancaDefault;
           const key = normalizeKey(q.enunciado);
           if (!key || known.has(key)) { duplicates++; return; }
           known.add(key);
@@ -6097,6 +6145,7 @@
         $('adminPublishStatus').textContent = `${published} questão(ões) publicadas; ${duplicates} duplicada(s) ignorada(s).`;
         $('adminJsonTextarea').value = '';
         $('adminJsonFileInput').value = '';
+        $('adminBancaInput').value = '';
         showToast(`${published} questão(ões) publicadas na biblioteca compartilhada.`);
       } catch (err) {
         errEl.textContent = (errors.length ? errors.join(' | ') + ' | ' : '') + (err.message || String(err));
@@ -6146,6 +6195,7 @@
 
       if (arr.length === 0) throw new Error('O JSON não contém nenhuma questão.');
 
+      const batchBanca = Array.isArray(parsed) ? '' : validateBancaName(parsed.banca);
       const normalized = arr.map((q, idx) => {
         if (!q || typeof q !== 'object') throw new Error(`Questão #${idx + 1} inválida.`);
         const enunciado = String(q.enunciado || '').trim();
@@ -6168,10 +6218,12 @@
         const gab = String(q.gabarito || '').trim().toUpperCase();
         if (!LETTERS.includes(gab)) throw new Error(`Questão #${idx + 1} com gabarito inválido ("${q.gabarito}").`);
 
+        const banca = validateBancaName(q.banca) || batchBanca;
         return {
           id: q.id ?? (idx + 1),
           bankId: q.bankId ? String(q.bankId) : undefined,
           origin: String(q.origin || q.material || '').trim(),
+          ...(banca ? { banca } : {}),
           topico: String(q.topico || 'Geral').trim(),
           dificuldade: normalizeDifficulty(q.dificuldade),
           enunciado,
@@ -6999,6 +7051,7 @@
       const pool = [];
       db.bank.forEach((question, index) => {
         if (!selectedOrigins.has(question.origin || 'Material Importado')) return;
+        if (!questionMatchesBanca(question, $('bankBuilderBanca')?.value || '')) return;
         const item = stats ? stats.get(normalizeKey(question.enunciado)) : null;
         if (smart === 'unseen' && item) return;
         pool.push(smart === 'weak'
@@ -7022,7 +7075,7 @@
       if (summary) summary.innerHTML = '<strong>Banco disponível para sorteio:</strong> ' + pool.length +
         ' questão(ões) — Intermediária: ' + counts.intermediate + ' | Difícil: ' + counts.difficult +
         ' | Cirúrgica: ' + counts.surgical + '.<br><strong>' + manualCount +
-        ' questão(ões) selecionada(s) manualmente</strong> serão incluídas independentemente dos filtros de material e dificuldade e contam para a quantidade solicitada. Se excederem a meta, todas serão mantidas.';
+        ' questão(ões) selecionada(s) manualmente</strong> serão incluídas independentemente dos filtros de material, banca e dificuldade e contam para a quantidade solicitada. Se excederem a meta, todas serão mantidas.';
       const badge = $('bankBuilderManualCount');
       if (badge) badge.textContent = manualCount + ' questão(ões) selecionada(s) manualmente';
     }
@@ -7068,6 +7121,8 @@
       const validKeys = new Set(db.bank.map(q => bankStudyQuestionKey(q)));
       bankManualSelection = new Set(Array.from(bankManualSelection).filter(key => validKeys.has(key)));
       document.querySelectorAll('.bank-origin-cb').forEach(cb => cb.addEventListener('change', updateBankPoolSummary));
+      const bancaSelect = $('bankBuilderBanca');
+      if (bancaSelect) bancaSelect.innerHTML = bancaFilterOptions(db.bank, bancaSelect.value);
       updateBankPoolSummary();
       $('bankGeneralCount').textContent = total.toLocaleString('pt-BR') + ' questões · ' + Object.keys(originsMap).length + ' materiais';
       if (selectedBankOrigin && !Object.prototype.hasOwnProperty.call(originsMap, selectedBankOrigin)) selectedBankOrigin = null;
@@ -7082,12 +7137,12 @@
         bankQuestionSearchCache.set(question, cached);
       }
       if (!cached.basicReady) {
-        cached.basic = normalizeKey([question.enunciado || '', question.topico || '',
+        cached.basic = normalizeKey([question.enunciado || '', question.topico || '', questionBancaLabel(question),
           question.pegadinha_fgv || '', question.comentario || ''].join(' '));
         cached.basicReady = true;
       }
       if (includeAlternatives && !cached.fullReady) {
-        cached.full = normalizeKey([question.enunciado || '', question.topico || '',
+        cached.full = normalizeKey([question.enunciado || '', question.topico || '', questionBancaLabel(question),
           question.pegadinha_fgv || '', question.comentario || '', question.refs || '',
           ...Object.values(question.alternativas || {})].join(' '));
         cached.fullReady = true;
@@ -7107,6 +7162,7 @@
         if (origin && normalizeOriginName(question.origin || 'Material Importado') !== origin) return;
         if (bankExplorerTopic && (question.topico || 'Geral') !== bankExplorerTopic) return;
         if (bankExplorerDifficulty && (question.dificuldade || 'Intermediária') !== bankExplorerDifficulty) return;
+        if (!questionMatchesBanca(question, bankExplorerBanca)) return;
         const questionKey = bankStudyQuestionKey(question);
         if (personalFilter === 'selected' && !bankManualSelection.has(questionKey)) return;
         if (personalMap) {
@@ -7144,17 +7200,18 @@
         '<div class="bank-explorer-progress-item"><strong>' + progress.answered + '</strong><span>Já respondidas em simulados</span></div>' +
         '<div class="bank-explorer-progress-item"><strong>' + progress.favorites + '</strong><span>Favoritas</span></div>' +
         '<div class="bank-explorer-progress-item"><strong>' + progress.review + '</strong><span>Marcadas para revisar</span></div></div>';
-      html += '<div class="bank-manual-selection-bar"><div><strong>' + manualCount + ' questão(ões) adicionada(s) manualmente ao simulado</strong><span>As selecionadas entram na sessão mesmo que o material ou a dificuldade não estejam marcados no gerador.</span></div>' +
+      html += '<div class="bank-manual-selection-bar"><div><strong>' + manualCount + ' questão(ões) adicionada(s) manualmente ao simulado</strong><span>As selecionadas entram na sessão mesmo que material, banca ou dificuldade não correspondam aos filtros do gerador.</span></div>' +
         '<div class="bank-manual-selection-actions"><button class="btn btn-sm" type="button" data-clear-manual-selection ' + (manualCount?'':'disabled') + '>Limpar seleção</button><button class="btn btn-sm btn-primary" type="button" data-bank-to-builder>Configurar simulado ↓</button></div></div>';
       html += '<div class="bank-explorer-material-actions"><label class="text-muted" style="font-size:11px;">Iniciar sessão</label>' +
         '<select class="select" id="bankExplorerSessionQty" aria-label="Quantidade de questões"><option value="10">10 questões</option><option value="20" selected>20 questões</option><option value="30">30 questões</option><option value="all">Todas (' + filtered.length + ')</option></select>' +
         '<select class="select" id="bankExplorerSessionMode" aria-label="Modo da sessão"><option value="estudo">Modo estudo</option><option value="prova">Modo prova</option></select>' +
         '<button class="btn btn-sm btn-primary" type="button" data-explorer-start-material="' + escapeHtml(origin || '__all__') + '">' + (origin?'Iniciar com este material →':'Iniciar sessão com o banco geral →') + '</button></div>';
       html += '<div class="bank-explorer-toolbar">' +
-        '<div class="form-group"><label class="form-label" for="bankExplorerSearch">Pesquisar no banco</label><input class="input" id="bankExplorerSearch" type="search" value="' + escapeHtml(bankExplorerSearch) + '" placeholder="Enunciado, alternativa ou comentário..." autocomplete="off"></div>' +
+        '<div class="form-group"><label class="form-label" for="bankExplorerSearch">Pesquisar no banco</label><input class="input" id="bankExplorerSearch" type="search" value="' + escapeHtml(bankExplorerSearch) + '" placeholder="Enunciado, banca, alternativa ou comentário..." autocomplete="off"></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerOrigin">Material</label><select class="select" id="bankExplorerOrigin"><option value="" ' + (!origin?'selected':'') + '>Todos os materiais</option>' + origins.map(item=>'<option value="' + escapeHtml(item) + '" ' + (origin===item?'selected':'') + '>' + escapeHtml(item) + '</option>').join('') + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerTopic">Tópico</label><select class="select" id="bankExplorerTopic"><option value="">Todos os tópicos</option>' + topics.map(t=>'<option value="' + escapeHtml(t) + '" ' + (bankExplorerTopic===t?'selected':'') + '>' + escapeHtml(t) + '</option>').join('') + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerDifficulty">Dificuldade</label><select class="select" id="bankExplorerDifficulty"><option value="">Todas</option>' + difficultyOptions.map(d=>'<option value="' + d + '" ' + (bankExplorerDifficulty===d?'selected':'') + '>' + d + '</option>').join('') + '</select></div>' +
+        '<div class="form-group"><label class="form-label" for="bankExplorerBanca">Banca</label><select class="select" id="bankExplorerBanca">' + bancaFilterOptions(allQuestions, bankExplorerBanca) + '</select></div>' +
         '<div class="form-group"><label class="form-label" for="bankExplorerPersonalFilter">Meu estudo</label><select class="select" id="bankExplorerPersonalFilter"><option value="">Todas as questões</option><option value="favorites" ' + (bankExplorerPersonalFilter==='favorites'?'selected':'') + '>Favoritas</option><option value="review" ' + (bankExplorerPersonalFilter==='review'?'selected':'') + '>Para revisar</option><option value="consulted" ' + (bankExplorerPersonalFilter==='consulted'?'selected':'') + '>Já consultadas</option><option value="unseen" ' + (bankExplorerPersonalFilter==='unseen'?'selected':'') + '>Ainda não consultadas</option><option value="selected" ' + (bankExplorerPersonalFilter==='selected'?'selected':'') + '>Selecionadas para o simulado</option></select></div></div>';
       html += '<div class="bank-explorer-pagination bank-general-result-count"><span class="text-muted" style="font-size:11px;">' + filtered.length + ' de ' + allQuestions.length + ' questões correspondem aos filtros' + (bankGeneralExpanded && filtered.length ? ' · Exibindo ' + (start+1) + '–' + Math.min(start+BANK_EXPLORER_PAGE_SIZE,filtered.length) : '') + '</span><label class="text-muted" style="font-size:11px;">' + BANK_EXPLORER_PAGE_SIZE + ' por página</label></div>';
       html += '<div class="bank-general-exposure-cut"><div class="bank-general-exposure-rule"></div><div class="bank-general-exposure-control"><div><strong>' + (bankGeneralExpanded ? 'Listagem de questões aberta' : 'Questões ocultas para reduzir a poluição visual') + '</strong><span>' + (bankGeneralExpanded ? 'A listagem pode ser recolhida a qualquer momento.' : 'Os filtros e a seleção manual permanecem disponíveis. Exiba as questões quando desejar consultá-las.') + '</span></div><button class="btn btn-primary btn-sm" type="button" data-toggle-bank-questions aria-expanded="' + (bankGeneralExpanded?'true':'false') + '">' + (bankGeneralExpanded ? 'Ocultar questões' : 'Exibir questões (' + filtered.length + ')') + '</button></div></div>';
@@ -7167,7 +7224,7 @@
         card+='<div class="bank-explorer-question-head" role="button" tabindex="0" data-explorer-toggle="' + escapeHtml(id) + '" aria-expanded="' + (expanded?'true':'false') + '">';
         card+='<div style="min-width:0;flex:1;"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
           '<span class="badge badge-topic">Questão ' + (start+index+1) + '</span><span class="badge diff-' + escapeHtml(q.dificuldade||'Intermediária') + '">' + escapeHtml(q.dificuldade||'Intermediária') + '</span>' +
-          '<span class="badge badge-topic">' + escapeHtml(q.topico||'Geral') + '</span>' + (manual?'<span class="badge badge-success">No simulado</span>':'') +
+          '<span class="badge badge-topic">' + escapeHtml(q.topico||'Geral') + '</span><span class="badge badge-topic">Banca: ' + escapeHtml(questionBancaLabel(q)) + '</span>' + (manual?'<span class="badge badge-success">No simulado</span>':'') +
           '</div><div class="bank-explorer-statement" style="margin-bottom:0;">' + escapeHtml(q.enunciado||'').slice(0,320) + ((q.enunciado||'').length>320?'…':'') + '</div>' +
           '<div class="bank-explorer-question-badges">' + (db.bankStudy.consulted[id]?'<span class="bank-explorer-personal-badge active">Consultada</span>':'') +
           (db.bankStudy.favorites[id]?'<span class="bank-explorer-personal-badge active">Favorita</span>':'') + (db.bankStudy.review[id]?'<span class="bank-explorer-personal-badge active">Para revisar</span>':'') +
@@ -7210,6 +7267,7 @@
       editingBankQuestionId = bankId;
       $('editBankId').value = bankId;
       $('editQTopic').value = q.topico || 'Geral';
+      $('editQBanca').value = normalizeBancaName(q.banca);
       $('editQDifficulty').value = q.dificuldade || 'Intermediária';
       $('editQStatement').value = q.enunciado || '';
       LETTERS.forEach((L) => { $('editQAlt' + L).value = q.alternativas[L] || ''; });
@@ -7231,6 +7289,8 @@
       const index = db.bank.findIndex((q) => q.bankId === bankId);
       if (index < 0) { showToast('Questão não encontrada.'); closeEditQuestion(); return; }
       const old = db.bank[index];
+      let banca;
+      try { banca = validateBancaName($('editQBanca').value); } catch (err) { showToast(err.message); return; }
       const alternatives = {};
       LETTERS.forEach((L) => { alternatives[L] = $('editQAlt' + L).value.trim(); });
       const updated = sanitizeQuestion({
@@ -7248,6 +7308,7 @@
         return;
       }
       const published = { ...updated, bankId: old.bankId, origin: old.origin, addedAt: old.addedAt };
+      if (banca) published.banca = banca; else delete published.banca;
       try {
         await publishQuestionsToLibrary([published]);
         db.bank[index] = published;
@@ -7431,7 +7492,7 @@
         diffBadge.className = 'badge diff-' + q.dificuldade;
         diffBadge.textContent = q.dificuldade;
       }
-      $('qTopicBadge').textContent = q.topico || 'Geral';
+      $('qTopicBadge').textContent = (q.topico || 'Geral') + (normalizeBancaName(q.banca) ? ' · Banca: ' + questionBancaLabel(q) : '');
 
       const flagBtn = $('btnFlagQ');
       $('examReviewLabel').textContent = isFlagged ? 'Revisão marcada' : 'Revisar depois';
@@ -7798,7 +7859,7 @@
               <span class="badge badge-topic">Certeza: ${escapeHtml(rec.certainty?.[idx] || '—')}</span>
               ${st.flagged ? '<span class="badge badge-topic">Marcada para revisão</span>' : ''}
             </span>
-            <span class="rev-source">${escapeHtml(material)}${source.inferred ? ' (origem recuperada)' : ''} · ${escapeHtml(q.topico || 'Sem tópico')}</span>
+            <span class="rev-source">${escapeHtml(material)}${source.inferred ? ' (origem recuperada)' : ''} · ${escapeHtml(q.topico || 'Sem tópico')} · Banca: ${escapeHtml(questionBancaLabel(q))}</span>
             <span class="rev-preview">${escapeHtml(resultReviewPreview(q.enunciado))}</span>
             <span class="rev-foot"><span>Tempo: ${timeText}</span><span class="rev-toggle"><span class="rev-show-closed">Abrir questão</span><span class="rev-hide-open">Recolher questão</span></span></span>
           </summary>
@@ -7998,7 +8059,7 @@ ${escapeHtml(note)}</textarea>
           const ok = ans === q.gabarito;
           const note = rec.notes[idx] || '';
           html += `<div class="print-q">`;
-          html += `<div class="print-meta">Questão ${idx + 1} | ${escapeHtml(q.dificuldade)} | ${escapeHtml(q.topico)} | Sua resposta: ${escapeHtml(ans)} | Gabarito: ${q.gabarito} (${ans === 'Em branco' ? 'EM BRANCO' : ok ? 'ACERTO' : 'ERRO'})</div>`;
+          html += `<div class="print-meta">Questão ${idx + 1} | ${escapeHtml(q.dificuldade)} | ${escapeHtml(q.topico)} | Banca: ${escapeHtml(questionBancaLabel(q))} | Sua resposta: ${escapeHtml(ans)} | Gabarito: ${q.gabarito} (${ans === 'Em branco' ? 'EM BRANCO' : ok ? 'ACERTO' : 'ERRO'})</div>`;
           if (incAlts) {
             html += `<div>${renderParagraphs(q.enunciado)}</div>`;
             html += LETTERS.map((L) => {
@@ -8033,7 +8094,7 @@ ${escapeHtml(note)}</textarea>
         const csvCell = (s) => `"${String(s).replace(/"/g, '""')}"`;
 
         const lines = items.map(({ q, idx }) => {
-          const front = `<b>[${toAnkiHtml(q.dificuldade)}] ${toAnkiHtml(q.topico)}</b><br><br>${toAnkiHtml(q.enunciado)}`;
+          const front = `<b>[${toAnkiHtml(q.dificuldade)}] ${toAnkiHtml(q.topico)}</b><br>Banca: ${toAnkiHtml(questionBancaLabel(q))}<br><br>${toAnkiHtml(q.enunciado)}`;
           const note = rec.notes[idx] ? `<br><br><b>Minha Anotação:</b> ${toAnkiHtml(rec.notes[idx])}` : '';
           const back = `<b>Gabarito: ${q.gabarito}</b> — ${toAnkiHtml(q.alternativas[q.gabarito])}<br><br><b>Pegadinha FGV:</b> ${toAnkiHtml(q.pegadinha_fgv || '—')}<br><br><b>Comentário:</b> ${toAnkiHtml(q.comentario)}${note}`;
           return `${csvCell(front)};${csvCell(back)}`;
@@ -8053,7 +8114,7 @@ ${escapeHtml(note)}</textarea>
         items.forEach(({ q, idx }) => {
           const answer = rec.answers[idx] || 'Em branco';
           const isCorrect = answer === q.gabarito;
-          printHtml += `<div class=\"print-q\"><div class=\"print-meta\">Questão ${idx + 1} • ${escapeHtml(q.topico || 'Geral')} • ${escapeHtml(q.dificuldade)} • Sua resposta: ${escapeHtml(answer)} • Gabarito: ${q.gabarito}${isCorrect ? ' • Acerto' : ' • Revisar'}</div>`;
+          printHtml += `<div class=\"print-q\"><div class=\"print-meta\">Questão ${idx + 1} • ${escapeHtml(q.topico || 'Geral')} • ${escapeHtml(q.dificuldade)} • Banca: ${escapeHtml(questionBancaLabel(q))} • Sua resposta: ${escapeHtml(answer)} • Gabarito: ${q.gabarito}${isCorrect ? ' • Acerto' : ' • Revisar'}</div>`;
           printHtml += `<div style=\"font-weight:600;margin-bottom:6pt;\">${renderParagraphs(q.enunciado)}</div>`;
           printHtml += LETTERS.map((L) => `<div class=\"print-alt ${L === q.gabarito ? 'is-correct' : ''}\">${L}) ${escapeHtml(q.alternativas[L])}${L === q.gabarito ? ' [GABARITO]' : ''}</div>`).join('');
           printHtml += `<div class=\"print-box\"><strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv || 'Não registrada.')}</div>`;
@@ -8546,7 +8607,7 @@ ${escapeHtml(note)}</textarea>
         const answer = item.lastWrongAnswer || 'Em branco';
         html += '<div class="print-q">';
         html += '<div class="print-meta">Questão ' + (index + 1) + ' · ' + escapeHtml(q.dificuldade || 'Sem dificuldade') +
-          ' · ' + escapeHtml(q.topico || 'Geral') + ' · Erros registrados: ' + item.errorCount +
+          ' · ' + escapeHtml(q.topico || 'Geral') + ' · Banca: ' + escapeHtml(questionBancaLabel(q)) + ' · Erros registrados: ' + item.errorCount +
           ' · Última resposta incorreta: ' + escapeHtml(answer) + ' · Gabarito: ' + escapeHtml(q.gabarito || '—') + '</div>';
         html += '<div class="print-meta">Primeiro erro: ' + escapeHtml(formatDate(item.firstErrorAt)) +
           ' · Erro mais recente: ' + escapeHtml(formatDate(item.lastErrorAt)) +
@@ -8944,7 +9005,7 @@ ${escapeHtml(note)}</textarea>
           showToast('Backup da biblioteca compartilhada exportado.');
         } catch (err) { showToast('Não foi possível exportar a biblioteca: ' + (err.message || err)); }
       });
-      $('btnAdminClear').addEventListener('click', () => { $('adminJsonTextarea').value = ''; $('adminJsonFileInput').value = ''; $('adminImportError').classList.add('hidden'); $('adminPublishStatus').textContent = 'Conteúdo limpo.'; });
+      $('btnAdminClear').addEventListener('click', () => { $('adminBancaInput').value = ''; $('adminJsonTextarea').value = ''; $('adminJsonFileInput').value = ''; $('adminImportError').classList.add('hidden'); $('adminPublishStatus').textContent = 'Conteúdo limpo.'; });
       $('btnAdminRefresh').addEventListener('click', async () => { try { await loadLibrary(); renderAdminView(); renderBankView(); showToast('Biblioteca atualizada.'); } catch (err) { showToast('Falha ao atualizar: ' + (err.message || err)); } });
       const pill = $('syncStatus');
       pill.style.cursor = 'pointer';
@@ -9001,6 +9062,7 @@ ${escapeHtml(note)}</textarea>
           bankExplorerSearch = '';
           bankExplorerTopic = '';
           bankExplorerDifficulty = '';
+          bankExplorerBanca = '';
           bankExplorerPersonalFilter = '';
           bankGeneralExpanded = false;
           renderBankOriginQuestions(null);
@@ -9113,9 +9175,10 @@ ${escapeHtml(note)}</textarea>
         }, BANK_SEARCH_DEBOUNCE_MS);
       });
       $('bankOriginQuestionsPanel').addEventListener('change', (event) => {
-        if (event.target.id === 'bankExplorerOrigin') { selectedBankOrigin = event.target.value || null; bankExplorerTopic = ''; bankExplorerDifficulty = ''; bankExplorerPersonalFilter = ''; }
+        if (event.target.id === 'bankExplorerOrigin') { selectedBankOrigin = event.target.value || null; bankExplorerTopic = ''; bankExplorerDifficulty = ''; bankExplorerBanca = ''; bankExplorerPersonalFilter = ''; }
         else if (event.target.id === 'bankExplorerTopic') bankExplorerTopic = event.target.value;
         else if (event.target.id === 'bankExplorerDifficulty') bankExplorerDifficulty = event.target.value;
+        else if (event.target.id === 'bankExplorerBanca') bankExplorerBanca = event.target.value;
         else if (event.target.id === 'bankExplorerPersonalFilter') bankExplorerPersonalFilter = event.target.value;
         else return;
         clearTimeout(bankExplorerSearchTimer);
@@ -9203,7 +9266,7 @@ ${escapeHtml(note)}</textarea>
         const materialBtn = e.target.closest('[data-open-solve-origin]');
         if (!materialBtn) return;
         const origin = materialBtn.dataset.openSolveOrigin;
-        if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded=false; }
+        if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerBanca=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded=false; }
         // A consulta detalhada pertence à área Resolver questões e é igual para estudantes e administradores.
         renderBankOriginQuestions(origin);
         $('bankOriginQuestionsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -9240,6 +9303,7 @@ ${escapeHtml(note)}</textarea>
         updateBankPoolSummary();
       });
       $('bankSmartFilter').addEventListener('change', updateBankPoolSummary);
+      $('bankBuilderBanca').addEventListener('change', updateBankPoolSummary);
       $('bankDistMode').addEventListener('change', () => {
         const isExact = $('bankDistMode').value === 'exact';
         $('bankFreeWrap').classList.toggle('hidden', isExact);
@@ -9322,7 +9386,7 @@ ${escapeHtml(note)}</textarea>
         const viewBtn = e.target.closest('[data-view-origin]');
         if (viewBtn) {
           const origin = viewBtn.dataset.viewOrigin;
-          if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded=false; }
+          if (selectedBankOrigin !== origin) { bankExplorerPage=1; bankExplorerSearch=''; bankExplorerTopic=''; bankExplorerDifficulty=''; bankExplorerBanca=''; bankExplorerPersonalFilter=''; bankExplorerExpanded.clear(); bankExplorerRevealed.clear(); bankGeneralExpanded=false; }
           showView('solve');
           renderBankOriginQuestions(origin);
           $('bankOriginQuestionsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
