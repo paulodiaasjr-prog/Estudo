@@ -65,6 +65,15 @@ const idFor=i=>'IDQ-'+String(i+1).padStart(3,'0');
    await sum.focus();await page.keyboard.press('Space');assert.equal(await note.isVisible(),false);
    console.log('P3',width,theme,'layout/keyboard PASS');
   }
+  await page.locator('#resSubtabs [data-tab="export"]').click();
+  for(const theme of ['light','dark']){
+   if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#btnTheme').click();
+   assert.equal(await page.locator('#btnPrintPdf').count(),1);
+   assert.equal(await page.locator('#btnExportAnki').count(),1);
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   console.log('P4',width,theme,'unified export layout PASS');
+  }
+  await page.locator('#resSubtabs [data-tab="review"]').click();
   const gather=async filter=>{
    await page.locator('#revFilter').selectOption(filter);
    const found=[];
@@ -119,12 +128,27 @@ const idFor=i=>'IDQ-'+String(i+1).padStart(3,'0');
    const blank=reload.locator('[data-review-index="122"]');assert((await blank.locator('summary').innerText()).includes('Em branco'));assert((await blank.locator('summary').innerText()).includes('Tempo: —'));
    await blank.locator('summary').click();await blank.locator('textarea').waitFor({state:'visible'});assert((await blank.locator('.rev-detail').innerText()).includes('Sua resposta: Em branco · Gabarito: A'));
    await reload.locator('#resSubtabs [data-tab="export"]').click();
-   for(const [filter,button] of [['pdfFilter','btnPrintPdf'],['pegadinhaFilter','btnPrintPegadinhas']]){
-    await reload.locator('#'+filter).selectOption('wrong_guess');await reload.locator('#'+button).click();
+   for(const preset of ['full','compact']){
+    await reload.locator('#pdfPreset').selectOption(preset);
+    await reload.locator('#pdfFilter').selectOption('wrong_guess');await reload.locator('#btnPrintPdf').click();
     const nums=await reload.locator('#printArea .print-q .print-meta').allTextContents();
     assert.deepEqual(nums.map(x=>Number(x.match(/Questão (\d+)/)[1])-1),expectedCombined);
     assert(nums.at(-1).includes('Em branco'));
+    assert.equal(await reload.locator('#printArea .print-summary').count(),preset==='full'?1:0);
+    assert.equal(await reload.locator('#printArea .print-box').filter({hasText:'Comentário:'}).count(),preset==='full'?expectedCombined.length:0);
+    assert.equal(await reload.locator('#printArea .print-box').filter({hasText:'Pegadinha FGV:'}).count(),expectedCombined.length);
+    assert.equal(await reload.locator('#printArea img,#printArea script').count(),0);
    }
+   await reload.locator('#pdfIncTrap').uncheck();assert.equal(await reload.locator('#pdfPreset').inputValue(),'custom');
+   await reload.locator('#pdfIncComments').check();await reload.locator('#pdfIncLines').check();await reload.locator('#btnPrintPdf').click();
+   assert.equal(await reload.locator('#printArea .print-box').filter({hasText:'Pegadinha FGV:'}).count(),0);
+   assert.equal(await reload.locator('#printArea .print-box').filter({hasText:'Comentário:'}).count(),expectedCombined.length);
+   assert.equal(await reload.locator('#printArea .print-line').count(),expectedCombined.length*3);
+   // Actual Chromium PDF rendering, not only HTML selection.
+   const pdf=await reload.pdf({format:'A4',printBackground:true});
+   assert(pdf.subarray(0,5).toString()==='%PDF-');
+   assert([...pdf.toString('latin1').matchAll(/\/Type\s*\/Page\b/g)].length>1);
+   console.log('P4 generated multipage PDF',pdf.length,'bytes PASS');
    await reload.locator('#ankiFilter').selectOption('wrong_guess');const dl=reload.waitForEvent('download');
    await reload.locator('#btnExportAnki').click();const file=await dl;const csv=fs.readFileSync(await file.path(),'utf8');
    assert.deepEqual([...csv.matchAll(/IDQ-\d{3}/g)].map(x=>x[0]),expectedCombined.map(idFor));
