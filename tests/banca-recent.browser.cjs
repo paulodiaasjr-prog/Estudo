@@ -21,6 +21,11 @@ const fixture=html.replace(init,`
     db.history=[ensureRecordSchema({id:'snapshot',title:'Histórico sintético',questions:[bank[0]],answers:{0:'A'},startedAt:date(2),finishedAt:date(1)})];
     window.p78State=()=>JSON.parse(JSON.stringify({bank:db.bank,history:db.history,active:db.activeExam,published:lastPublished}));
     window.p78Pool=()=>getFilteredBankPool().map(q=>q.bankId);
+    window.p5Large=()=>{
+      db.activeExam=null;stopTimer();bankManualSelection.clear();
+      db.bank=Array.from({length:474},(_,i)=>({...q('large-'+i,'Volume teste',i%2?'FGV':'FCC',date(1)),dificuldade:i%3?'Difícil':'Cirúrgica'}));
+      showView('solve');renderBankView();
+    };
     window.p78Cache=async()=>{cacheMode=true;await loadLibrary({allowDegraded:true});showView('home');cacheMode=false;};
     window.p78Result=()=>{currentResultId='snapshot';showView('results');};
     window.print=()=>{};
@@ -67,6 +72,15 @@ const fixture=html.replace(init,`
    }
    await page.locator('#bankBuilderBanca').selectOption('b:fgv');
    const pool=await page.evaluate(()=>window.p78Pool());assert.deepEqual(pool.sort(),['a1','b1','e1','future','old'].sort());
+   await page.locator('#bankAllQty').check();
+   assert(await page.locator('#bankTotalQty').isDisabled());
+   assert((await page.locator('#bankAllQtyLabel').innerText()).includes('(5)'));
+   await page.locator('.bank-diff-cb[value="Difícil"]').uncheck();
+   assert((await page.locator('#bankAllQtyLabel').innerText()).includes('(0)'));
+   await page.locator('.bank-diff-cb[value="Difícil"]').check();
+   await page.locator('#bankAllQty').uncheck();
+   assert(!(await page.locator('#bankTotalQty').isDisabled()));
+   console.log('P5',width,'dynamic all and difficulty PASS');
    assert.deepEqual((await page.evaluate(()=>window.p78State())).history,initial.history);
    await page.evaluate(()=>window.p78Cache());
    assert((await page.locator('#homeRecentMaterials').innerText()).includes('Biblioteca em cache'));
@@ -105,11 +119,22 @@ const fixture=html.replace(init,`
     assert((await page.locator('#revList .rev-card').first().innerText()).includes('Banca: FGV'));
     await page.locator('#resSubtabs [data-tab="export"]').click();
     await page.locator('#btnPrintPdf').click();assert((await page.locator('#printArea .print-meta').allTextContents()).some(t=>t.includes('Banca: FGV')));
-    await page.locator('#pegadinhaFilter').selectOption('all');await page.locator('#btnPrintPegadinhas').click();assert((await page.locator('#printArea .print-meta').allTextContents()).some(t=>t.includes('Banca: FGV')));
+    await page.locator('#pdfPreset').selectOption('compact');await page.locator('#pdfFilter').selectOption('all');await page.locator('#btnPrintPdf').click();assert((await page.locator('#printArea .print-meta').allTextContents()).some(t=>t.includes('Banca: FGV')));
     await page.locator('#ankiFilter').selectOption('all');const csvDownload=page.waitForEvent('download');await page.locator('#btnExportAnki').click();assert(fs.readFileSync(await (await csvDownload).path(),'utf8').includes('Banca: FGV'));
     await page.locator('#brandHome').click();await page.locator('[data-home-recent-origin="Material A"]').click();await page.locator('#bankExplorerBanca').selectOption('b:autoral');
     await page.locator('[data-explorer-start-material="Material A"]').click();state=await page.evaluate(()=>window.p78State());assert.deepEqual(state.active.questions.map(q=>q.banca),['Autoral']);assert((await page.locator('#qTopicBadge').innerText()).includes('Banca: Autoral'));
     console.log('P7/P8 desktop publication RPC mock, export JSON/PDF/CSV, edition, immutable history, session PASS');
+    await page.evaluate(()=>window.p5Large());
+    await page.locator('#btnBankAllOrigins').click();
+    await page.locator('#bankBuilderBanca').selectOption('');
+    await page.locator('#bankSmartFilter').selectOption('all');
+    await page.locator('#bankDistMode').selectOption('free');
+    await page.locator('#bankAllQty').check();
+    assert((await page.locator('#bankAllQtyLabel').innerText()).includes('(474)'));
+    await page.locator('#btnGenerateFromBank').click();
+    const large=(await page.evaluate(()=>window.p78State())).active;
+    assert.equal(large.questions.length,474);assert.equal(new Set(large.questions.map(q=>q.bankId)).size,474);
+    console.log('P5 desktop all 474 unique questions PASS');
    }
    assert.deepEqual(errors,[]);await ctx.close();
   }
