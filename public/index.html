@@ -2182,6 +2182,120 @@
     }
   }
 
+  /* UX-006–009: tokens locais da sessão, sem alterações no restante da aplicação. */
+  #view-exam {
+    --exam-active: #506b5c;
+    --exam-surface: #252d28;
+    --exam-bg: #171e1a;
+    --exam-neutral: #303b34;
+    --exam-line: #536158;
+    --exam-terracotta: #493a31;
+    --exam-review: #e2ac9c;
+    --exam-review-border: #c19080;
+    --exam-end: #94615b;
+    --exam-focus: #b8d8ba;
+    --exam-selected: #35483b;
+    --exam-difficult: #594d32;
+    --exam-difficult-text: #e6d3a4;
+    background:var(--exam-bg);
+    border-radius:14px;
+  }
+  [data-theme="light"] #view-exam {
+    --exam-surface: #fff;
+    --exam-bg: #edf2e9;
+    --exam-neutral: #eff0ed;
+    --exam-line: #bfcdbf;
+    --exam-terracotta: #f5e5d6;
+    --exam-review: #984b3d;
+    --exam-review-border: #b98275;
+    --exam-focus: #405c48;
+    --exam-selected: #e7eee5;
+    --exam-difficult: #eaddbe;
+    --exam-difficult-text: #79582b;
+  }
+  #view-exam .exam-topbar {
+    display:grid; grid-template-columns:minmax(0,1fr); align-items:stretch;
+    gap:12px; padding:16px; border-radius:14px; background:var(--exam-surface);
+  }
+  #view-exam .exam-session-title {font-size:clamp(1.13rem, 3vw, 1.5rem); font-weight:700; overflow-wrap:anywhere;}
+  #view-exam .exam-session-status {display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:.83rem; color:var(--text-muted);}
+  #view-exam #examAnsweredLabel {font-weight:650; font-variant-numeric:tabular-nums;}
+  #view-exam .exam-session-progress {appearance:none; display:block; width:100%; height:5px; border:0; border-radius:20px; overflow:hidden; background:var(--exam-line); color:#779580; margin:0 0 3px;}
+  #view-exam .exam-session-progress::-webkit-progress-bar {background:var(--exam-line); border-radius:20px;}
+  #view-exam .exam-session-progress::-webkit-progress-value {background:#779580; border-radius:20px;}
+  #view-exam .exam-session-progress::-moz-progress-bar {background:#779580; border-radius:20px;}
+  #view-exam .exam-time-controls {display:flex; align-items:stretch; gap:8px; min-width:0;}
+  #view-exam .exam-time-controls > * {min-height:52px; border:1px solid var(--exam-line); border-radius:10px; box-sizing:border-box;}
+  #view-exam #examTimer {flex:1; min-width:max-content; display:flex; align-items:center; justify-content:center; padding:8px 12px; font-size:1.35rem; font-variant-numeric:tabular-nums;}
+  #view-exam #examTimer:not(.urgent) {background:var(--exam-neutral); color:var(--text);}
+  #view-exam #btnPauseTimer {flex:0 0 52px; width:52px; height:auto; padding:10px; background:var(--exam-surface); color:var(--text);}
+  #view-exam #btnPauseTimer svg {width:27px; height:27px;}
+  #view-exam #btnPauseTimer[aria-pressed="true"] {background:var(--exam-active); color:#fff; border-color:var(--exam-active);}
+  #view-exam #btnToggleMap {flex:2; min-width:0; padding:6px; white-space:normal; line-height:1.25; text-align:center;}
+  #view-exam .exam-end-controls {display:flex; border:1px solid var(--exam-line); border-radius:12px; overflow:hidden;}
+  #view-exam .exam-end-controls .btn {flex:1; min-width:0; min-height:48px; border:0; border-radius:0; padding:6px 8px; text-align:center; line-height:1.25; white-space:normal;}
+  #view-exam #btnFinishExam {background:var(--exam-end); color:#fff;}
+  #view-exam #btnFinishExam:hover {background:#82534e;}
+  #view-exam .exam-shell {grid-template-columns:minmax(0,1fr) 300px;}
+  #view-exam .exam-shell.map-collapsed {grid-template-columns:minmax(0,1fr);}
+  #view-exam .exam-question-card {min-width:0; margin:0; padding:14px; background:var(--exam-surface); border-radius:14px;}
+  #view-exam .exam-question-header {display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:-14px -14px 14px; padding:10px 14px; border-radius:13px 13px 0 0; background:var(--exam-terracotta);}
+  #view-exam #qCounter {font-size:1rem; font-weight:650; font-variant-numeric:tabular-nums; margin-right:8px;}
+  #view-exam #qDiffBadge {font-size:.75rem; padding:5px 7px; border-radius:6px; white-space:normal;}
+  #view-exam #qDiffBadge.diff-Difícil {background:var(--exam-difficult); color:var(--exam-difficult-text);}
+  #view-exam #btnFlagQ {margin-left:auto; min-height:44px; border:0; padding:0; background:transparent; color:var(--exam-review); box-shadow:none;}
+  #view-exam .exam-review-inner {display:inline-flex; align-items:center; gap:4px; border:1px solid var(--exam-review-border); min-height:36px; padding:5px 7px; border-radius:6px; font-size:.75rem; line-height:1.2;}
+  #view-exam .exam-review-inner svg {width:14px; height:14px; stroke:currentColor; fill:none; stroke-width:1.8; flex-shrink:0;}
+  #view-exam #btnFlagQ[aria-pressed="true"] .exam-review-inner {background:var(--exam-active); color:#fff; border-color:var(--exam-active);}
+  #view-exam #btnFlagQ[aria-pressed="true"] svg {fill:currentColor;}
+  #view-exam #qTopicBadge {display:block; border:0; padding:10px 12px; border-radius:9px; background:var(--exam-neutral); color:var(--text); font-size:.82rem; font-weight:500; white-space:normal; overflow-wrap:anywhere;}
+  #view-exam .question-text {overflow-wrap:anywhere;}
+  #view-exam .alt-btn {min-width:0; min-height:46px; border-radius:10px; padding:10px; line-height:1.5; overflow-wrap:anywhere;}
+  #view-exam .alt-letter {width:30px; height:30px; border-radius:50%;}
+  #view-exam .alt-btn.selected {background:var(--exam-selected); border-color:var(--exam-active);}
+  #view-exam .alt-btn.selected .alt-letter {background:var(--exam-active); border-color:var(--exam-active); color:#fff;}
+  #view-exam .elim-btn {flex:0 0 44px; min-height:44px;}
+  #view-exam .certainty-bar {display:grid; grid-template-columns:minmax(0,1fr); gap:8px;}
+  #view-exam #examCertaintyLabel {font-size:.83rem; font-weight:650; color:var(--text-muted);}
+  #view-exam .exam-certainty-segments {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--exam-line); border-radius:10px; overflow:hidden;}
+  #view-exam .certainty-bar .cert-btn {min-width:0; min-height:46px; border:0; border-radius:0; background:var(--exam-neutral); color:var(--text); padding:5px 3px; font-size:.84rem; font-weight:650; box-shadow:none; white-space:normal; overflow-wrap:anywhere;}
+  #view-exam .certainty-bar .cert-btn + .cert-btn {border-left:1px solid var(--exam-line);}
+  #view-exam .certainty-bar .cert-btn[aria-pressed="true"] {color:#fff; background:var(--exam-active); font-weight:800; box-shadow:none;}
+  #view-exam .certainty-bar .cert-btn[class*="active-"]::before {content:none;}
+  #view-exam .exam-footer-controls {display:flex; align-items:stretch; gap:6px; margin-top:1.25rem; padding-top:1rem; border-top:1px solid var(--border);}
+  #view-exam .exam-footer-controls .btn {flex:1; min-width:0; min-height:46px; padding:6px 3px; text-align:center; font-size:.8rem; line-height:1.25; white-space:normal; overflow-wrap:anywhere;}
+  #view-exam #btnConfirmStudy {flex:2; background:var(--exam-active); color:#fff; border-color:var(--exam-active);}
+  #view-exam #btnNextQ {background:var(--exam-active); color:#fff; border-color:var(--exam-active);}
+  #view-exam button:focus-visible {outline:3px solid var(--exam-focus); outline-offset:2px;}
+  #view-exam .exam-certainty-segments button:focus-visible,
+  #view-exam .exam-end-controls button:focus-visible {outline-offset:-4px; outline-color:var(--exam-focus);}
+  #view-exam .exam-certainty-segments button[aria-pressed="true"]:focus-visible,
+  #view-exam #btnFinishExam:focus-visible {outline-color:#fff;}
+  @media(max-width:980px) {
+    #view-exam .exam-shell {grid-template-columns:minmax(0,1fr);}
+    /* O mapa móvel deve ficar acima da barra de navegação (70), abaixo dos modais (80). */
+    #view-exam .map-backdrop {z-index:74;}
+    #view-exam .nav-sidebar {z-index:75;}
+  }
+  @media(max-width:420px) {
+    #view-exam .exam-topbar {padding:12px; gap:10px;}
+    #view-exam .exam-time-controls {gap:6px;}
+    #view-exam #examTimer {font-size:1.15rem; padding:6px 8px;}
+    #view-exam .exam-question-card {padding:10px;}
+    #view-exam .exam-question-header {margin:-10px -10px 12px; padding:8px 10px; gap:5px;}
+    #view-exam #qCounter {font-size:.91rem; margin-right:2px;}
+    #view-exam .exam-review-inner {padding:4px 5px; gap:3px;}
+  }
+  @media(max-width:359px) {
+    #view-exam .exam-question-header {gap:4px; padding-inline:8px;}
+    #view-exam #qCounter {font-size:.85rem; margin-right:0;}
+    #view-exam #qDiffBadge {padding-inline:4px;}
+    #view-exam .exam-review-inner {font-size:.72rem; padding-inline:4px;}
+  }
+  @media(prefers-reduced-motion:reduce) {
+    #view-exam .timer-box.urgent {animation:none;}
+  }
+
 </style>
 </head>
 <body>
@@ -2434,14 +2548,17 @@
     <!-- ==================== VIEW: EXAM ==================== -->
     <section id="view-exam" class="hidden">
       <div class="exam-topbar">
-        <div>
-          <div style="font-weight:800;font-size:0.98rem;" id="examHeaderTitle"></div>
-          <div style="font-size:0.8rem;color:var(--text-muted);" id="examHeaderSub"></div>
+        <div id="examHeaderTitle" class="exam-session-title" role="heading" aria-level="2"></div>
+        <div id="examHeaderSub" class="exam-session-status">
+          <span id="examModeLabel"></span><span id="examAnsweredLabel"></span>
         </div>
-        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-          <div class="timer-box" id="examTimer">00:00</div>
-          <button class="btn btn-sm icon-btn" id="btnPauseTimer" title="Pausar/Retomar" aria-label="Pausar/Retomar"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
-          <button class="btn btn-sm" id="btnToggleMap">Mapa de navegação (M)</button>
+        <progress id="examProgress" class="exam-session-progress" value="0" max="1" aria-label="Progresso de respostas"></progress>
+        <div class="exam-time-controls">
+          <div class="timer-box" id="examTimer" aria-label="Tempo da sessão">00:00</div>
+          <button class="btn btn-sm icon-btn" id="btnPauseTimer" title="Pausar cronômetro" aria-label="Pausar cronômetro"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 8v8M14 8v8"/></svg></button>
+          <button class="btn btn-sm" id="btnToggleMap" title="Mapa de questões (M)" aria-keyshortcuts="M">Mapa de questões</button>
+        </div>
+        <div class="exam-end-controls">
           <button class="btn btn-sm" id="btnInterruptExam">Interromper e salvar</button>
           <button class="btn btn-danger btn-sm" id="btnFinishExam">Finalizar sessão</button>
         </div>
@@ -2451,24 +2568,25 @@
 
       <div class="exam-shell" id="examShell">
         <!-- Question Area -->
-        <div class="card" style="margin-bottom:0;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-              <strong id="qCounter" style="font-size:0.92rem;">Questão 1 de 10</strong>
-              <span id="qDiffBadge" class="badge"></span>
-              <span id="qTopicBadge" class="badge badge-topic"></span>
-            </div>
-            <button class="btn btn-sm" id="btnFlagQ">Marcar para revisão (F)</button>
+        <div class="card exam-question-card">
+          <div class="exam-question-header">
+            <strong id="qCounter">Questão 1 de 10</strong>
+            <span id="qDiffBadge" class="badge"></span>
+            <button class="btn btn-sm" id="btnFlagQ" aria-pressed="false" aria-keyshortcuts="F" title="Revisar depois (F)">
+              <span class="exam-review-inner"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg><span id="examReviewLabel">Revisar depois</span></span>
+            </button>
           </div>
-
+          <div id="qTopicBadge" class="badge badge-topic"></div>
           <div id="qText" class="question-text"></div>
           <div id="qAlts" class="alt-list"></div>
 
           <div class="certainty-bar">
-            <span style="font-size:0.8rem;font-weight:700;color:var(--text-muted);">Termômetro de Certeza:</span>
-            <button class="cert-btn" data-cert="Certeza">Certeza (Z)</button>
-            <button class="cert-btn" data-cert="Dúvida">Dúvida (X)</button>
-            <button class="cert-btn" data-cert="Chute">Chute (V)</button>
+            <span id="examCertaintyLabel">Termômetro de certeza</span>
+            <div class="exam-certainty-segments" role="group" aria-labelledby="examCertaintyLabel">
+              <button class="cert-btn" data-cert="Certeza" aria-keyshortcuts="Z">Certeza<span class="sr-only"> (Z)</span></button>
+              <button class="cert-btn" data-cert="Dúvida" aria-keyshortcuts="X">Dúvida<span class="sr-only"> (X)</span></button>
+              <button class="cert-btn" data-cert="Chute" aria-keyshortcuts="V">Chute<span class="sr-only"> (V)</span></button>
+            </div>
           </div>
 
           <!-- Immediate feedback (Modo estudo) -->
@@ -2496,12 +2614,10 @@
           </div>
 
           <!-- Footer Controls -->
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--border);flex-wrap:wrap;">
-            <button class="btn" id="btnPrevQ">← Anterior</button>
-            <div style="display:flex;gap:0.5rem;">
-              <button class="btn btn-success hidden" id="btnConfirmStudy">Confirmar Resposta (Enter)</button>
-              <button class="btn btn-primary" id="btnNextQ">Próxima →</button>
-            </div>
+          <div class="exam-footer-controls">
+            <button class="btn" id="btnPrevQ" aria-keyshortcuts="ArrowLeft">Anterior</button>
+            <button class="btn btn-success hidden" id="btnConfirmStudy" title="Confirmar resposta (Enter)" aria-keyshortcuts="Enter">Confirmar resposta</button>
+            <button class="btn btn-primary" id="btnNextQ" aria-keyshortcuts="ArrowRight">Próxima</button>
           </div>
         </div>
 
@@ -7081,7 +7197,11 @@
         box.classList.remove('urgent');
       }
       $('btnPauseTimer').classList.toggle('hidden', ex.mode === 'prova');
-      $('btnPauseTimer').innerHTML = timerPaused ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg><span class="sr-only">Retomar</span>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg><span class="sr-only">Pausar</span>';
+      const pauseBtn = $('btnPauseTimer');
+      pauseBtn.innerHTML = timerPaused ? '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 8v8M14 8v8"/></svg>';
+      pauseBtn.title = timerPaused ? 'Retomar cronômetro' : 'Pausar cronômetro';
+      pauseBtn.setAttribute('aria-label', pauseBtn.title);
+      pauseBtn.setAttribute('aria-pressed', String(timerPaused));
     }
 
     function renderExamQuestion() {
@@ -7097,7 +7217,12 @@
 
       $('examHeaderTitle').textContent = ex.title;
       const ansCount = Object.keys(ex.answers).length;
-      $('examHeaderSub').textContent = `Modo ${ex.mode === 'prova' ? 'Prova' : 'Estudo'} • ${ansCount}/${ex.questions.length} respondidas`;
+      $('examModeLabel').textContent = `Modo ${ex.mode === 'prova' ? 'Prova' : 'Estudo'}`;
+      $('examAnsweredLabel').textContent = `${ansCount}/${ex.questions.length} respondidas`;
+      const progress = $('examProgress');
+      progress.max = Math.max(1, ex.questions.length);
+      progress.value = Math.min(ansCount, progress.max);
+      progress.setAttribute('aria-valuetext', $('examAnsweredLabel').textContent);
 
       $('qCounter').textContent = `Questão ${i + 1} de ${ex.questions.length}`;
       const diffBadge = $('qDiffBadge');
@@ -7111,7 +7236,9 @@
       $('qTopicBadge').textContent = q.topico || 'Geral';
 
       const flagBtn = $('btnFlagQ');
-      flagBtn.textContent = isFlagged ? ' Marcada p/ revisão (F)' : ' Revisar depois (F)';
+      $('examReviewLabel').textContent = isFlagged ? 'Revisão marcada' : 'Revisar depois';
+      flagBtn.setAttribute('aria-pressed', String(isFlagged));
+      flagBtn.title = isFlagged ? 'Desmarcar revisão (F)' : 'Revisar depois (F)';
       flagBtn.classList.toggle('btn-soft-primary', isFlagged);
 
       $('qText').innerHTML = renderParagraphs(q.enunciado);
@@ -7169,7 +7296,7 @@
       }
 
       $('btnPrevQ').disabled = i === 0;
-      $('btnNextQ').textContent = i === ex.questions.length - 1 ? 'Ir p/ Finalizar →' : 'Próxima →';
+      $('btnNextQ').textContent = i === ex.questions.length - 1 ? 'Ir p/ finalizar' : 'Próxima';
 
       renderNavMap();
       updateTimerDisplay();
