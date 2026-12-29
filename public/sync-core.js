@@ -113,7 +113,7 @@
     const indexRecords = (items, label) => {
       const result = new Map();
       for (const item of items) {
-        if (!isMap(item) || typeof item.id !== 'string' || !item.id || result.has(item.id)) {
+        if (!isMap(item) || typeof item.id !== 'string' || !item.id.trim() || result.has(item.id)) {
           conflicts.push(label + ' (ID ausente ou duplicado)');
           continue;
         }
@@ -178,11 +178,104 @@
     return unescape(encodeURIComponent(serialized)).length;
   }
 
+  // Estima o tamanho UTF-8 da representação `jsonb::text` do PostgreSQL, que
+  // insere um espaço após cada `:` e `,` em objetos e arrays (expansão típica de 10%-25%).
+  function measurePostgresJsonbTextBytes(value) {
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const strBytes = (str) => {
+      if (!/[^\x00-\x7f]/.test(str)) return str.length;
+      return encoder ? encoder.encode(str).length : unescape(encodeURIComponent(str)).length;
+    };
+    const walk = (node) => {
+      if (node === null || node === undefined) return 4; // 'null'
+      const t = typeof node;
+      if (t === 'boolean') return node ? 4 : 5;
+      if (t === 'number') return Number.isFinite(node) ? String(node).length : 4;
+      if (t === 'string') return strBytes(JSON.stringify(node));
+      if (t !== 'object') return 4;
+      if (typeof node.toJSON === 'function') return walk(node.toJSON());
+      if (Array.isArray(node)) {
+        let bytes = 2; // '[]'
+        for (let i = 0; i < node.length; i++) {
+          if (i > 0) bytes += 2; // ', '
+          const el = node[i];
+          bytes += (el === undefined || typeof el === 'function' || typeof el === 'symbol') ? 4 : walk(el);
+        }
+        return bytes;
+      }
+      let bytes = 2; // '{}'
+      let count = 0;
+      for (const key of Object.keys(node)) {
+        const val = node[key];
+        if (val === undefined || typeof val === 'function' || typeof val === 'symbol') continue;
+        if (count > 0) bytes += 2; // ', '
+        bytes += strBytes(JSON.stringify(key)) + 2 + walk(val); // key + ': ' + val
+        count++;
+      }
+      return bytes;
+    };
+    if (value === undefined) throw new TypeError('O estado não pôde ser serializado como JSON.');
+    return walk(value);
+  }
+
+  // Normaliza erros retornados pelo cliente Supabase/PostgREST preservando o status HTTP
+  // do objeto resposta (ex.: HTTP 413 onde res.status = 413 mas res.error não traz .status).
+  function normalizeRpcError(error, httpStatus = 0, statusText = '') {
+    const status = Number(httpStatus) || 0;
+    if (!error) {
+      if (status === 413) {
+        return Object.assign(new Error(statusText || 'Payload Too Large'), {
+          status: 413,
+          statusText: statusText || 'Payload Too Large'
+        });
+      }
+      return null;
+    }
+    if (typeof error === 'object' && status > 0 && error.status == null && error.statusCode == null) {
+      return Object.assign(new Error(error.message || statusText || ('HTTP ' + status)), error, {
+        status,
+        statusText: error.statusText || statusText || ''
+      });
+    }
+    return error;
+  }
+
+  // Distingue rejeições permanentes do servidor (ex.: limite de 8 MiB / SQLSTATE 22023 / HTTP 413)
+  // de falhas transitórias de rede, 5xx ou expiração de autenticação (401/42501).
+  function isPermanentSyncRejection(err, httpStatus = 0) {
+    if (!err || typeof err !== 'object') {
+      if (Number(httpStatus) === 413) return { permanent: true, oversized: true, code: '413' };
+      return { permanent: false, oversized: false, code: null };
+    }
+    const rawCode = err.code != null ? String(err.code).trim() : '';
+    const code = rawCode || null;
+    const status = Number(err.status || err.statusCode || httpStatus) || 0;
+    const msg = String(err.message || err.details || err.hint || '');
+    if (status === 401 || status === 403 || code === '42501') {
+      return { permanent: false, oversized: false, code };
+    }
+    const oversizedPattern = /8\s*mib|excede o limite|grande demais|payload too large|entity too large|request body too large/i;
+    const invalidPayloadPattern = /estado pessoal é inválido|versão.*é inválida|invalid input syntax for type json/i;
+    if (status === 413) {
+      return { permanent: true, oversized: true, code: code || '413' };
+    }
+    if (code === '22023' || code === '22P02' || code === '23514') {
+      return { permanent: true, oversized: oversizedPattern.test(msg) || (code === '22023' && !msg), code };
+    }
+    if ((status === 400 || status === 422) && (oversizedPattern.test(msg) || invalidPayloadPattern.test(msg))) {
+      return { permanent: true, oversized: oversizedPattern.test(msg), code: code || String(status) };
+    }
+    return { permanent: false, oversized: false, code };
+  }
+
   return Object.freeze({
     stableStudentValue,
     mergeStudentRecords,
     mergeStudentMap,
     mergeIndependentStudentVersions,
-    measureJsonBytes
+    measureJsonBytes,
+    measurePostgresJsonbTextBytes,
+    normalizeRpcError,
+    isPermanentSyncRejection
   });
 });

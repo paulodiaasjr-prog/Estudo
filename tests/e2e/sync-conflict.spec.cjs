@@ -2599,3 +2599,508 @@ test('R-08 complementar: dados legados sem ID preservam sessão ativa, duas inte
   }
 });
 
+test('R-08 residual (IDs whitespace) e R-13 (rejeição real 22023 do PostgreSQL sem loop de retry + recuperação orientada)', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-08 residual e R-13 (PostgreSQL real) reservada à stack descartável.');
+  const userCase = await createDisposableUser();
+  const tag = randomUUID().slice(0, 8);
+  const titleActiveWs = 'QA-WS-ATIVA-' + tag;
+  const titleIntWs1 = 'QA-WS-INT1-' + tag;
+  const titleIntWs2 = 'QA-WS-INT2-' + tag;
+  const titleIntCollision = 'QA-WS-COLL-' + tag;
+  const titleIntValid = 'QA-WS-VALID-' + tag;
+  const titleBigInt = 'QA-R13-BIG-' + tag;
+  const titleKeepEvt = 'QA-R13-KEEP-' + tag;
+  const todayKey = new Date().toISOString().slice(0, 10);
+
+  const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+  const anonMatch = cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/);
+  const anonKey = process.env.QA_ANON_KEY || (anonMatch && anonMatch[1]) || '';
+  check(anonKey, 'QA_ANON_KEY ausente');
+
+  const tokRes = await fetch('http://127.0.0.1:54321/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: userCase.email, password: userCase.password })
+  });
+  const tokBody = await tokRes.json();
+  check(tokRes.ok && tokBody?.access_token, 'Falha ao obter token sintético para R-08/R-13');
+  const authHeaders = {
+    apikey: anonKey,
+    Authorization: 'Bearer ' + tokBody.access_token,
+    'Content-Type': 'application/json'
+  };
+
+  const makeQ = (suffix) => ({
+    id: 'qa-r13-q-' + suffix,
+    origin: 'Material QA R13',
+    topico: 'Direito Administrativo',
+    dificuldade: 'Intermediária',
+    enunciado: 'Questão sintética ' + suffix,
+    alternativas: { A: 'Opção A', B: 'Opção B', C: 'Opção C', D: 'Opção D', E: 'Opção E' },
+    gabarito: 'A',
+    pegadinha_fgv: '',
+    comentario: 'Explicação sintética ' + suffix
+  });
+  const makeExam = (id, title, suffix, extra = {}) => ({
+    id,
+    title,
+    mode: 'estudo',
+    timerType: 'up',
+    countdownSec: 3600,
+    hideDifficulty: false,
+    questions: [makeQ(suffix)],
+    currentIndex: 0,
+    answers: { 0: 'A' },
+    confirmed: {},
+    eliminated: {},
+    flagged: {},
+    certainty: {},
+    notes: {},
+    errorCauses: {},
+    timePerQ: {},
+    elapsedSec: 30,
+    startedAt: '2026-12-20T10:00:00.000Z',
+    finishedAt: null,
+    ...extra
+  });
+
+  // Fase A (R-08 residual): semeia estado na rev 1 com IDs compostos apenas por espaços em branco + colisão de prefixo + ID válido.
+  const wsSeed = {
+    history: [makeExam('  ', 'QA-WS-HIST-' + tag, 'h1', { finishedAt: '2026-12-20T10:15:00.000Z' })],
+    activeExam: makeExam('   ', titleActiveWs, 'act'),
+    activeExams: [
+      makeExam('   ', titleIntWs1, 'i1'),
+      makeExam('\t\n ', titleIntWs2, 'i2'),
+      makeExam('legacy_interrupted_0', titleIntCollision, 'i3'),
+      makeExam('sim-valid-' + tag, titleIntValid, 'i4')
+    ],
+    studyEvents: [{ id: '   ', title: 'QA-WS-EVT-' + tag, date: todayKey, type: 'goal', completed: false, notes: '' }],
+    theme: 'dark',
+    uiThemeVersion: 2,
+    updatedAt: 1700000001000,
+    srs: {},
+    srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
+    bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
+  };
+  const seedRes = await fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ p_data: wsSeed, p_expected_revision: 0 })
+  });
+  const seedRow = (await seedRes.json())?.[0];
+  check(seedRes.ok && seedRow?.ok === true && Number(seedRow.revision) === 1, 'Falha ao semear fixture R-08 whitespace');
+
+  const a = await browser.newPage();
+  const file = (value) => ({ name: 'qa-r13-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
+  let saveCalls = 0;
+  let watchSaves = false;
+  a.on('request', (req) => {
+    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+  });
+  try {
+    await login(a, userCase);
+    const cacheWs = await cacheFor(a, userCase.id);
+    check(cacheWs.revision === 1 && cacheWs.data.activeExams.length === 4,
+      'IDs whitespace perderam sessões interrompidas na hidratação: ' + cacheWs.data.activeExams.length);
+    const wsIds = [
+      cacheWs.data.activeExam.id,
+      ...cacheWs.data.activeExams.map((x) => x.id),
+      ...cacheWs.data.history.map((x) => x.id),
+      ...cacheWs.data.studyEvents.map((x) => x.id)
+    ];
+    check(wsIds.every((id) => typeof id === 'string' && id.trim().length > 0) && new Set(wsIds).size === wsIds.length,
+      'IDs whitespace reparados colidiram ou ficaram vazios: ' + JSON.stringify(wsIds));
+    check(cacheWs.data.activeExams.some((x) => x.id === 'legacy_interrupted_0' && x.title === titleIntCollision) &&
+      cacheWs.data.activeExams.some((x) => x.id === 'sim-valid-' + tag && x.title === titleIntValid),
+      'IDs válidos pré-existentes foram alterados indevidamente');
+    await view(a, 'solve');
+    await expect(a.locator('[data-resume-saved-exam]')).toHaveCount(4);
+
+    // Recarregamento sem escrita mantém os mesmos IDs determinísticos
+    await observe(a, 'estudo_student_states', () => a.reload());
+    await synced(a);
+    const cacheWsReload = await cacheFor(a, userCase.id);
+    const wsIdsReload = [
+      cacheWsReload.data.activeExam.id,
+      ...cacheWsReload.data.activeExams.map((x) => x.id),
+      ...cacheWsReload.data.history.map((x) => x.id),
+      ...cacheWsReload.data.studyEvents.map((x) => x.id)
+    ];
+    check(equal(wsIdsReload, wsIds), 'IDs whitespace reparados não foram estáveis no reload');
+
+    // Fase B (R-13): rejeição REAL pelo PostgreSQL (SQLSTATE 22023) de payload compacto pequeno (~420 KiB)
+    // cuja representação jsonb::text no PostgreSQL ultrapassa 8 MiB (30.000 entradas numéricas 1e300 em timePerQ).
+    const hugeTimePerQ = {};
+    for (let i = 0; i < 30000; i++) hugeTimePerQ[String(i)] = 1e300;
+    const r13Backup = {
+      schemaVersion: 1,
+      history: [],
+      activeExam: null,
+      activeExams: [makeExam('int-r13-big', titleBigInt, 'big', { timePerQ: hugeTimePerQ })],
+      studyEvents: [{ id: 'evt-r13-keep', title: titleKeepEvt, date: todayKey, type: 'goal', completed: false, notes: '', createdAt: 1700000002000 }],
+      theme: 'dark',
+      uiThemeVersion: 2,
+      updatedAt: 1700000002000,
+      srs: {},
+      srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
+      bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
+    };
+
+    await view(a, 'backup');
+    saveCalls = 0;
+    watchSaves = true;
+    const pgRejectPromise = a.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/rest/v1/rpc/save_estudo_state' && r.request().method() === 'POST',
+      { timeout: 40000 }
+    );
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator('#btnImportBackupReplace').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file(r13Backup));
+
+    const pgRejectRes = await pgRejectPromise;
+    const pgRejectBody = await pgRejectRes.json().catch(() => null);
+    check(pgRejectRes.status() === 400 && pgRejectBody?.code === '22023',
+      'Esperava rejeição REAL do PostgreSQL (HTTP 400 / SQLSTATE 22023), obteve status=' + pgRejectRes.status() + ' body=' + JSON.stringify(pgRejectBody));
+
+    // Valida UI orientada, preservação integral do cache/intenção e ausência de retentativas automáticas em loop!
+    await expect(a.locator('#syncStatus')).toContainText(/Limite de 8 MiB no servidor/i, { timeout: 15000 });
+    await expect(a.locator('#toast')).toContainText(/8 MiB/i);
+    const cacheRejected = await cacheFor(a, userCase.id);
+    check(cacheRejected?.pending === true &&
+      cacheRejected?.manualSyncIntent === 'replace' &&
+      cacheRejected?.data?.studyEvents?.some((e) => e.title === titleKeepEvt) &&
+      cacheRejected?.data?.activeExams?.some((x) => x.id === 'int-r13-big'),
+      'Dados locais ou intenção manual foram perdidos após rejeição 22023');
+
+    // Dispara online, visibilitychange e pagehide -> ZERO novas tentativas automáticas para o mesmo snapshot!
+    await a.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+    await a.waitForTimeout(1500);
+    check(saveCalls === 1, 'Rejeição permanente 22023 disparou retentativa automática indevida: saveCalls=' + saveCalls);
+    await expect(a.locator('#syncStatus')).toContainText(/Limite de 8 MiB no servidor/i);
+    watchSaves = false;
+
+    // Recuperação orientada pelo estudante: remove a sessão interrompida excessiva na UI -> sync retoma e converge na rev 2!
+    await view(a, 'solve');
+    await expect(a.locator('[data-delete-saved-exam="int-r13-big"]')).toBeVisible();
+    await a.locator('[data-delete-saved-exam="int-r13-big"]').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await observe(a, 'rpc/save_estudo_state', () => a.locator('#btnConfirmOk').click());
+    await synced(a);
+
+    const recovered = await reload(a, userCase.id);
+    check(recovered.revision === 2 &&
+      recovered.data.activeExams.length === 0 &&
+      recovered.data.studyEvents.some((e) => e.title === titleKeepEvt),
+      'Recuperação após redução do volume de dados não convergiu na rev 2');
+    console.log('R-08 residual (whitespace) + R-13 (rejeição real PostgreSQL 22023 sem retry infinito + recuperação) QA validados; revisão', recovered.revision);
+  } finally {
+    await a.context().close();
+  }
+});
+
+test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem), HTTP 413 vs 502 incerto, exportação direta, reorganização controlada, reload, revisão concorrente e convergência', async ({browser}) => {
+  test.skip(!localQA, 'Homologação R-13 em conflito e HTTP 413 reservada à stack descartável.');
+  const userCase = await createDisposableUser();
+  const tag = randomUUID().slice(0, 8);
+  const markerInit = 'QA-R13C-INIT-' + tag;
+  const marker413 = 'QA-R13C-413-' + tag;
+  const markerCloudRev3 = 'QA-R13C-CLOUD3-' + tag;
+  const markerCloudRev4 = 'QA-R13C-CLOUD4-' + tag;
+  const markerLocalKeep = 'QA-R13C-LOCAL-' + tag;
+  const titleBigInt = 'QA-R13C-BIG-' + tag;
+  const todayKey = new Date().toISOString().slice(0, 10);
+
+  const makeQ = (suffix) => ({
+    id: 'qa-r13c-q-' + suffix,
+    origin: 'Material QA R13C',
+    topico: 'Psicologia Clínica',
+    dificuldade: 'Intermediária',
+    enunciado: 'Questão sintética conflito ' + suffix,
+    alternativas: { A: 'Opção A', B: 'Opção B', C: 'Opção C', D: 'Opção D', E: 'Opção E' },
+    gabarito: 'A',
+    pegadinha_fgv: '',
+    comentario: 'Comentário sintético ' + suffix
+  });
+  const hugeTimePerQ = {};
+  for (let i = 0; i < 30000; i++) hugeTimePerQ[String(i)] = 1e300;
+  const r13BigBackup = {
+    schemaVersion: 1,
+    history: [],
+    activeExam: null,
+    activeExams: [{
+      id: 'int-r13-big',
+      title: titleBigInt,
+      mode: 'estudo',
+      timerType: 'up',
+      countdownSec: 3600,
+      hideDifficulty: false,
+      questions: [makeQ('big')],
+      currentIndex: 0,
+      answers: { 0: 'A' },
+      confirmed: {},
+      eliminated: {},
+      flagged: {},
+      certainty: {},
+      notes: {},
+      errorCauses: {},
+      timePerQ: hugeTimePerQ,
+      elapsedSec: 45,
+      startedAt: '2026-12-20T10:00:00.000Z',
+      finishedAt: null
+    }],
+    studyEvents: [{ id: 'evt-r13c-local', title: markerLocalKeep, date: todayKey, type: 'goal', completed: false, notes: '', createdAt: 1700000010000 }],
+    theme: 'dark',
+    uiThemeVersion: 2,
+    updatedAt: 1700000010000,
+    srs: {},
+    srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
+    bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
+  };
+  const file = (value) => ({ name: 'qa-r13c-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
+
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  let saveCalls = 0;
+  let watchSaves = false;
+  a.on('request', (req) => {
+    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+  });
+
+  try {
+    await login(a, userCase);
+    await login(b, userCase);
+
+    // Base rev 1
+    await view(a, 'plan');
+    await observe(a, 'rpc/save_estudo_state', () => add(a, markerInit));
+    await synced(a);
+    check((await cacheFor(a, userCase.id)).revision === 1, 'Base rev 1 esperada');
+
+    // Fase A1: HTTP 413 na fronteira real do SDK @supabase/supabase-js@2 (body texto simples sem JSON/code nem "payload too large")
+    let intercept413Save = true;
+    await a.route('**/rest/v1/rpc/save_estudo_state', async (route) => {
+      if (intercept413Save && route.request().method() === 'POST') {
+        intercept413Save = false;
+        await route.fulfill({ status: 413, contentType: 'text/plain', body: 'Entity rejected by gateway' });
+        return;
+      }
+      await route.continue();
+    });
+    saveCalls = 0;
+    watchSaves = true;
+    await add(a, marker413);
+    await expect(a.locator('#syncStatus')).toContainText(/Limite de 8 MiB no servidor/i, { timeout: 15000 });
+    await a.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+    await a.waitForTimeout(1200);
+    check(saveCalls === 1, 'HTTP 413 no SDK real disparou retentativa automática indevida: saveCalls=' + saveCalls);
+    watchSaves = false;
+    await a.unroute('**/rest/v1/rpc/save_estudo_state');
+
+    // Retentativa manual explícita pelo clique em #syncStatus (sem rota 413) converge para rev 2
+    await observe(a, 'rpc/save_estudo_state', () => a.locator('#syncStatus').click());
+    await synced(a);
+    check((await cacheFor(a, userCase.id)).revision === 2, 'Recuperação após HTTP 413 não convergiu na rev 2');
+
+    // Fase A2: Tab A aplica backup com expansão numérica (1e300 x 30k -> PostgreSQL 22023);
+    // Tab B avança concorrentemente para rev 3; Tab A recarrega e entra em conflito real com snapshot > 8 MiB.
+    await view(a, 'backup');
+    const pgRejectSavePromise = a.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/rest/v1/rpc/save_estudo_state' && r.request().method() === 'POST',
+      { timeout: 40000 }
+    );
+    const chooser = a.waitForEvent('filechooser');
+    await a.locator('#btnImportBackupReplace').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await (await chooser).setFiles(file(r13BigBackup));
+    const pgRejectSave = await pgRejectSavePromise;
+    const pgRejectSaveBody = await pgRejectSave.json().catch(() => null);
+    check(pgRejectSave.status() === 400 && pgRejectSaveBody?.code === '22023', 'Esperava 22023 no save inicial do backup gigante');
+    await expect(a.locator('#syncStatus')).toContainText(/Limite de 8 MiB no servidor/i, { timeout: 15000 });
+
+    // Tab B sincroniza rev 2 e avança para rev 3
+    await reload(b, userCase.id);
+    await view(b, 'plan');
+    await observe(b, 'rpc/save_estudo_state', () => add(b, markerCloudRev3));
+    await synced(b);
+    check((await cacheFor(b, userCase.id)).revision === 3, 'Tab B não atingiu rev 3');
+
+    // Tab A recarrega -> entra em conflito (local rev 2 vs remote rev 3, manualOnly=true, manualSyncIntent='replace')
+    await a.reload();
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 25000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+
+    // Primeiro valida HTTP 413 na fronteira real do SDK durante resolve_estudo_sync_conflict_v2
+    let intercept413Resolve = true;
+    await a.route('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2', async (route) => {
+      if (intercept413Resolve && route.request().method() === 'POST') {
+        intercept413Resolve = false;
+        await route.fulfill({ status: 413, contentType: 'text/plain', body: 'Entity rejected by gateway' });
+        return;
+      }
+      await route.continue();
+    });
+    await a.locator('#btnKeepLocalVersion').click();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled({ timeout: 15000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeDisabled();
+    await expect(a.locator('#btnReorganizeConflictData')).toBeVisible();
+    await expect(a.locator('#btnExportConflictBackup')).toBeVisible();
+    await expect(a.locator('#btnRetrySyncConflict')).toBeHidden();
+    await a.unroute('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2');
+
+    // Recarrega para exercitar rejeição REAL do PostgreSQL (SQLSTATE 22023) ao escolher "Manter versão da nuvem"!
+    await a.reload();
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 25000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    const pgRejectCloudPromise = a.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/rest/v1/rpc/resolve_estudo_sync_conflict_v2' && r.request().method() === 'POST',
+      { timeout: 40000 }
+    );
+    await a.locator('#btnUseCloudVersion').click();
+    const pgRejectCloud = await pgRejectCloudPromise;
+    const pgRejectCloudBody = await pgRejectCloud.json().catch(() => null);
+    check(pgRejectCloud.status() === 400 && pgRejectCloudBody?.code === '22023',
+      'Esperava rejeição REAL 22023 de p_local_data mesmo escolhendo cloud, obteve status=' + pgRejectCloud.status() + ' body=' + JSON.stringify(pgRejectCloudBody));
+
+    // Modal deve bloquear ambas as escolhas, não prometer escolha da nuvem e expor exportação + reorganização
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled({ timeout: 15000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeDisabled();
+    await expect(a.locator('#btnRetrySyncConflict')).toBeHidden();
+    await expect(a.locator('#btnExportConflictBackup')).toBeVisible();
+    await expect(a.locator('#btnReorganizeConflictData')).toBeVisible();
+    await expect(a.locator('#btnReorganizeConflictData')).toBeEnabled();
+
+    // Exportação direta pelo modal gera JSON válido com os dados locais preservados
+    const [download] = await Promise.all([
+      a.waitForEvent('download'),
+      a.locator('#btnExportConflictBackup').click()
+    ]);
+    const downloadPath = await download.path();
+    const exportedJson = JSON.parse(readFileSync(downloadPath, 'utf8'));
+    check(exportedJson.studyEvents?.some((e) => e.title === markerLocalKeep) &&
+      exportedJson.activeExams?.some((x) => x.id === 'int-r13-big'),
+      'Backup exportado diretamente do modal de conflito não preservou o estado local');
+
+    // Fase B: saída controlada para reorganizar dados sem perder o conflito nem a intenção
+    await a.locator('#btnReorganizeConflictData').click();
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    await expect(a.locator('#syncStatus')).toContainText(/Limite de 8 MiB em conflito/i);
+    await expect(a.locator('[data-delete-saved-exam="int-r13-big"]')).toBeVisible();
+    const cacheInReorg = await cacheFor(a, userCase.id);
+    check(cacheInReorg?.pending === true &&
+      cacheInReorg?.manualSyncIntent === 'replace' &&
+      cacheInReorg?.syncConflict?.manualOnly === true &&
+      cacheInReorg?.revision === 2,
+      'Modo de reorganização não preservou conflito/intenção/revisão no cache');
+
+    // Concorrência remota durante reorganização: Tab B avança nuvem para rev 4
+    await view(b, 'plan');
+    await observe(b, 'rpc/save_estudo_state', () => add(b, markerCloudRev4));
+    await synced(b);
+    check((await cacheFor(b, userCase.id)).revision === 4, 'Tab B não atingiu rev 4 concorrente');
+
+    // Tab A exclui a sessão interrompida excessiva na UI -> ZERO save_estudo_state automático (conflito ativo)
+    saveCalls = 0;
+    watchSaves = true;
+    await a.locator('[data-delete-saved-exam="int-r13-big"]').click();
+    await expect(a.locator('#confirmModal')).toBeVisible();
+    await a.locator('#btnConfirmOk').click();
+    await expect(a.locator('[data-delete-saved-exam="int-r13-big"]')).toHaveCount(0);
+    await a.waitForTimeout(800);
+    check(saveCalls === 0, 'Redução durante conflito não pode disparar save_estudo_state automático: saveCalls=' + saveCalls);
+    watchSaves = false;
+    await expect(a.locator('#syncStatus')).toContainText(/Conflito — clique para retomar a escolha/i);
+
+    // Retorno direto pelo clique em #syncStatus busca rev 4 concorrente e reabilita escolhas sem auto-merge
+    await observe(a, 'estudo_student_states', () => a.locator('#syncStatus').click());
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await expect(a.locator('#btnReorganizeConflictData')).toBeHidden();
+    const cacheAfterDirectResume = await cacheFor(a, userCase.id);
+    check(cacheAfterDirectResume?.syncConflict?.remoteRevision === 4 &&
+      cacheAfterDirectResume?.manualSyncIntent === 'replace' &&
+      cacheAfterDirectResume?.syncConflict?.manualOnly === true,
+      'Clique em #syncStatus não atualizou remoteRevision=4 nem preservou manualSyncIntent/manualOnly');
+
+    // Recarrega após reduzir -> nova consulta mantém rev 4 concorrente e escolhas habilitadas sem auto-merge
+    await a.reload();
+    await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 25000 });
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+    await expect(a.locator('#btnReorganizeConflictData')).toBeHidden();
+    const cacheAfterReduceReload = await cacheFor(a, userCase.id);
+    check(cacheAfterReduceReload?.syncConflict?.remoteRevision === 4 &&
+      cacheAfterReduceReload?.manualSyncIntent === 'replace' &&
+      cacheAfterReduceReload?.syncConflict?.manualOnly === true,
+      'Reload após redução não atualizou remoteRevision=4 nem preservou manualSyncIntent/manualOnly');
+
+    // Contraste obrigatório: HTTP 502 na resolução É INCERTO (não rejeição permanente)
+    let intercept502Resolve = true;
+    await a.route('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2', async (route) => {
+      if (intercept502Resolve && route.request().method() === 'POST') {
+        intercept502Resolve = false;
+        await route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad Gateway' });
+        return;
+      }
+      await route.continue();
+    });
+    await a.locator('#btnKeepLocalVersion').click();
+    await expect(a.locator('#btnKeepLocalVersion')).toBeDisabled({ timeout: 15000 });
+    await expect(a.locator('#btnRetrySyncConflict')).toBeVisible();
+    await expect(a.locator('#btnRetrySyncConflict')).toBeEnabled();
+    await expect(a.locator('#btnReorganizeConflictData')).toBeHidden();
+    await a.unroute('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2');
+
+    // Nova consulta via #btnRetrySyncConflict reabilita escolhas contra rev 4
+    await observe(a, 'estudo_student_states', () => a.locator('#btnRetrySyncConflict').click());
+    await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled({ timeout: 15000 });
+    await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
+
+    // Escolha explícita final -> resolve_estudo_sync_conflict_v2 converge na rev 5 preservando histórico de versões!
+    const resolvedRes = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+    check(resolvedRes.rows[0]?.ok === true && Number(resolvedRes.rows[0]?.revision) === 5,
+      'Resolução após redução não convergiu na rev 5: ' + JSON.stringify(resolvedRes.rows));
+    await synced(a);
+
+    const finalA = await reload(a, userCase.id);
+    const finalB = await reload(b, userCase.id);
+    check(finalA.revision === 5 && finalB.revision === 5 &&
+      !finalA.pending && !finalA.manualSyncIntent &&
+      finalA.data.activeExams.length === 0 &&
+      finalA.data.studyEvents.some((e) => e.title === markerLocalKeep) &&
+      finalB.data.studyEvents.some((e) => e.title === markerLocalKeep),
+      'Convergência final na rev 5 falhou entre A e B');
+
+    // Confirma que ambas as versões originais (cloud rev 4 e device rev 2) foram preservadas no Histórico de versões
+    await view(a, 'backup');
+    await a.locator('#btnRefreshVersionHistory').click();
+    await expect(a.locator('#savedVersionList [data-restore-version]').first()).toBeVisible({ timeout: 15000 });
+    const versionCount = await a.locator('#savedVersionList [data-restore-version]').count();
+    check(versionCount >= 2, 'Histórico de versões deveria preservar cloud e device, count=' + versionCount);
+    console.log('R-13 conflito + HTTP 413 vs 502 + exportação + reorganização + rev concorrente 4 -> 5 QA validados; versões preservadas:', versionCount);
+  } finally {
+    try {
+      await a.context().close();
+    } finally {
+      await b.context().close();
+    }
+  }
+});
+
+
+

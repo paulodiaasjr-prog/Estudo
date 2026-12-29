@@ -1,6 +1,7 @@
 const { chromium } = require('@playwright/test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const syncCore = require('../../public/sync-core.js');
 
 const api = 'http://127.0.0.1:54321';
 const app = 'http://127.0.0.1:4173';
@@ -50,7 +51,17 @@ async function main(){
   check(!(await req('/rest/v1/estudo_student_states','POST',{user_id:a,data:{}},at)).ok,'INSERT direto permitido');
   check((await save(at,state(),0)).body?.[0]?.stale,'revisão antiga aceita');
   const tooBig=await save(at,{oversize:'x'.repeat(8388608)},1);
-  check(!tooBig.ok,'payload excessivo aceito');
+  check(!tooBig.ok && tooBig.body?.code==='22023','payload excessivo aceito ou sem SQLSTATE 22023');
+  // Experimento R-13 no PostgreSQL real: JSON compacto <= 8 MiB que ultrapassa 8 MiB em jsonb::text
+  const gapMap={};
+  for(let i=0;i<620000;i++) gapMap['k'+i]=1;
+  const compactBytes=syncCore.measureJsonBytes(gapMap);
+  const jsonbBytes=syncCore.measurePostgresJsonbTextBytes(gapMap);
+  check(compactBytes<=8388608 && jsonbBytes>8388608,'fixture experimental R-13 fora da faixa compacto<=8MiB e jsonb>8MiB');
+  const jsonbGap=await save(at,gapMap,1);
+  check(!jsonbGap.ok && jsonbGap.status===400 && jsonbGap.body?.code==='22023',
+    'PostgreSQL deveria rejeitar jsonb::text > 8 MiB com HTTP 400 / SQLSTATE 22023 (status='+jsonbGap.status+', code='+jsonbGap.body?.code+')');
+  console.log('PASS experimento R-13 (PostgreSQL real): compacto='+compactBytes+'B <= 8MiB, jsonb::text='+jsonbBytes+'B > 8MiB -> rejeitado HTTP '+jsonbGap.status+' SQLSTATE '+jsonbGap.body.code);
   const resolved=await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v2','POST',{p_choice:'device',p_local_data:state(),p_final_data:null,p_expected_remote_revision:1,p_local_revision:1},at);
   check(resolved.body?.[0]?.ok,'conflito nativo A');
   const own=await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60},at);
