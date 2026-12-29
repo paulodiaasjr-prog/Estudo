@@ -1,7 +1,9 @@
 name: ESTUDO — Backup e Restauração QA (S2)
 on:
   push:
-    branches: ['qa/etapa-5.3-supabase']
+    branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s2-backup-restore']
+  pull_request:
+    branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s1-supabase-hardening']
   workflow_dispatch:
 permissions:
   contents: read
