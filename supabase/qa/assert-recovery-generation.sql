@@ -15,8 +15,8 @@ declare
   v_ver_id uuid;
   v_failed boolean := false;
 begin
-  insert into auth.users(id, email) values (v_user_a, 's2c-a@example.test') on conflict (id) do nothing;
-  insert into auth.users(id, email) values (v_user_b, 's2c-b@example.test') on conflict (id) do nothing;
+  insert into auth.users(id) values (v_user_a) on conflict (id) do nothing;
+  insert into auth.users(id) values (v_user_b) on conflict (id) do nothing;
 
   select recovery_generation into strict v_gen_1 from public.estudo_recovery_state where id = 1;
 

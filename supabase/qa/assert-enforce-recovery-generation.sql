@@ -10,7 +10,7 @@ declare
   v_gen uuid;
   v_res record;
 begin
-  insert into auth.users(id, email) values (v_user, 's2c-enforce@example.test') on conflict (id) do nothing;
+  insert into auth.users(id) values (v_user) on conflict (id) do nothing;
   select recovery_generation into strict v_gen from public.estudo_recovery_state where id = 1;
 
   perform set_config('request.jwt.claim.sub', v_user::text, true);
