@@ -1,0 +1,66 @@
+name: ESTUDO — Supabase descartável
+on:
+  push:
+    branches: ['qa/etapa-5.3-supabase']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable-qa-only
+          POSTGRES_DB: estudo_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: disposable-qa-only
+      PGDATABASE: estudo_qa
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Bootstrap e migrations históricas
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/auth-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/bootstrap/00-initial.sql
+          for f in supabase/migrations/*.sql; do psql -X -v ON_ERROR_STOP=1 -f "$f"; done
+      - name: Comparar funções com referência remota
+        run: |
+          set -euo pipefail
+          diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-functions.sql)"
+          if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
+          diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-columns.sql)"
+          if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
+      - name: Isolamento e reprodução da lacuna
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-direct-write.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
+      - name: Correção candidata e regressões
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+      - name: Reversão controlada e reaplicação descartável
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-state-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-direct-write.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-only.sql

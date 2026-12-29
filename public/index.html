@@ -1524,7 +1524,9 @@
   @media (max-width:820px) {
     .app-sidebar { position:sticky; inset:auto; width:100%; height:auto; padding:12px 14px 10px; border-right:0; border-bottom:1px solid #252b2d; overflow:visible; }
     .app-sidebar .brand { margin:0 3px 11px; padding:0; }
-    .sidebar-label,.sidebar-note,.sidebar-spacer,.profile { display:none; }
+    .sidebar-label,.sidebar-note,.sidebar-spacer { display:none; }
+    .app-sidebar .profile { display:flex; padding:8px 4px 0; min-width:0; }
+    .app-sidebar .profile-signout { min-height:44px; min-width:44px; }
     #mainNav.nav-tabs,.app-sidebar .nav-tabs { display:flex; flex-direction:row; gap:5px; overflow-x:auto; padding:1px 0 4px; scrollbar-width:thin; }
     .app-sidebar .nav-btn { width:auto; min-width:max-content; min-height:37px; padding:7px 10px; gap:7px; font-size:11px; }
     .app-sidebar .nav-icon,.app-sidebar .nav-icon svg { width:15px; height:15px; }
@@ -2193,7 +2195,7 @@
       <p class="auth-copy" id="authDescription">Acesse seu espaço de estudos. Seu histórico e suas revisões acompanham sua conta em todos os dispositivos.</p>
       <form id="authForm">
         <div class="form-group"><label class="form-label" for="authEmail">E-mail</label><input id="authEmail" class="input" type="email" autocomplete="email" required placeholder="voce@exemplo.com" /></div>
-        <div class="form-group"><label class="form-label" for="authPassword">Senha</label><input id="authPassword" class="input" type="password" autocomplete="current-password" minlength="8" required placeholder="Pelo menos 8 caracteres" /></div>
+        <div class="form-group"><label class="form-label" for="authPassword">Senha</label><input id="authPassword" class="input" type="password" autocomplete="current-password" required placeholder="Sua senha" /></div>
         <button id="authSubmit" class="btn btn-primary" type="submit">Entrar</button>
       </form>
       <div class="auth-secondary"><button id="authModeToggle" class="auth-link" type="button">Criar uma conta</button><button id="authForgot" class="auth-link" type="button">Esqueci minha senha</button></div>
@@ -2693,7 +2695,7 @@
 
       <div class="card">
         <div class="card-title"><span>Zona de perigo</span></div>
-        <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Apaga o histórico, a sessão em andamento, as revisões, o calendário e as preferências desta conta. A biblioteca compartilhada não será alterada.</p>
+        <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Apaga o histórico, as sessões em andamento, as revisões, o calendário e os registros pessoais de estudo desta conta. O tema, a configuração do SRS e a biblioteca compartilhada serão preservados.</p>
         <button class="btn btn-danger btn-sm" id="btnWipeAll">Apagar Todos os Dados</button>
       </div>
     </section>
@@ -2826,7 +2828,11 @@
       </div>
       <div id="syncConflictOfflineNotice" class="sync-conflict-offline hidden" role="status" aria-live="polite">
         <span id="syncConflictOfflineText">Reconecte à Internet para consultar a versão atual e resolver o conflito com segurança.</span>
-        <button class="btn btn-sm" id="btnRetrySyncConflict" type="button">Tentar novamente</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" id="btnRetrySyncConflict" type="button">Tentar novamente</button>
+          <button class="btn btn-sm" id="btnExportConflictBackup" type="button">Exportar backup local</button>
+          <button class="btn btn-sm btn-primary hidden" id="btnReorganizeConflictData" type="button">Reduzir dados neste dispositivo</button>
+        </div>
       </div>
       <p class="sync-conflict-footnote">As duas versões ficarão disponíveis em Backup e dados → Histórico de versões por até 30 dias. Nenhum arquivo precisa ser baixado.</p>
     </div>
@@ -2861,12 +2867,17 @@
     let activeUser = null;
     let userStorageKey = null;
     let isAdmin = false;
+    let adminStatusConfirmed = false;
     let stateRevision = 0;
+    let confirmedMergeBase = null;
     let authMode = 'login';
     let authGeneration = 0;
     let authQueue = Promise.resolve();
+    let authPendingCount = 0;
     let hydratedUserId = null;
     let libraryCacheKey = 'estudo_library_cache_v1';
+    const MAX_LIBRARY_CACHE_BYTES = 2 * 1024 * 1024;
+    let libraryLoaded = false;
 
     const $ = (id) => document.getElementById(id);
     const LETTERS = ['A', 'B', 'C', 'D', 'E'];
@@ -2897,6 +2908,10 @@
     let cloudReady = false;        // só salva depois de carregar o estado da conta
     let cloudStale = false;        // existe uma revisão remota concorrente
     let pendingSyncConflict = null; // preserva o snapshot remoto e a revisão para escolha explícita
+    let restoreOperation = null;
+    let conflictResolutionOperation = null;
+    let pendingManualSyncIntent = null; // 'replace' | 'wipe' — exige escolha explícita em conflito/incerteza
+    let versionHistoryRequest = 0;
     let saveInFlight = false;
     let saveInFlightPromise = null;
     let saveQueued = false;
@@ -3045,10 +3060,13 @@
     }
 
     function formatDate(iso) {
+      if (iso == null || (typeof iso === 'string' && !iso.trim())) return '—';
       try {
-        return new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const date = new Date(iso);
+        if (!Number.isFinite(date.getTime())) return '—';
+        return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
       } catch {
-        return iso || '';
+        return '—';
       }
     }
 
@@ -3127,15 +3145,17 @@
 
     const PLACEHOLDER_Q = {
       enunciado: '(questão inválida no backup)', topico: 'Geral', dificuldade: 'Intermediária',
-      alternativas: { A: '—', B: '—', C: '—', D: '—', E: '—' }, gabarito: 'A', pegadinha_fgv: '', comentario: ''
+      alternativas: { A: '—', B: '—', C: '—', D: '—', E: '—' }, gabarito: 'A', pegadinha_fgv: '', comentario: 'Sem comentário registrado.'
     };
 
     function ensureRecordSchema(rec) {
       if (!rec || typeof rec !== 'object') return rec;
+      const options = arguments[1];
+      const deterministic = Boolean(options && options.deterministic);
       // Mantém os índices (respostas são indexadas por posição): questão inválida vira placeholder, nunca é removida
       const qs = Array.isArray(rec.questions) ? rec.questions.map((q) => sanitizeQuestion(q) || { ...PLACEHOLDER_Q }) : [];
       return {
-        id: rec.id || ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+        id: rec.id != null && String(rec.id).trim() ? String(rec.id) : (deterministic ? '' : ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6))),
         title: rec.title || 'Simulado FGV',
         mode: rec.mode === 'prova' ? 'prova' : 'estudo',
         timerType: rec.timerType === 'down' ? 'down' : 'up',
@@ -3143,7 +3163,7 @@
         hideDifficulty: Boolean(rec.hideDifficulty),
         questions: qs,
         currentIndex: Math.min(Math.max(0, Number(rec.currentIndex) || 0), Math.max(0, qs.length - 1)),
-        answers: rec.answers && typeof rec.answers === 'object' ? rec.answers : {},
+        answers: Object.fromEntries(Object.entries(rec.answers && typeof rec.answers === 'object' ? rec.answers : {}).filter(([key, value]) => /^(0|[1-9]\d*)$/.test(key) && Number(key) < qs.length && LETTERS.includes(value))),
         confirmed: rec.confirmed && typeof rec.confirmed === 'object' ? rec.confirmed : {},
         eliminated: rec.eliminated && typeof rec.eliminated === 'object' ? rec.eliminated : {},
         flagged: rec.flagged && typeof rec.flagged === 'object' ? rec.flagged : {},
@@ -3152,13 +3172,17 @@
         errorCauses: rec.errorCauses && typeof rec.errorCauses === 'object' ? rec.errorCauses : {},
         timePerQ: rec.timePerQ && typeof rec.timePerQ === 'object' ? rec.timePerQ : {},
         elapsedSec: Number(rec.elapsedSec) || 0,
-        startedAt: rec.startedAt || new Date().toISOString(),
+        startedAt: rec.startedAt || (deterministic ? null : new Date().toISOString()),
         finishedAt: rec.finishedAt || null
       };
     }
 
-    function normalizeBankStudyState(value) {
+    function normalizeBankStudyState(value, options = {}) {
+      const deterministic = Boolean(options && options.deterministic);
       const source = value && typeof value === 'object' ? value : {};
+      const setOwn = (target, key, val) => Object.defineProperty(target, key, {
+        value: val, enumerable: true, configurable: true, writable: true
+      });
       const cleanMap = (map, kind) => {
         const out = {};
         if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
@@ -3166,9 +3190,11 @@
           if (!key || key.length > 240) return;
           if (kind === 'consulted') {
             const count = Math.max(1, Math.min(100000, Number(item && item.count) || 1));
-            out[key] = { count, lastConsultedAt: Number(item && item.lastConsultedAt) || Date.now() };
+            const fallbackTs = deterministic ? 0 : Date.now();
+            setOwn(out, key, { count, lastConsultedAt: Number(item && item.lastConsultedAt) || fallbackTs });
           } else if (item) {
-            out[key] = { updatedAt: Number(item && item.updatedAt) || Date.now() };
+            const fallbackTs = deterministic ? 0 : Date.now();
+            setOwn(out, key, { updatedAt: Number(item && item.updatedAt) || fallbackTs });
           }
         });
         return out;
@@ -3184,17 +3210,38 @@
             if (!key || key.length > 240 || !item || typeof item !== 'object') return;
             const archivedAt = Number(item.archivedAt) || 0;
             const lastReviewedAt = Number(item.lastReviewedAt) || Number(item.updatedAt) || archivedAt;
-            if (lastReviewedAt > 0) out[key] = {
+            if (lastReviewedAt > 0) setOwn(out, key, {
               archivedAt,
               lastReviewedAt,
               updatedAt: Number(item.updatedAt) || lastReviewedAt,
               archived: item.archived !== false,
               reason: item.reason === 'corrected' || item.reason === 'restored' ? item.reason : 'manual'
-            };
+            });
           });
           return out;
         })()
       };
+    }
+
+    // A importação não deve reverter registros mais recentes nem somar contagens de backups repetidos.
+    function mergeBackupBankStudy(current, incoming) {
+      const result = {};
+      for (const kind of ['favorites', 'review', 'consulted', 'errorArchive']) {
+        const merged = { ...current[kind] };
+        for (const [key, item] of Object.entries(incoming[kind] || {})) {
+          if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
+          const previous = Object.hasOwn(merged, key) ? merged[key] : null;
+          const field = kind === 'consulted' ? 'lastConsultedAt' : 'updatedAt';
+          if (kind === 'consulted' && previous) {
+            merged[key] = {
+              count: Math.max(Number(previous.count) || 0, Number(item.count) || 0),
+              lastConsultedAt: Math.max(Number(previous.lastConsultedAt) || 0, Number(item.lastConsultedAt) || 0)
+            };
+          } else if (!previous || Number(item[field]) > Number(previous[field])) merged[key] = item;
+        }
+        result[kind] = merged;
+      }
+      return result;
     }
 
     function bankStudyQuestionKey(q) {
@@ -3245,62 +3292,323 @@
       persistDb();
     }
 
-    function applyLoadedDb(parsed) {
-      if (!parsed || typeof parsed !== 'object') return;
-      const sharedBank = Array.isArray(db.bank) ? db.bank : [];
-      db.history = Array.isArray(parsed.history)
-        ? parsed.history.filter((h) => h && typeof h === 'object').map(ensureRecordSchema)
+    function buildLoadedStudentDb(parsed, sharedBank, options = {}) {
+      const deterministic = Boolean(options && options.deterministic);
+      // A base 3-way conserva IDs ausentes como ambiguidade. Na hidratação
+      // para uso da conta, cada registro legado precisa de identidade própria:
+      // caso contrário, activeExams sem ID colidem com activeExam e desaparecem.
+      const repairMissingIds = Boolean(options?.repairMissingIds);
+      const hasValidId = (id) => id != null && String(id).trim().length > 0;
+      const usedIds = new Set();
+      if (repairMissingIds) {
+        for (const value of [
+          ...(Array.isArray(parsed.history) ? parsed.history : []),
+          parsed.activeExam,
+          ...(Array.isArray(parsed.activeExams) ? parsed.activeExams : []),
+          ...(Array.isArray(parsed.studyEvents) ? parsed.studyEvents : [])
+        ]) {
+          if (hasValidId(value?.id)) usedIds.add(String(value.id));
+        }
+      }
+      const withLocalId = (record, kind, index) => {
+        if (!repairMissingIds || !record || typeof record !== 'object' || hasValidId(record.id)) return record;
+        const prefix = 'legacy_' + kind + '_' + index;
+        let id = prefix, suffix = 0;
+        while (usedIds.has(id)) id = prefix + '_' + (++suffix);
+        usedIds.add(id);
+        return { ...record, id };
+      };
+      const loaded = {};
+      loaded.history = Array.isArray(parsed.history)
+        ? parsed.history.filter((h) => h && typeof h === 'object').map((h, i) => ensureRecordSchema(withLocalId(h, 'history', i), { deterministic }))
         : [];
       // O banco é compartilhado e carregado da tabela estudo_bank_questions.
       // Backups pessoais antigos podem conter `bank`, mas não podem sobrescrever a biblioteca central.
-      db.bank = sharedBank;
-      db.activeExam = parsed.activeExam ? ensureRecordSchema(parsed.activeExam) : null;
+      loaded.bank = sharedBank;
+      loaded.activeExam = parsed.activeExam ? ensureRecordSchema(withLocalId(parsed.activeExam, 'active', 0), { deterministic }) : null;
       // Compatibilidade: migra a sessão única antiga e carrega sessões interrompidas.
-      db.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map(ensureRecordSchema).filter((x) => x && x.id !== (db.activeExam && db.activeExam.id)).slice(0, 30);
-      db.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
-      db.uiThemeVersion = 2;
-      db.updatedAt = Number(parsed.updatedAt) || 0;
-      db.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
-      db.bankStudy = normalizeBankStudyState(parsed.bankStudy);
-      db.studyEvents = Array.isArray(parsed.studyEvents)
-        ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev) => ({
-            id: String(ev.id || ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
+      loaded.activeExams = (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).filter((x) => x && typeof x === 'object').map((x, i) => ensureRecordSchema(withLocalId(x, 'interrupted', i), { deterministic })).filter((x) => x && x.id !== (loaded.activeExam && loaded.activeExam.id)).slice(0, 30);
+      loaded.theme = parsed.uiThemeVersion === 2 && parsed.theme === 'light' ? 'light' : 'dark';
+      loaded.uiThemeVersion = 2;
+      loaded.updatedAt = Number(parsed.updatedAt) || 0;
+      loaded.srs = parsed.srs && typeof parsed.srs === 'object' ? parsed.srs : {};
+      loaded.bankStudy = normalizeBankStudyState(parsed.bankStudy, { deterministic });
+      loaded.studyEvents = Array.isArray(parsed.studyEvents)
+        ? parsed.studyEvents.filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))).map((ev, i) => withLocalId(ev, 'event', i)).map((ev) => ({
+            id: hasValidId(ev.id) ? String(ev.id) : (deterministic ? '' : ('evt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7))),
             title: String(ev.title || '').trim(),
             type: ['goal', 'law', 'exam'].includes(ev.type) ? ev.type : 'goal',
             date: String(ev.date),
             completed: Boolean(ev.completed),
             notes: String(ev.notes || ''),
-            createdAt: Number(ev.createdAt) || Date.now()
+            createdAt: Number(ev.createdAt) || (deterministic ? 0 : Date.now())
           })).filter((ev) => ev.title)
         : [];
       const cfg = parsed.srsConfig || {};
-      db.srsConfig = {
+      loaded.srsConfig = {
         preset: SRS_PRESETS[cfg.preset] ? cfg.preset : 'default',
         batchLimit: Math.min(100, Math.max(1, Number(cfg.batchLimit) || 15)),
         includeUncertain: cfg.includeUncertain !== false
       };
+      return loaded;
+    }
+
+    function applyLoadedDb(parsed) {
+      if (!parsed || typeof parsed !== 'object') return;
+      Object.assign(db, buildLoadedStudentDb(parsed, Array.isArray(db.bank) ? db.bank : [], { deterministic: true, repairMissingIds: true }));
       applyTheme();
       updateBankBadge();
     }
 
-    function serializeStudentState() {
+    // Backup pessoal: construir e validar antes de tocar no estado da conta.
+    function validateBackup(value, mode) {
+      const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+      const arrays = ['history', 'activeExams', 'studyEvents'];
+      const maps = ['srs', 'srsConfig', 'bankStudy'];
+      const own = key => Object.hasOwn(value, key);
+      const fail = message => { throw new Error(message); };
+      if (!record(value) || (own('schemaVersion') && value.schemaVersion !== 1)) fail('Formato de backup incompatível.');
+      if (![...arrays, 'activeExam', 'srs', 'bankStudy'].some(own)) fail('Arquivo sem dados de backup reconhecíveis.');
+      if (mode === 'replace' && !['schemaVersion', ...arrays, ...maps, 'activeExam', 'theme', 'uiThemeVersion', 'updatedAt'].every(own))
+        fail('Backup incompleto para substituição. Utilize um backup pessoal completo ou mescle o arquivo.');
+      for (const key of arrays) if (own(key) && (!Array.isArray(value[key]) || !value[key].every(record))) fail('Coleção inválida: ' + key);
+      for (const key of maps) if (own(key) && !record(value[key])) fail('Registro inválido: ' + key);
+      if (own('activeExam') && value.activeExam !== null && !record(value.activeExam)) fail('Sessão ativa inválida.');
+      // Proibir chaves que possam alterar protótipos em normalização ou acesso posterior.
+      const queue = [value];
+      while (queue.length) {
+        const item = queue.pop();
+        for (const [key, child] of Object.entries(item)) {
+          if (['__proto__', 'constructor', 'prototype'].includes(key)) fail('Chave reservada no backup.');
+          if (child && typeof child === 'object') queue.push(child);
+        }
+      }
+      const ids = new Set();
+      for (const exam of [...(value.history || []), ...(value.activeExams || []), ...(value.activeExam ? [value.activeExam] : [])]) {
+        if (typeof exam.id !== 'string' || !exam.id.trim() || ids.has(exam.id) || !Array.isArray(exam.questions) || !exam.questions.length)
+          fail('Sessão inválida ou duplicada no backup.');
+        ids.add(exam.id);
+        if (mode === 'replace' && !['title','mode','timerType','countdownSec','hideDifficulty','currentIndex','answers','confirmed','eliminated','flagged','certainty','notes','errorCauses','timePerQ','elapsedSec','startedAt','finishedAt'].every(k => Object.hasOwn(exam,k)))
+          fail('Sessão incompleta no backup.');
+        if (exam.questions.some(q => !sanitizeQuestion(q))) fail('Questão inválida no backup.');
+        for (const key of ['answers','confirmed','eliminated','flagged','certainty','notes','errorCauses','timePerQ']) {
+          if (Object.hasOwn(exam,key) && !record(exam[key])) fail('Dados de sessão inválidos: ' + key);
+        }
+        if (exam.answers && Object.entries(exam.answers).some(([key, answer]) => !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= exam.questions.length || !LETTERS.includes(answer)))
+          fail('Resposta inválida no backup.');
+        if (exam.title !== undefined && typeof exam.title !== 'string') fail('Título de sessão inválido.');
+        if (exam.timePerQ && Object.values(exam.timePerQ).some(v => !Number.isFinite(v) || v < 0)) fail('Tempo de sessão inválido.');
+        if (exam.eliminated && Object.values(exam.eliminated).some(v => !record(v) || Object.values(v).some(flag => typeof flag !== 'boolean'))) fail('Alternativas eliminadas inválidas.');
+        for (const key of ['notes','errorCauses']) if (exam[key] && Object.values(exam[key]).some(v => typeof v !== 'string')) fail('Texto de sessão inválido.');
+      }
+      if ((value.activeExams || []).length > 30) fail('O backup excede o limite de 30 sessões salvas.');
+      const eventIds = new Set();
+      for (const ev of value.studyEvents || []) {
+        if (typeof ev.id !== 'string' || !ev.id.trim() || eventIds.has(ev.id) || typeof ev.title !== 'string' || !ev.title.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date))
+          fail('Compromisso inválido ou duplicado no backup.');
+        eventIds.add(ev.id);
+      }
+      for (const entry of Object.values(value.srs || {})) {
+        if (!record(entry) || ['streak','wrongCount','reviewsDone','intervalDays','lastReviewedAt','nextReviewAt'].some(k => !Number.isFinite(entry[k]) || entry[k] < 0) ||
+            typeof entry.mastered !== 'boolean') fail('Registro SRS inválido.');
+      }
+      for (const kind of ['favorites','review','consulted','errorArchive']) {
+        const map = value.bankStudy && value.bankStudy[kind];
+        if (mode === 'replace' && !Object.hasOwn(value.bankStudy, kind)) fail('Backup incompleto: ' + kind);
+        if (map === undefined) continue;
+        if (!record(map)) fail('Registro inválido: ' + kind);
+        for (const [key, entry] of Object.entries(map)) {
+          const field = kind === 'consulted' ? 'lastConsultedAt' : 'updatedAt';
+          if (!key || key.length > 240 || !record(entry) || !Number.isFinite(entry[field]) || entry[field] <= 0 ||
+              (kind === 'consulted' && (!Number.isInteger(entry.count) || entry.count < 1 || entry.count > 100000)) ||
+              (kind === 'errorArchive' && (!Number.isFinite(entry.lastReviewedAt) || entry.lastReviewedAt <= 0 || typeof entry.archived !== 'boolean')))
+            fail('Registro inválido: ' + kind);
+        }
+      }
+      if (mode === 'replace' && (!['light','dark'].includes(value.theme) || value.uiThemeVersion !== 2 ||
+          !Number.isFinite(value.updatedAt) || !Object.hasOwn(SRS_PRESETS, value.srsConfig.preset) ||
+          !Number.isInteger(value.srsConfig.batchLimit) || value.srsConfig.batchLimit < 1 || value.srsConfig.batchLimit > 100 ||
+          typeof value.srsConfig.includeUncertain !== 'boolean')) fail('Preferências inválidas no backup.');
+    }
+
+    function buildBackupCandidate(current, parsed, mode) {
+      validateBackup(parsed, mode);
+      const candidate = mode === 'replace'
+        ? buildLoadedStudentDb(parsed, current.bank)
+        : { ...JSON.parse(JSON.stringify(serializeStudentState(current))), bank: current.bank };
+      if (mode === 'merge') {
+        const existingIds = new Set(candidate.history.map((h) => h.id));
+        const currentOpenIds = new Set([candidate.activeExam, ...candidate.activeExams].filter(Boolean).map(x => x.id));
+        const existingEventIds = new Set((candidate.studyEvents || []).map((ev) => ev.id));
+        (parsed.studyEvents || []).forEach((ev) => {
+          if (ev && ev.id && !existingEventIds.has(ev.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))) {
+            existingEventIds.add(ev.id);
+            candidate.studyEvents.push({ ...ev, id: String(ev.id), title: String(ev.title || '').trim(), type: ['goal','law','exam'].includes(ev.type) ? ev.type : 'goal', date: String(ev.date), completed: Boolean(ev.completed) });
+          }
+        });
+        (parsed.history || []).forEach((h) => {
+          if (currentOpenIds.has(h.id)) throw new Error('Uma sessão concluída no backup ainda está aberta neste dispositivo. Resolva a sessão antes de mesclar.');
+          if (!existingIds.has(h.id)) { existingIds.add(h.id); candidate.history.push(ensureRecordSchema(h)); }
+        });
+        // Mescla sessões salvas sem substituir a sessão ativa local.
+        candidate.activeExams = Array.isArray(candidate.activeExams) ? candidate.activeExams : [];
+        const savedIds = new Set(candidate.activeExams.map((item) => item && item.id).filter(Boolean));
+        (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
+          if (existingIds.has(item.id)) return;
+          if (!item || typeof item !== 'object' || !item.id || savedIds.has(item.id) || item.id === (candidate.activeExam || {}).id) return;
+          if (candidate.activeExams.length >= 30) throw new Error('O backup excede o limite de 30 sessões salvas. Nenhuma alteração foi aplicada.');
+          savedIds.add(item.id);
+          candidate.activeExams.push(ensureRecordSchema(item));
+        });
+
+        // Restaura a sessão ativa do backup sem perder uma sessão ativa local.
+        if (parsed.activeExam && typeof parsed.activeExam === 'object') {
+          const importedActiveExam = ensureRecordSchema(parsed.activeExam);
+          const importedId = importedActiveExam && importedActiveExam.id;
+          const alreadyPresent = importedId && (savedIds.has(importedId) || importedId === (candidate.activeExam || {}).id);
+          if (importedActiveExam && importedId && !alreadyPresent && !existingIds.has(importedId)) {
+            if (!candidate.activeExam) {
+              candidate.activeExam = importedActiveExam;
+            } else if (candidate.activeExams.length < 30) {
+              savedIds.add(importedId);
+              candidate.activeExams.push(importedActiveExam);
+            } else {
+              throw new Error('O backup excede o limite de 30 sessões salvas. Nenhuma alteração foi aplicada.');
+            }
+          }
+        }
+
+        // Mescla cada entrada SRS, dando preferência à revisão mais recente.
+        const importedSrs = parsed.srs && typeof parsed.srs === 'object' && !Array.isArray(parsed.srs) ? parsed.srs : {};
+        Object.entries(importedSrs).forEach(([key, incoming]) => {
+          if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
+          const current = Object.hasOwn(candidate.srs, key) ? candidate.srs[key] : null;
+          const incomingAt = Number(incoming.lastReviewedAt) || 0;
+          const currentAt = Number(current && current.lastReviewedAt) || 0;
+          if (!current || incomingAt > currentAt) candidate.srs[key] = { ...incoming };
+        });
+
+        // Restaura preferências SRS válidas que acompanham o backup.
+        if (parsed.srsConfig && typeof parsed.srsConfig === 'object' && !Array.isArray(parsed.srsConfig)) {
+          const importedConfig = parsed.srsConfig;
+          const requestedBatch = Number(importedConfig.batchLimit);
+          candidate.srsConfig = {
+            preset: Object.hasOwn(SRS_PRESETS, importedConfig.preset) ? importedConfig.preset : candidate.srsConfig.preset,
+            batchLimit: Number.isFinite(requestedBatch)
+              ? Math.min(100, Math.max(1, Math.round(requestedBatch)))
+              : candidate.srsConfig.batchLimit,
+            includeUncertain: typeof importedConfig.includeUncertain === 'boolean'
+              ? importedConfig.includeUncertain
+              : candidate.srsConfig.includeUncertain
+          };
+        }
+
+        const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
+        candidate.bankStudy = mergeBackupBankStudy(candidate.bankStudy, importedBankStudy);
+        // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
+        candidate.history.sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')));
+      }
+      candidate.updatedAt = Math.max(Date.now(), (current.updatedAt || 0) + 1);
+      const payload = serializeStudentState(candidate);
+      const estimatedBytes = Math.max(
+        syncCore.measureJsonBytes(payload),
+        typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(payload) : 0
+      );
+      if (estimatedBytes > MAX_STUDENT_STATE_BYTES) throw new Error('O estado resultante excede 8 MiB no formato do banco.');
+      return candidate;
+    }
+
+    function reclaimExpendableStorageForPersonalCache() {
+      // Libera exclusivamente caches secundários deriváveis/legados sob pressão de quota.
+      // Jamais remove caches pessoais (estudo_student_cache_v1:<uid>) de nenhuma conta.
+      if (typeof localStorage === 'undefined' || typeof localStorage.removeItem !== 'function') return false;
+      let freed = false;
+      const keysToReclaim = [];
+      if (typeof libraryCacheKey !== 'undefined' && libraryCacheKey) keysToReclaim.push(libraryCacheKey);
+      if (typeof STORAGE_KEY !== 'undefined' && STORAGE_KEY) keysToReclaim.push(STORAGE_KEY);
+      for (const key of keysToReclaim) {
+        try {
+          const existed = typeof localStorage.getItem === 'function' ? localStorage.getItem(key) !== null : true;
+          if (existed) {
+            localStorage.removeItem(key);
+            freed = true;
+          }
+        } catch (_) {}
+      }
+      return freed;
+    }
+
+    function commitBackupCandidate(candidate, options = {}) {
+      // A atualização atômica do item de cache precisa funcionar antes da troca de estado.
+      if (!activeUser || !userStorageKey || (typeof STORAGE_KEY !== 'undefined' && userStorageKey !== STORAGE_KEY + ':' + activeUser.id)) {
+        throw new Error('Cache da conta indisponível.');
+      }
+      const requestedIntent = options && typeof options.manualSyncIntent === 'string' && options.manualSyncIntent
+        ? options.manualSyncIntent : null;
+      const existingIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
+        ? pendingManualSyncIntent : null;
+      const manualSyncIntent = requestedIntent || existingIntent || null;
+      const serialized = JSON.stringify({
+        __estudoCache: true,
+        revision: stateRevision,
+        pending: true,
+        ...(manualSyncIntent ? { manualSyncIntent } : {}),
+        data: serializeStudentState(candidate),
+        syncConflict: null,
+        savedAt: new Date().toISOString()
+      });
+      try {
+        localStorage.setItem(userStorageKey, serialized);
+      } catch (err) {
+        if (reclaimExpendableStorageForPersonalCache()) {
+          localStorage.setItem(userStorageKey, serialized);
+        } else {
+          throw err;
+        }
+      }
+      if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(userStorageKey);
+      clearTimeout(localDebounceTimer);
+      localDebounceTimer = null;
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = null;
+      if (typeof retryTimer !== 'undefined') {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
+      if (options?.stopActiveTimer || requestedIntent) {
+        if (typeof stopTimer === 'function') stopTimer();
+        if (typeof timerPaused !== 'undefined') timerPaused = false;
+      }
+      if (manualSyncIntent) {
+        if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = manualSyncIntent;
+        if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+      }
+      db = candidate;
+      hasPendingCloudSync = true;
+      if (typeof cloudSyncFailed !== 'undefined') cloudSyncFailed = false;
+    }
+
+    function serializeStudentState(source = db) {
       return {
         schemaVersion: 1,
-        history: db.history,
-        activeExam: db.activeExam,
-        activeExams: db.activeExams,
-        theme: db.theme,
+        history: source.history,
+        activeExam: source.activeExam,
+        activeExams: source.activeExams,
+        theme: source.theme,
         uiThemeVersion: 2,
-        updatedAt: db.updatedAt,
-        srs: db.srs,
-        srsConfig: db.srsConfig,
-        studyEvents: db.studyEvents,
-        bankStudy: db.bankStudy
+        updatedAt: source.updatedAt,
+        srs: source.srs,
+        srsConfig: source.srsConfig,
+        studyEvents: source.studyEvents,
+        bankStudy: source.bankStudy
       };
     }
 
     function readUserCache() {
-      if (!userStorageKey) return null;
+      if (!activeUser || userStorageKey !== STORAGE_KEY + ':' + activeUser.id) return null;
+      const emergency = writeLocalNow.volatileCaches?.get(userStorageKey);
+      if (emergency) return { ...JSON.parse(emergency), __volatile: true };
       try {
         const raw = localStorage.getItem(userStorageKey);
         if (!raw) return null;
@@ -3324,27 +3632,80 @@
 
     function writeLocalNow() {
       clearTimeout(localDebounceTimer);
-      if (!activeUser || !userStorageKey) return;
-      try {
-        localStorage.setItem(userStorageKey, JSON.stringify({
+      localDebounceTimer = null;
+      if (!activeUser || !userStorageKey) return false;
+      if (typeof STORAGE_KEY !== 'undefined' && userStorageKey !== STORAGE_KEY + ':' + activeUser.id) return false;
+      const restorePending = restoreOperation?.phase === 'rpc' && restoreOperation.ownerId === activeUser.id;
+      const resolutionPending = typeof conflictResolutionOperation !== 'undefined' &&
+        conflictResolutionOperation?.phase === 'rpc' && conflictResolutionOperation.ownerId === activeUser.id;
+      const manualSyncIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
+        ? pendingManualSyncIntent : null;
+      const hasUnconfirmedState = Boolean(hasPendingCloudSync || restorePending || resolutionPending || manualSyncIntent || pendingSyncConflict);
+      const snapshot = JSON.stringify({
           __estudoCache: true,
           revision: stateRevision,
-          pending: Boolean(hasPendingCloudSync),
+          pending: Boolean(hasPendingCloudSync || restorePending || resolutionPending || manualSyncIntent),
+          ...(restorePending ? { restorePending: true } : {}),
+          ...(resolutionPending ? { resolutionPending: true } : {}),
+          ...(manualSyncIntent ? { manualSyncIntent } : {}),
           data: serializeStudentState(),
           syncConflict: pendingSyncConflict ? {
             remoteData: pendingSyncConflict.remoteData || {},
             remoteRevision: Number(pendingSyncConflict.remoteRevision) || 0,
             remoteUpdatedAt: pendingSyncConflict.remoteUpdatedAt || null,
+            manualOnly: Boolean(pendingSyncConflict.manualOnly),
             detectedAt: pendingSyncConflict.detectedAt || new Date().toISOString()
           } : null,
           savedAt: new Date().toISOString()
-        }));
+        });
+      const tryWrite = () => {
+        localStorage.setItem(userStorageKey, snapshot);
+        writeLocalNow.volatileCaches?.delete(userStorageKey);
+        quotaWarned = false;
+        return true;
+      };
+      try {
+        return tryWrite();
       } catch (e) {
+        if (typeof reclaimExpendableStorageForPersonalCache === 'function' && reclaimExpendableStorageForPersonalCache()) {
+          try {
+            return tryWrite();
+          } catch (_) {}
+        }
+        // Último recurso por identidade, apenas nesta aba, somente quando há dados não confirmados na nuvem.
+        // Nunca substituir o cache persistente anterior nem entregar dados desta conta a outra identidade.
+        if (hasUnconfirmedState) {
+          (writeLocalNow.volatileCaches ||= new Map()).set(userStorageKey, snapshot);
+        } else {
+          writeLocalNow.volatileCaches?.delete(userStorageKey);
+          // Um ACK confirma apenas o payload desta aba. O cache compartilhado
+          // pode conter progresso pendente de outra aba da mesma conta.
+          // Em falha de gravação, nunca remover o item pessoal: a comparação
+          // explícita no próximo carregamento é preferível à perda de dados.
+        }
         console.warn('Erro ao salvar o cache pessoal:', e);
         if (!quotaWarned) {
           quotaWarned = true;
           showToast('Não foi possível atualizar o cache deste dispositivo. A sincronização da conta continua indicada no cabeçalho; exporte um backup periódico.');
         }
+        return false;
+      }
+    }
+
+    async function runIdentityScoped(ownerId, generation, makeQuery) {
+      if (typeof AbortController !== 'function') return await makeQuery(null);
+      const reg = (globalThis.__estudoScopedRequests ||= { controllers: new Set(), signalMeta: new WeakMap() });
+      const controller = new AbortController();
+      reg.controllers.add(controller);
+      reg.signalMeta.set(controller.signal, { ownerId, generation });
+      try {
+        let query = makeQuery(controller.signal);
+        if (query && typeof query.abortSignal === 'function') {
+          query = query.abortSignal(controller.signal);
+        }
+        return await query;
+      } finally {
+        reg.controllers.delete(controller);
       }
     }
 
@@ -3354,7 +3715,11 @@
 
     function scheduleCloudLoadRetry() {
       clearTimeout(cloudLoadRetryTimer);
-      cloudLoadRetryTimer = setTimeout(() => loadFromCloud().catch((e) => console.warn('Nova tentativa de sincronização falhou:', e)), 12000);
+      cloudLoadRetryTimer = setTimeout(() => {
+        if (!activeUser || (typeof authMode !== 'undefined' && authMode === 'recovery') ||
+          (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return;
+        loadFromCloud().catch((e) => console.warn('Nova tentativa de sincronização falhou:', e));
+      }, 12000);
     }
 
     function summarizeStudentVersion(snapshot) {
@@ -3374,16 +3739,108 @@
         `${eventCount} compromisso(s)`, `Alteração: ${dateSummary}`].join(' · ');
     }
 
+    function rememberConfirmedMergeBase(state, revision) {
+      if (!activeUser || !Number.isSafeInteger(revision) || revision < 0 || !state || typeof state !== 'object') {
+        confirmedMergeBase = null;
+        return;
+      }
+      confirmedMergeBase = { ownerId: activeUser.id, revision, data: canonicalizeStudentStateForMerge(state) };
+    }
+
+    function canonicalizeStudentStateForMerge(state) {
+      if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
+      const cloned = JSON.parse(JSON.stringify(state));
+      const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+      const categories = ['favorites', 'review', 'consulted', 'errorArchive'];
+      const validPresets = new Set(typeof SRS_PRESETS === 'object' && SRS_PRESETS ? Object.keys(SRS_PRESETS) : ['default', 'intensive', 'longterm']);
+      const isCanonicalCandidate = Boolean(
+        isMap(cloned) && cloned.schemaVersion === 1 &&
+        ['history', 'activeExams', 'studyEvents'].every((k) => Array.isArray(cloned[k])) &&
+        (cloned.activeExam === null || isMap(cloned.activeExam)) && isMap(cloned.srs) &&
+        isMap(cloned.bankStudy) && categories.every((k) => isMap(cloned.bankStudy[k])) &&
+        ['dark', 'light'].includes(cloned.theme) && isMap(cloned.srsConfig) &&
+        validPresets.has(cloned.srsConfig.preset) && Number.isInteger(cloned.srsConfig.batchLimit) &&
+        cloned.srsConfig.batchLimit >= 1 && cloned.srsConfig.batchLimit <= 100 &&
+        typeof cloned.srsConfig.includeUncertain === 'boolean'
+      );
+      if (!isCanonicalCandidate) return cloned;
+      const normalizeRecord = (rec) => (
+        isMap(rec) && typeof ensureRecordSchema === 'function'
+          ? ensureRecordSchema(rec, { deterministic: true })
+          : rec
+      );
+      const normalizeEvent = (ev) => {
+        if (!isMap(ev)) return ev;
+        return {
+          id: ev.id ? String(ev.id) : '',
+          title: String(ev.title || '').trim(),
+          type: ['goal', 'law', 'exam'].includes(ev.type) ? ev.type : 'goal',
+          date: ev.date !== undefined && ev.date !== null ? String(ev.date) : '',
+          completed: Boolean(ev.completed),
+          notes: String(ev.notes || ''),
+          createdAt: Number(ev.createdAt) || 0
+        };
+      };
+      return {
+        schemaVersion: 1,
+        history: cloned.history.map(normalizeRecord),
+        activeExam: cloned.activeExam ? normalizeRecord(cloned.activeExam) : null,
+        activeExams: cloned.activeExams.map(normalizeRecord),
+        theme: cloned.uiThemeVersion === undefined
+          ? cloned.theme
+          : (cloned.uiThemeVersion === 2 && cloned.theme === 'light' ? 'light' : 'dark'),
+        uiThemeVersion: 2,
+        updatedAt: Number(cloned.updatedAt) || 0,
+        srs: cloned.srs,
+        srsConfig: {
+          preset: cloned.srsConfig.preset,
+          batchLimit: cloned.srsConfig.batchLimit,
+          includeUncertain: cloned.srsConfig.includeUncertain
+        },
+        studyEvents: cloned.studyEvents.map(normalizeEvent),
+        bankStudy: typeof normalizeBankStudyState === 'function'
+          ? normalizeBankStudyState(cloned.bankStudy, { deterministic: true })
+          : cloned.bankStudy
+      };
+    }
+
+    function mergeBaseForRevision(revision) {
+      return activeUser && confirmedMergeBase && confirmedMergeBase.ownerId === activeUser.id &&
+        confirmedMergeBase.revision === revision ? confirmedMergeBase.data : null;
+    }
+
     function mergeIndependentStudentVersions(localState, cloudState) {
-      return syncCore.mergeIndependentStudentVersions(localState, cloudState, Object.keys(SRS_PRESETS));
+      const base = pendingSyncConflict ? mergeBaseForRevision(Number(pendingSyncConflict.localRevision) || 0) : null;
+      return syncCore.mergeIndependentStudentVersions(
+        canonicalizeStudentStateForMerge(localState),
+        canonicalizeStudentStateForMerge(cloudState),
+        base ? canonicalizeStudentStateForMerge(base) : base,
+        Object.keys(SRS_PRESETS)
+      );
     }
 
     function showSyncConflictModal(canResolve = true) {
-      if (!pendingSyncConflict || !activeUser) return;
+      if (!pendingSyncConflict || !activeUser || (typeof authMode !== 'undefined' && authMode === 'recovery')) return;
+      const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       const localSnapshot = serializeStudentState();
-      const localBytes = syncCore.measureJsonBytes(localSnapshot);
-      const withinLimit = localBytes <= MAX_STUDENT_STATE_BYTES;
-      const canChoose = Boolean(canResolve && navigator.onLine && withinLimit);
+      const localSnapshotStr = JSON.stringify(localSnapshot);
+      const localBytes = Math.max(
+        syncCore.measureJsonBytes(localSnapshot),
+        typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(localSnapshot) : 0
+      );
+      const serverOversized = Boolean(
+        typeof resolveSyncConflict === 'function' &&
+        resolveSyncConflict.oversizedRejection &&
+        resolveSyncConflict.oversizedRejection.ownerId === activeUser.id &&
+        resolveSyncConflict.oversizedRejection.snapshot === localSnapshotStr
+      );
+      if (!serverOversized && typeof resolveSyncConflict === 'function' &&
+        resolveSyncConflict.oversizedRejection &&
+        resolveSyncConflict.oversizedRejection.ownerId === activeUser.id) {
+        resolveSyncConflict.oversizedRejection = null;
+      }
+      const withinLimit = localBytes <= MAX_STUDENT_STATE_BYTES && !serverOversized;
+      const canChoose = Boolean(canResolve && navigator.onLine && withinLimit && !resolving);
       $('syncConflictLocalSummary').textContent = summarizeStudentVersion(localSnapshot);
       $('syncConflictCloudSummary').textContent = summarizeStudentVersion(pendingSyncConflict.remoteData || {});
       $('btnKeepLocalVersion').disabled = !canChoose;
@@ -3391,19 +3848,36 @@
       const notice = $('syncConflictOfflineNotice');
       const noticeText = $('syncConflictOfflineText');
       const retryButton = $('btnRetrySyncConflict');
-      notice.classList.toggle('hidden', canChoose);
+      const exportButton = $('btnExportConflictBackup');
+      const reorganizeButton = $('btnReorganizeConflictData');
+      notice.classList.toggle('hidden', canChoose || resolving);
+      if (exportButton) {
+        exportButton.classList.toggle('hidden', canChoose || resolving);
+        exportButton.disabled = Boolean(resolving);
+      }
       if (!withinLimit) {
-        noticeText.textContent = 'O progresso deste dispositivo excede 8 MiB. As escolhas ficam bloqueadas enquanto o snapshot local não puder ser preservado. Exporte um backup antes de reorganizar o histórico.';
+        noticeText.textContent = serverOversized
+          ? 'O servidor rejeitou o snapshot deste dispositivo por exceder o limite de 8 MiB no formato do banco. Enquanto o estado local exceder 8 MiB, nenhuma escolha (nem a versão da nuvem) pode ser confirmada no servidor. Exporte um backup local e clique em "Reduzir dados neste dispositivo"; depois clique no indicador de sincronização no topo para retomar a escolha.'
+          : 'O progresso deste dispositivo excede o limite de 8 MiB no formato do banco. Enquanto o snapshot local exceder 8 MiB, nenhuma escolha (nem a versão da nuvem) pode ser confirmada no servidor. Exporte um backup local e clique em "Reduzir dados neste dispositivo"; depois clique no indicador de sincronização no topo para retomar a escolha.';
         retryButton.classList.add('hidden');
+        if (reorganizeButton) {
+          reorganizeButton.classList.remove('hidden');
+          reorganizeButton.disabled = Boolean(resolving);
+        }
       } else {
         noticeText.textContent = !navigator.onLine
           ? 'Sem conexão. O progresso local foi mantido neste dispositivo; a comparação será atualizada quando a conexão voltar.'
           : 'Não foi possível confirmar a versão atual da nuvem. O progresso local foi mantido. Tente consultar novamente antes de escolher.';
         retryButton.classList.remove('hidden');
-        retryButton.disabled = !navigator.onLine || syncConflictRefreshInFlight;
+        retryButton.disabled = !navigator.onLine || syncConflictRefreshInFlight || resolving;
+        if (reorganizeButton) {
+          reorganizeButton.classList.add('hidden');
+          reorganizeButton.disabled = true;
+        }
       }
       $('syncConflictModal').classList.remove('hidden');
       if (canChoose) $('btnKeepLocalVersion').focus();
+      else if (!withinLimit && reorganizeButton && !reorganizeButton.disabled) reorganizeButton.focus();
       else if (!retryButton.classList.contains('hidden') && !retryButton.disabled) retryButton.focus();
     }
 
@@ -3411,80 +3885,197 @@
       $('syncConflictModal').classList.add('hidden');
     }
 
+    function exportPersonalBackup() {
+      const blob = new Blob([JSON.stringify(serializeStudentState(), null, 2)], { type: 'application/json' });
+      const dateStr = new Date().toISOString().slice(0, 10);
+      downloadBlob(blob, `backup_estudo_pessoal_${dateStr}.json`);
+      showToast('Backup exportado com sucesso!');
+    }
+
     let syncConflictMergeInFlight = false;
     let syncConflictRefreshInFlight = false;
+    let conflictReorganizeMode = false;
     let oversizedStateWarned = false;
     let stateSizeWarningShown = false;
 
-    function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true) {
+    function enterConflictReorganizeMode() {
+      const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      if (!pendingSyncConflict || !activeUser || resolving) return false;
+      conflictReorganizeMode = true;
+      pendingSyncConflict = {
+        ...pendingSyncConflict,
+        manualOnly: true
+      };
+      hasPendingCloudSync = true;
+      cloudStale = true;
+      cloudReady = false;
+      const cacheSaved = writeLocalNow();
+      hideSyncConflictModal();
+      setSyncPill('error', cacheSaved !== false
+        ? 'Limite de 8 MiB em conflito — reduza os dados e clique para retomar'
+        : 'Limite de 8 MiB em conflito — cache não salvo (reduza e clique para retomar)');
+      if (typeof showView === 'function') {
+        if (Array.isArray(db.activeExams) && db.activeExams.length > 0) showView('solve');
+        else if (Array.isArray(db.history) && db.history.length > 0) showView('home');
+        else showView('backup');
+      }
+      showToast('Conflito mantido em espera. Exporte um backup, exclua sessões salvas ou simulados antigos e clique no indicador de sincronização no topo para retomar a escolha.');
+      return true;
+    }
+
+    function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true, manualOnly = false) {
+      if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
+      $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+      const deliberateIntent = typeof pendingManualSyncIntent !== 'undefined' ? pendingManualSyncIntent : null;
+      const effectiveManualOnly = Boolean(manualOnly || deliberateIntent);
+      if (effectiveManualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
       pendingSyncConflict = {
         remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
         remoteRevision: Number(remoteRevision) || 0,
         remoteUpdatedAt: remoteUpdatedAt || null,
         localRevision: Number(localRevision) || 0,
         detectedAt: new Date().toISOString(),
-        canResolve: Boolean(canResolve)
+        canResolve: Boolean(canResolve),
+        manualOnly: effectiveManualOnly
       };
       stateRevision = Number(localRevision) || 0;
       hasPendingCloudSync = true;
       cloudStale = true;
       cloudReady = false;
       cloudSyncFailed = !canResolve;
-      setSyncPill('error', canResolve ? 'Conflito — comparando versões' : 'Conflito — aguardando conexão');
-      writeLocalNow();
+      const cacheSaved = writeLocalNow();
+      if (effectiveManualOnly) {
+        if (deliberateIntent === 'replace') {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'A substituição por backup encontrou uma alteração concorrente ou resultado incerto na nuvem. Nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
+            : 'A substituição por backup encontrou uma alteração concorrente ou resultado incerto e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        } else if (deliberateIntent === 'wipe') {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto na nuvem. Nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
+            : 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        } else {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'A restauração não pôde ser concluída sem uma nova comparação. Seu progresso local foi preservado. Confira as duas versões antes de escolher.'
+            : 'A restauração não pôde ser concluída sem uma nova comparação e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        }
+      } else {
+        $('syncConflictDescription').textContent = 'A mesma conta foi modificada em mais de um dispositivo. O ESTUDO preservará as duas versões no histórico e combinará automaticamente alterações independentes quando a base for comprovada.';
+      }
+      setSyncPill('error', cacheSaved
+        ? (canResolve ? 'Conflito — comparando versões' : 'Conflito — aguardando conexão')
+        : (canResolve ? 'Conflito — cache local não atualizado' : 'Conflito — aguardando conexão (cache não salvo)'));
       showSyncConflictModal(canResolve && navigator.onLine);
-      if (canResolve && navigator.onLine) Promise.resolve().then(attemptAutomaticSyncMerge);
+      if (canResolve && navigator.onLine && !effectiveManualOnly) Promise.resolve().then(attemptAutomaticSyncMerge);
     }
 
     async function retryPendingSyncConflict() {
-      if (!pendingSyncConflict || !activeUser || !supabaseClient || !navigator.onLine || syncConflictRefreshInFlight) return false;
+      const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      if (!pendingSyncConflict || !activeUser || !supabaseClient || !navigator.onLine || syncConflictRefreshInFlight || resolving) return false;
+      if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
       const ownerId = activeUser.id;
       const generation = authGeneration;
-      const localRevision = Number(pendingSyncConflict.localRevision) || stateRevision;
+      const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
+      const initialConflict = pendingSyncConflict;
+      const localRevision = Number(initialConflict.localRevision) || stateRevision;
+      const refreshToken = (retryPendingSyncConflict.token = (retryPendingSyncConflict.token || 0) + 1);
+      const isCurrentRefresh = () => Boolean(
+        activeUser &&
+        activeUser.id === ownerId &&
+        authGeneration === generation &&
+        (Number(globalThis.__estudoSyncEpoch) || 0) === requestEpoch &&
+        retryPendingSyncConflict.token === refreshToken &&
+        !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) &&
+        restoreOperation?.phase !== 'rpc' &&
+        pendingSyncConflict === initialConflict
+      );
       syncConflictRefreshInFlight = true;
       setSyncPill('saving', 'Atualizando comparação...');
       $('btnRetrySyncConflict').disabled = true;
       try {
-        const { data: remote, error } = await supabaseClient
-          .from('estudo_student_states')
-          .select('data, revision, updated_at')
-          .eq('user_id', ownerId)
-          .maybeSingle();
-        if (!activeUser || activeUser.id !== ownerId || generation !== authGeneration) return false;
+        const { data: remote, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, (signal) => {
+            const q = supabaseClient
+              .from('estudo_student_states')
+              .select('data, revision, updated_at')
+              .eq('user_id', ownerId);
+            return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+          })
+          : supabaseClient
+            .from('estudo_student_states')
+            .select('data, revision, updated_at')
+            .eq('user_id', ownerId)
+            .maybeSingle());
+        if (!isCurrentRefresh()) return false;
         if (error) throw error;
         if (!remote) throw new Error('A versão remota da conta não está disponível para comparação.');
-        registerSyncConflict(remote.data || {}, Number(remote.revision) || 0, remote.updated_at || null, localRevision, true);
+        const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly ||
+          (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent));
+        registerSyncConflict(remote.data || {}, Number(remote.revision) || 0, remote.updated_at || null, localRevision, true, manualOnly);
         return true;
       } catch (err) {
-        if (activeUser && activeUser.id === ownerId && generation === authGeneration && pendingSyncConflict) {
-          pendingSyncConflict = { ...pendingSyncConflict, canResolve: false };
+        if (isCurrentRefresh()) {
+          const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly ||
+            (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent));
+          pendingSyncConflict = { ...pendingSyncConflict, canResolve: false, manualOnly };
           hasPendingCloudSync = true;
           cloudStale = true;
           cloudReady = false;
           cloudSyncFailed = true;
-          setSyncPill('error', 'Conflito — aguardando conexão');
-          writeLocalNow();
+          const cacheSaved = writeLocalNow();
+          setSyncPill('error', cacheSaved ? 'Conflito — aguardando conexão' : 'Conflito — cache local não atualizado');
           showSyncConflictModal(false);
-          showToast('Não foi possível consultar a versão da nuvem. Seu progresso local continua preservado; tente novamente.');
+          showToast(cacheSaved
+            ? 'Não foi possível consultar a versão da nuvem. Seu progresso local continua preservado; tente novamente.'
+            : 'Não foi possível consultar a versão da nuvem nem atualizar o cache local. Mantenha esta aba aberta ou exporte um backup.');
           console.warn('Falha ao atualizar a comparação do conflito:', err);
         }
         return false;
       } finally {
-        syncConflictRefreshInFlight = false;
-        if (pendingSyncConflict) showSyncConflictModal(Boolean(pendingSyncConflict.canResolve));
+        if (retryPendingSyncConflict.token === refreshToken) syncConflictRefreshInFlight = false;
+        if (pendingSyncConflict && activeUser?.id === ownerId && authGeneration === generation &&
+          (Number(globalThis.__estudoSyncEpoch) || 0) === requestEpoch &&
+          retryPendingSyncConflict.token === refreshToken &&
+          !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation)) {
+          showSyncConflictModal(Boolean(pendingSyncConflict.canResolve));
+        }
       }
     }
 
     async function attemptAutomaticSyncMerge() {
-      if (syncConflictMergeInFlight || !pendingSyncConflict || !activeUser || !navigator.onLine || !cloudStale) return;
+      const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      const hasManualIntent = typeof pendingManualSyncIntent !== 'undefined' && Boolean(pendingManualSyncIntent);
+      if (syncConflictMergeInFlight || resolving || hasManualIntent || (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !activeUser || !navigator.onLine || !cloudStale) return;
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
+      const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
+      const conflict = pendingSyncConflict;
       syncConflictMergeInFlight = true;
       try {
         if (saveInFlightPromise) {
           try { await saveInFlightPromise; } catch (_) {}
         }
-        if (!pendingSyncConflict || !activeUser || !navigator.onLine || !cloudStale) return;
-        const localSnapshot = serializeStudentState();
-        const merge = mergeIndependentStudentVersions(localSnapshot, pendingSyncConflict.remoteData || {});
+        if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation ||
+          (Number(globalThis.__estudoSyncEpoch) || 0) !== requestEpoch ||
+          pendingSyncConflict !== conflict ||
+          (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) ||
+          (typeof pendingManualSyncIntent !== 'undefined' && Boolean(pendingManualSyncIntent)) ||
+          (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !navigator.onLine || !cloudStale) return;
+        const localSnapshot = JSON.parse(JSON.stringify(serializeStudentState()));
+        const localBytes = Math.max(
+          syncCore.measureJsonBytes(localSnapshot),
+          typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(localSnapshot) : 0
+        );
+        const serverOversized = Boolean(
+          typeof resolveSyncConflict === 'function' &&
+          resolveSyncConflict.oversizedRejection &&
+          resolveSyncConflict.oversizedRejection.ownerId === ownerId &&
+          resolveSyncConflict.oversizedRejection.snapshot === JSON.stringify(localSnapshot)
+        );
+        if (localBytes > MAX_STUDENT_STATE_BYTES || serverOversized) {
+          showSyncConflictModal(true);
+          return;
+        }
+        const merge = mergeIndependentStudentVersions(localSnapshot, conflict.remoteData || {});
         if (!merge.ok) {
           $('syncConflictDescription').textContent = 'Encontramos alterações incompatíveis (' + merge.conflicts.join('; ') + '). As versões originais serão preservadas. Escolha qual deseja continuar utilizando; a outra ficará no Histórico de versões.';
           showSyncConflictModal(true);
@@ -3501,75 +4092,307 @@
     }
 
     async function resolveSyncConflict(choice, mergedData = null, originalLocalSnapshot = null) {
-      if (!pendingSyncConflict || !activeUser) return;
+      if ((typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) || !pendingSyncConflict?.canResolve || !activeUser) return false;
       if (!navigator.onLine || !cloudStale) {
         showToast('A conexão é necessária para resolver o conflito com segurança.');
-        return;
+        return false;
       }
 
-      if (saveInFlightPromise) {
-        try { await saveInFlightPromise; } catch (_) {}
-      }
-      if (!pendingSyncConflict || !activeUser || !cloudStale) return;
-
-      const conflict = pendingSyncConflict;
       const ownerId = activeUser.id;
-      const localSnapshot = originalLocalSnapshot || serializeStudentState();
+      const generation = authGeneration;
+      const initialConflict = pendingSyncConflict;
       const rpcChoice = choice === 'cloud' ? 'cloud' : choice === 'merged' ? 'merged' : 'device';
-      const finalData = rpcChoice === 'merged' ? mergedData : null;
-      const localBytes = syncCore.measureJsonBytes(localSnapshot);
-      const finalBytes = finalData == null ? 0 : syncCore.measureJsonBytes(finalData);
-      if (localBytes > MAX_STUDENT_STATE_BYTES || finalBytes > MAX_STUDENT_STATE_BYTES) {
-        showToast('O estado local ou combinado excede 8 MiB. Faça um backup antes de reorganizar os dados; nenhuma versão foi descartada.');
-        showSyncConflictModal(true);
-        return;
-      }
+      const operation = {
+        ownerId,
+        generation,
+        choice: rpcChoice,
+        conflict: initialConflict,
+        phase: 'prepare'
+      };
+      conflictResolutionOperation = operation;
+      const isSameOwner = () => Boolean(activeUser && activeUser.id === ownerId);
+      const isCurrent = () => Boolean(conflictResolutionOperation === operation && isSameOwner() && authGeneration === generation);
+      const releaseLock = () => { if (conflictResolutionOperation === operation) conflictResolutionOperation = null; };
+      const invalidatePendingReads = () => {
+        globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+        if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+        syncConflictRefreshInFlight = false;
+      };
+      // Invalida imediatamente consultas remotas já em trânsito (loadFromCloud / retryPendingSyncConflict)
+      // para que nenhuma resposta anterior à resolução sobrescreva ou rebaixe a decisão.
+      invalidatePendingReads();
 
-      const remoteRevision = Number(conflict.remoteRevision) || 0;
       $('btnKeepLocalVersion').disabled = true;
       $('btnUseCloudVersion').disabled = true;
+      $('btnRetrySyncConflict').disabled = true;
+
+      let conflict = initialConflict;
+      let startUpdatedAt = db.updatedAt;
+      let startSnapshot = '';
       try {
-        const { data, error } = await supabaseClient.rpc('resolve_estudo_sync_conflict_v2', {
+        if (saveInFlightPromise) {
+          try { await saveInFlightPromise; } catch (_) {}
+        }
+        if (!isCurrent()) {
+          releaseLock();
+          return false;
+        }
+        if (!pendingSyncConflict?.canResolve || pendingSyncConflict !== initialConflict || !cloudStale || !navigator.onLine) {
+          releaseLock();
+          return false;
+        }
+        conflict = pendingSyncConflict;
+        if (rpcChoice === 'merged' && (conflict.manualOnly || (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent))) {
+          releaseLock();
+          return false;
+        }
+
+        const currentState = serializeStudentState();
+        startSnapshot = JSON.stringify(currentState);
+        startUpdatedAt = db.updatedAt;
+        if (originalLocalSnapshot != null && JSON.stringify(originalLocalSnapshot) !== startSnapshot) {
+          // O estado local mudou entre o preparo (ex.: merge automático) e o envio da RPC.
+          releaseLock();
+          showToast('Seu progresso mudou antes do envio. Confira as versões novamente.');
+          return false;
+        }
+
+        const localSnapshot = JSON.parse(startSnapshot);
+        const finalData = rpcChoice === 'merged' ? JSON.parse(JSON.stringify(mergedData)) : null;
+        const measureLimitBytes = (v) => Math.max(
+          syncCore.measureJsonBytes(v),
+          typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(v) : 0
+        );
+        const localBytes = measureLimitBytes(localSnapshot);
+        const finalBytes = finalData == null ? 0 : measureLimitBytes(finalData);
+        if (localBytes > MAX_STUDENT_STATE_BYTES || finalBytes > MAX_STUDENT_STATE_BYTES) {
+          releaseLock();
+          if (localBytes <= MAX_STUDENT_STATE_BYTES && rpcChoice === 'merged') {
+            $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+            pendingSyncConflict = { ...conflict, canResolve: true, manualOnly: true };
+            writeLocalNow();
+            $('syncConflictDescription').textContent = 'A versão combinada excedeu o limite de 8 MiB no formato do banco. Nenhuma versão foi descartada; escolha manter a versão deste dispositivo ou a versão da nuvem.';
+            showToast('A versão combinada excede 8 MiB no formato do banco. Escolha qual versão deseja manter.');
+          } else {
+            $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+            pendingSyncConflict = { ...conflict, canResolve: true, manualOnly: true };
+            writeLocalNow();
+            showToast('O estado local excede 8 MiB no formato do banco. Exporte um backup local e clique em "Reduzir dados neste dispositivo" para retomar a escolha.');
+          }
+          return false;
+        }
+
+        const remoteRevision = Number(conflict.remoteRevision) || 0;
+        const localRevision = Number(conflict.localRevision) || 0;
+        // Persistir o marcador resolutionPending antes de enviar a RPC (mesmo contrato de A-14):
+        // se o cache falhar por quota, abortar sem enviar ao servidor.
+        operation.phase = 'rpc';
+        if (!writeLocalNow()) {
+          operation.phase = 'done';
+          releaseLock();
+          setSyncPill('error', 'Conflito — cache local não atualizado');
+          showToast('Resolução não iniciada: não foi possível proteger o cache pessoal antes do envio. Libere espaço ou exporte um backup.');
+          return false;
+        }
+        invalidatePendingReads();
+        setSyncPill('saving', 'Resolvendo conflito...');
+
+        const rpcParams = {
           p_choice: rpcChoice,
           p_local_data: localSnapshot,
           p_final_data: finalData,
           p_expected_remote_revision: remoteRevision,
-          p_local_revision: Number(conflict.localRevision) || 0
-        });
-        if (error) throw error;
-        if (!activeUser || activeUser.id !== ownerId) return;
+          p_local_revision: localRevision
+        };
+        const rpcRes = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams))
+          : supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams));
+        const { data, error, status: rpcStatus, statusText: rpcStatusText } = rpcRes || {};
+        if (!isCurrent()) {
+          operation.phase = 'done';
+          releaseLock();
+          if (isSameOwner() && pendingSyncConflict === conflict) {
+            invalidatePendingReads();
+            pendingSyncConflict = { ...conflict, canResolve: false, manualOnly: true };
+            hasPendingCloudSync = true;
+            cloudStale = true;
+            cloudReady = false;
+            cloudSyncFailed = true;
+            writeLocalNow();
+          }
+          return false;
+        }
+        const rpcErr = typeof syncCore.normalizeRpcError === 'function'
+          ? syncCore.normalizeRpcError(error, rpcStatus, rpcStatusText)
+          : error;
+        if (rpcErr) throw rpcErr;
+
         const result = Array.isArray(data) ? data[0] : data;
+        const localChangedDuringRpc = db.updatedAt !== startUpdatedAt || JSON.stringify(serializeStudentState()) !== startSnapshot;
         if (!result || result.ok !== true) {
           if (result && result.stale) {
-            registerSyncConflict(result.latest_data || {}, Number(result.revision) || 0, new Date().toISOString(), stateRevision, true);
+            const staleRevision = Number(result.revision);
+            if (!Number.isSafeInteger(staleRevision) || staleRevision < 0) {
+              throw new Error('O servidor retornou uma revisão inválida ao atualizar o conflito.');
+            }
+            operation.phase = 'done';
+            releaseLock();
+            invalidatePendingReads();
+            registerSyncConflict(
+              result.latest_data && typeof result.latest_data === 'object' && !Array.isArray(result.latest_data) ? result.latest_data : {},
+              staleRevision,
+              new Date().toISOString(),
+              localRevision,
+              true,
+              Boolean(conflict.manualOnly || localChangedDuringRpc || (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent))
+            );
             showToast('A nuvem recebeu outra alteração. Atualizamos a comparação para você decidir novamente.');
-          } else {
-            throw new Error('O servidor não confirmou a resolução do conflito.');
+            return false;
           }
-          return;
+          throw new Error('O servidor não confirmou a resolução do conflito.');
+        }
+
+        const newRevision = Number(result.revision);
+        const expectedRevision = rpcChoice === 'cloud' ? remoteRevision : remoteRevision + 1;
+        const validLatest = result.latest_data == null || (typeof result.latest_data === 'object' && !Array.isArray(result.latest_data));
+        if (!Number.isSafeInteger(newRevision) || newRevision !== expectedRevision || !validLatest) {
+          throw new Error('Resposta inesperada ao resolver o conflito.');
         }
 
         const finalState = result.latest_data || (rpcChoice === 'cloud' ? (conflict.remoteData || {}) : (finalData || localSnapshot));
+        if (localChangedDuringRpc) {
+          // R-03: alterações locais feitas durante a RPC nunca são sobrescritas por applyLoadedDb.
+          operation.phase = 'done';
+          releaseLock();
+          invalidatePendingReads();
+          registerSyncConflict(finalState, newRevision, new Date().toISOString(), localRevision, true, true);
+          showToast('Seu progresso mudou durante a resolução. Compare as versões antes de escolher.');
+          return false;
+        }
+
+        operation.phase = 'done';
+        releaseLock();
+        invalidatePendingReads();
         applyLoadedDb(finalState);
-        stateRevision = Number(result.revision) || remoteRevision;
+        stateRevision = newRevision;
+        if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
+        rememberConfirmedMergeBase(finalState, stateRevision);
         pendingSyncConflict = null;
         hasPendingCloudSync = false;
         cloudStale = false;
         cloudReady = true;
         cloudSyncFailed = false;
+        if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
+        resolveSyncConflict.oversizedRejection = null;
+        if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
         hideSyncConflictModal();
-        writeLocalNow();
+        const cacheSaved = writeLocalNow();
         refreshCurrentView();
-        setSyncPill('synced', 'Sincronizado');
-        if (rpcChoice === 'merged') showToast('Progresso combinado. As versões originais do dispositivo e da nuvem foram preservadas no histórico.');
-        else if (rpcChoice === 'cloud') showToast('Versão da nuvem mantida. A versão original deste dispositivo está no Histórico de versões.');
-        else showToast('Versão deste dispositivo mantida. A versão original da nuvem está no Histórico de versões.');
+        setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Sincronizado' : 'Salvo na nuvem — cache local não atualizado');
+        if (!cacheSaved) {
+          showToast('Escolha confirmada na nuvem; o cache local não foi atualizado. Recarregue com conexão.');
+        } else if (rpcChoice === 'merged') {
+          showToast('Progresso combinado. As versões originais do dispositivo e da nuvem foram preservadas no histórico.');
+        } else if (rpcChoice === 'cloud') {
+          showToast('Versão da nuvem mantida. A versão original deste dispositivo está no Histórico de versões.');
+        } else {
+          showToast('Versão deste dispositivo mantida. A versão original da nuvem está no Histórico de versões.');
+        }
+        return true;
       } catch (err) {
         console.error('Falha ao resolver conflito entre dispositivos:', err);
-        showToast('Não foi possível concluir a escolha: ' + (err.message || err));
-        showSyncConflictModal(true);
+        const permanentRejection = typeof syncCore.isPermanentSyncRejection === 'function'
+          ? syncCore.isPermanentSyncRejection(err)
+          : { permanent: false, oversized: false, code: null };
+        if (isCurrent()) {
+          const hadSentRpc = operation.phase === 'rpc';
+          operation.phase = 'done';
+          releaseLock();
+          if (hadSentRpc && permanentRejection.permanent) {
+            // Rejeição definitiva de validação pré-gravação no PostgreSQL (SQLSTATE 22023 / HTTP 413):
+            // resolve_estudo_sync_conflict_v2 valida p_local_data antes de qualquer escolha (inclusive 'cloud').
+            invalidatePendingReads();
+            $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+            const mergedOnlyOversize = rpcChoice === 'merged' && /versão combinada/i.test(String(err?.message || ''));
+            if (permanentRejection.oversized && !mergedOnlyOversize) {
+              resolveSyncConflict.oversizedRejection = {
+                ownerId,
+                snapshot: startSnapshot || JSON.stringify(serializeStudentState()),
+                code: permanentRejection.code
+              };
+            }
+            pendingSyncConflict = {
+              ...conflict,
+              canResolve: true,
+              manualOnly: true
+            };
+            hasPendingCloudSync = true;
+            cloudStale = true;
+            cloudReady = false;
+            cloudSyncFailed = true;
+            const cacheSaved = writeLocalNow();
+            if (mergedOnlyOversize) {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'A versão combinada excedeu o limite de 8 MiB no formato do banco. Nenhuma versão foi descartada; escolha manter a versão deste dispositivo ou a versão da nuvem.'
+                : 'A versão combinada excedeu o limite de 8 MiB e o cache local não pôde ser atualizado. Escolha manter a versão deste dispositivo ou a versão da nuvem, ou exporte um backup.';
+              setSyncPill('error', cacheSaved ? 'Conflito — escolha qual versão manter' : 'Conflito — cache local não atualizado');
+              showToast('A versão combinada excede 8 MiB no formato do banco. Escolha qual versão deseja manter.');
+            } else if (permanentRejection.oversized) {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'O servidor rejeitou o snapshot deste dispositivo por exceder o limite de 8 MiB no formato do banco. Enquanto o estado local exceder 8 MiB, nenhuma escolha pode ser gravada no histórico. Exporte um backup local e clique em "Reduzir dados neste dispositivo" para remover itens antigos antes de retomar.'
+                : 'O servidor rejeitou o snapshot deste dispositivo por exceder o limite de 8 MiB e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup local e clique em "Reduzir dados neste dispositivo" antes de retomar.';
+              setSyncPill('error', cacheSaved
+                ? 'Limite de 8 MiB no servidor — reduza os dados para resolver'
+                : 'Limite de 8 MiB no servidor — cache local não atualizado');
+              showToast('O servidor rejeitou o snapshot local por exceder 8 MiB no formato do banco. Exporte um backup local e reduza os dados deste dispositivo para destravar a escolha.');
+            } else {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'O servidor rejeitou permanentemente esta versão (' + (permanentRejection.code || 'validação') + '). Seus dados locais foram preservados; exporte um backup antes de reorganizar os dados.'
+                : 'O servidor rejeitou permanentemente esta versão e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup.';
+              setSyncPill('error', cacheSaved ? 'Conflito — versão rejeitada pelo servidor' : 'Conflito — cache local não atualizado');
+              showToast('O servidor rejeitou a resolução por validação permanente. Exporte um backup antes de continuar.');
+            }
+          } else if (hadSentRpc) {
+            // A falha de transporte não prova que o servidor deixou de executar a resolução.
+            invalidatePendingReads();
+            pendingSyncConflict = {
+              ...conflict,
+              canResolve: false,
+              manualOnly: true
+            };
+            hasPendingCloudSync = true;
+            cloudStale = true;
+            cloudReady = false;
+            cloudSyncFailed = true;
+            const cacheSaved = writeLocalNow();
+            $('syncConflictDescription').textContent = cacheSaved
+              ? 'Não foi possível confirmar se a escolha anterior foi concluída na nuvem. Seu progresso local foi preservado; consulte a nuvem novamente antes de escolher.'
+              : 'Não foi possível confirmar se a escolha anterior foi concluída na nuvem e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup até consultar a nuvem novamente.';
+            setSyncPill('error', cacheSaved ? 'Conflito — aguardando confirmação' : 'Conflito — cache local não atualizado');
+            showToast(cacheSaved
+              ? 'Não foi possível confirmar a resolução na nuvem. Consulte a nuvem novamente antes de escolher.'
+              : 'Não foi possível confirmar a resolução na nuvem nem atualizar o cache local. Mantenha esta aba aberta ou exporte um backup.');
+          } else {
+            showToast('Não foi possível concluir a escolha: ' + (err.message || err));
+          }
+        } else {
+          const hadSentRpc = operation.phase === 'rpc';
+          operation.phase = 'done';
+          releaseLock();
+          if (hadSentRpc && isSameOwner() && pendingSyncConflict === conflict) {
+            invalidatePendingReads();
+            pendingSyncConflict = { ...conflict, canResolve: false, manualOnly: true };
+            hasPendingCloudSync = true;
+            cloudStale = true;
+            cloudReady = false;
+            cloudSyncFailed = true;
+            writeLocalNow();
+          }
+        }
+        return false;
       } finally {
         if (pendingSyncConflict) showSyncConflictModal(Boolean(pendingSyncConflict.canResolve));
+        releaseLock();
       }
     }
 
@@ -3580,10 +4403,16 @@
         status.textContent = 'Entre na sua conta para consultar o histórico.';
         return;
       }
+      const request = ++versionHistoryRequest;
+      const ownerId = activeUser.id, generation = authGeneration;
+      const isCurrent = () => activeUser?.id === ownerId && authGeneration === generation && request === versionHistoryRequest;
       status.textContent = 'Carregando versões preservadas...';
       list.innerHTML = '';
       try {
-        const { data, error } = await supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 });
+        const { data, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 }))
+          : supabaseClient.rpc('get_estudo_state_versions', { p_limit: 60 }));
+        if (!isCurrent()) return;
         if (error) throw error;
         const versions = Array.isArray(data) ? data : [];
         if (!versions.length) {
@@ -3596,7 +4425,7 @@
           const source = sourceLabels[version.source] || 'Versão preservada';
           const when = version.created_at ? new Date(version.created_at).toLocaleString('pt-BR') : 'Data não disponível';
           const summary = summarizeStudentVersion(version.data || {});
-          const disabled = !cloudReady || cloudStale || hasPendingCloudSync;
+          const disabled = !cloudReady || cloudStale || hasPendingCloudSync || saveInFlight || Boolean(restoreOperation);
           return `<div class="saved-version-item">
             <div class="saved-version-main">
               <div class="saved-version-meta"><span class="saved-version-source">${escapeHtml(source)}</span><span>Conflito ${escapeHtml(String(version.conflict_id || '').slice(0, 8))}</span></div>
@@ -3607,87 +4436,281 @@
           </div>`;
         }).join('');
       } catch (err) {
-        status.textContent = 'Não foi possível carregar o histórico: ' + (err.message || err);
+        if (isCurrent()) status.textContent = 'Não foi possível carregar o histórico: ' + (err.message || err);
       }
     }
 
+    function canRestoreStudentVersion() {
+      return Boolean(activeUser && supabaseClient && navigator.onLine && cloudReady && !cloudStale &&
+        !pendingSyncConflict && !hasPendingCloudSync && !saveInFlight && !saveInFlightPromise);
+    }
+
     async function restoreStudentVersion(versionId) {
-      if (!activeUser || !navigator.onLine || !cloudReady || cloudStale || hasPendingCloudSync) {
+      if (restoreOperation || !canRestoreStudentVersion()) {
         showToast('Sincronize suas alterações atuais antes de restaurar uma versão anterior.');
         return;
       }
-      if (!(await showConfirmModal('Restaurar versão anterior', 'O progresso atual será preservado no histórico antes da restauração. Deseja continuar?', 'Restaurar versão', true))) return;
-      const ownerId = activeUser.id;
+      const operation = {
+        ownerId: activeUser.id, generation: authGeneration, revision: stateRevision,
+        snapshot: JSON.stringify(serializeStudentState()), phase: 'confirm'
+      };
+      restoreOperation = operation;
+      const sameOwner = () => restoreOperation === operation && activeUser?.id === operation.ownerId;
+      const isCurrent = () => sameOwner() && authGeneration === operation.generation;
+      const unchanged = () => stateRevision === operation.revision &&
+        JSON.stringify(serializeStudentState()) === operation.snapshot;
       try {
-        const { data, error } = await supabaseClient.rpc('restore_estudo_state_version', {
-          p_version_id: versionId,
-          p_expected_revision: stateRevision
-        });
-        if (error) throw error;
-        if (!activeUser || activeUser.id !== ownerId) return;
-        const result = Array.isArray(data) ? data[0] : data;
-        if (!result || result.ok !== true) {
-          if (result && result.stale) {
-            registerSyncConflict(result.state_data || {}, Number(result.revision) || 0, new Date().toISOString(), stateRevision, true);
-            showToast('Seu progresso mudou em outro dispositivo. Compare as versões antes de restaurar.');
-          } else throw new Error('O servidor não confirmou a restauração.');
+        if (!(await showConfirmModal('Restaurar versão anterior', 'O progresso atual será preservado no histórico antes da restauração. Deseja continuar?', 'Restaurar versão', true))) return;
+        if (!isCurrent()) return;
+        if (!canRestoreStudentVersion() || !unchanged()) {
+          showToast('O progresso mudou durante a confirmação. Sincronize e escolha a versão novamente.');
           return;
         }
-        applyLoadedDb(result.state_data || {});
-        stateRevision = Number(result.revision) || stateRevision;
+        // Persistir a intenção antes da RPC. Uma recarga ou resposta perdida
+        // não autoriza uma nova gravação automática sobre a restauração.
+        operation.phase = 'rpc';
+        if (!writeLocalNow()) {
+          operation.phase = 'done';
+          showToast('Restauração não iniciada: não foi possível proteger o cache pessoal.');
+          return;
+        }
+        globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+        if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+        setSyncPill('saving', 'Restaurando versão...');
+        const restoreArgs = { p_version_id: versionId, p_expected_revision: operation.revision };
+        const { data, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(operation.ownerId, operation.generation, () => supabaseClient.rpc('restore_estudo_state_version', restoreArgs))
+          : supabaseClient.rpc('restore_estudo_state_version', restoreArgs));
+        if (!isCurrent()) return;
+        if (error) throw error;
+        const result = Array.isArray(data) ? data[0] : data;
+        const revision = Number(result?.revision);
+        const validState = result?.state_data && typeof result.state_data === 'object' && !Array.isArray(result.state_data);
+        if (!Number.isSafeInteger(revision) || revision < 0 || !validState ||
+            (result.ok !== true && result.stale !== true) || (result.ok === true && revision !== operation.revision + 1))
+          throw new Error('Resposta inesperada ao restaurar a versão.');
+        if (result.stale || !unchanged() || hasPendingCloudSync || cloudStale || pendingSyncConflict) {
+          operation.phase = 'done';
+          globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+          if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+          registerSyncConflict(result.state_data, revision, new Date().toISOString(), operation.revision, true, true);
+          showToast('Seu progresso mudou durante a restauração. Compare as versões antes de escolher.');
+          return;
+        }
+        applyLoadedDb(result.state_data);
+        stateRevision = revision;
+        rememberConfirmedMergeBase(result.state_data, revision);
         pendingSyncConflict = null;
         hasPendingCloudSync = false;
         cloudStale = false;
         cloudReady = true;
         cloudSyncFailed = false;
-        writeLocalNow();
+        if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
+        operation.phase = 'done';
+        globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+        if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+        const saved = writeLocalNow();
         refreshCurrentView();
-        setSyncPill('synced', 'Sincronizado');
-        showToast('Versão restaurada. O estado anterior também foi preservado no histórico.');
-        await loadVersionHistory();
+        setSyncPill(saved !== false ? 'synced' : 'error', saved !== false ? 'Sincronizado' : 'Salvo na nuvem — cache local não atualizado');
+        showToast(saved
+          ? 'Versão restaurada. O estado anterior também foi preservado no histórico.'
+          : 'Versão restaurada na nuvem; o cache local não foi atualizado. Recarregue com conexão.');
       } catch (err) {
-        showToast('Não foi possível restaurar a versão: ' + (err.message || err));
+        if (!isCurrent()) return;
+        if (operation.phase === 'rpc') {
+          // A falha de transporte não prova que o servidor deixou de executar.
+          operation.phase = 'done';
+          globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+          if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+          registerSyncConflict({}, operation.revision, null, operation.revision, false, true);
+          showToast('Não foi possível confirmar a restauração. Seu progresso local foi preservado; consulte a nuvem novamente.');
+        } else {
+          showToast('Não foi possível concluir a restauração: ' + (err.message || err));
+        }
+      } finally {
+        if (sameOwner()) {
+          // Renovações normais não mudam a geração; se outra transição da
+          // mesma identidade tiver ocorrido, tratar a RPC como não confirmada.
+          if (operation.phase === 'rpc') {
+            operation.phase = 'done';
+            globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+            if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+            registerSyncConflict({}, operation.revision, null, operation.revision, false, true);
+          }
+          restoreOperation = null;
+          if (activeUser?.id === operation.ownerId && authGeneration === operation.generation &&
+              currentView === 'backup' && !pendingSyncConflict) await loadVersionHistory();
+        }
       }
     }
 
+    // Carregamento remoto em voo único: chamadas concorrentes (retry, 'online',
+    // flush, troca de sessão) para a mesma conta/geração/época compartilham a mesma consulta.
     async function loadFromCloud(options = {}) {
-      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser) return false;
+      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || restoreOperation?.phase === 'rpc' || resolvingConflict) return false;
+      const generation = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
+      const currentEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
+      const key = activeUser.id + '|' + generation + '|' + currentEpoch + '|' + (options.forceRemote ? 'r' : 'c');
+      const current = loadFromCloud.inFlight;
+      if (current && current.key === key) return current.promise;
+      const entry = { key };
+      entry.promise = loadFromCloudOnce(options).finally(() => { if (loadFromCloud.inFlight === entry) loadFromCloud.inFlight = null; });
+      loadFromCloud.inFlight = entry;
+      return entry.promise;
+    }
+
+    async function loadFromCloudOnce(options = {}) {
+      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || restoreOperation?.phase === 'rpc' || resolvingConflict) return false;
       clearTimeout(cloudLoadRetryTimer);
       const requestUserId = activeUser.id;
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
-      const isCurrentRequest = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
+      const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
+      const startUpdatedAt = db.updatedAt;
+      const startSnapshot = JSON.stringify(serializeStudentState());
+      const hasPendingBeforeLoad = Boolean(hasPendingCloudSync || pendingSyncConflict);
+      const wasHydratedForUser = Boolean(typeof hydratedUserId !== 'undefined' && hydratedUserId === requestUserId);
+      const cached = options.forceRemote ? null : readUserCache();
+      const localRevision = (wasHydratedForUser || Number(stateRevision) > 0) ? (Number(stateRevision) || 0) : (Number(cached?.revision) || 0);
+      // Revalida intenções manuais e conflitos dinamicamente após o await (defesa em profundidade
+      // contra mutações em memória ou no cache ocorridas enquanto a leitura estava em trânsito).
+      const hasUncertainNow = () => {
+        const freshCached = options.forceRemote ? null : readUserCache();
+        return Boolean(
+          cached?.restorePending || cached?.resolutionPending || cached?.syncConflict?.manualOnly ||
+          freshCached?.restorePending || freshCached?.resolutionPending || freshCached?.syncConflict?.manualOnly ||
+          pendingSyncConflict?.manualOnly
+        );
+      };
+      const hasConflictNow = () => {
+        const freshCached = options.forceRemote ? null : readUserCache();
+        return Boolean(cached?.syncConflict || freshCached?.syncConflict || pendingSyncConflict);
+      };
+      const getDeliberateIntentNow = () => {
+        const freshCached = options.forceRemote ? null : readUserCache();
+        return (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
+          freshCached?.manualSyncIntent || cached?.manualSyncIntent || null;
+      };
+      // Preserva a memória se houve edição durante o GET ou já existiam alterações locais
+      // pendentes/mais recentes em memória antes da consulta (ex.: cache desatualizado por quota).
+      const editedDuringLoad = () => db.updatedAt !== startUpdatedAt || JSON.stringify(serializeStudentState()) !== startSnapshot;
+      const hasLocalMemoryAheadOfCache = () => hasPendingBeforeLoad ||
+        (wasHydratedForUser && Boolean(cached?.data) && (Number(db.updatedAt) || 0) > (Number(cached.data.updatedAt) || 0));
+      const preserveMemory = () => editedDuringLoad() || hasLocalMemoryAheadOfCache() || Boolean(pendingSyncConflict);
+      const isCurrentRequest = () => Boolean(
+        activeUser &&
+        activeUser.id === requestUserId &&
+        authGeneration === requestGeneration &&
+        (Number(globalThis.__estudoSyncEpoch) || 0) === requestEpoch &&
+        !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) &&
+        restoreOperation?.phase !== 'rpc'
+      );
+      loadFromCloud.lastOfflineOutcome = null;
       cloudReady = false;
       setSyncPill('saving', 'Carregando sua conta...');
-      const cached = options.forceRemote ? null : readUserCache();
       try {
-        const { data: remote, error } = await supabaseClient.from('estudo_student_states')
-          .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle();
+        const { data: remote, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(requestUserId, requestGeneration, (signal) => {
+            const q = supabaseClient.from('estudo_student_states')
+              .select('data, revision, updated_at').eq('user_id', requestUserId);
+            return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+          })
+          : supabaseClient.from('estudo_student_states')
+            .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle());
         if (!isCurrentRequest()) return false;
         if (error) throw error;
+        const uncertainNow = hasUncertainNow();
+        const conflictNow = hasConflictNow();
+        const deliberateIntentNow = getDeliberateIntentNow();
+        if (preserveMemory()) {
+          const remoteRevision = remote ? Number(remote.revision) || 0 : 0;
+          hasPendingCloudSync = true;
+          if (typeof pendingManualSyncIntent !== 'undefined' && deliberateIntentNow) {
+            pendingManualSyncIntent = deliberateIntentNow;
+          }
+          if (uncertainNow) {
+            // A-14 / R-03: restauração ou resolução de resultado incerto nunca autoriza push nem mesclagem automática.
+            if (remote) {
+              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, true);
+            } else {
+              registerSyncConflict({}, 0, null, localRevision, false, true);
+              return false;
+            }
+          } else if (conflictNow || (remote && remoteRevision !== localRevision)) {
+            const manualOnly = Boolean(deliberateIntentNow);
+            if (manualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            if (remote) {
+              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, manualOnly);
+            } else {
+              registerSyncConflict({}, 0, null, localRevision, false, manualOnly);
+              return false;
+            }
+          } else {
+            stateRevision = remote ? remoteRevision : 0;
+            if (deliberateIntentNow) {
+              if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            } else if (remote) {
+              rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
+            } else {
+              rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
+            }
+            cloudStale = false; cloudReady = true; pendingSyncConflict = null;
+            writeLocalNow(); await pushStudentState();
+          }
+          if (!isCurrentRequest()) return false;
+          refreshCurrentView();
+          return true;
+        }
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
-          if (cached && cached.pending && (cached.syncConflict || Number(cached.revision) !== remoteRevision)) {
+          if (cached && (uncertainNow || (cached.pending && (conflictNow || Number(cached.revision) !== remoteRevision)))) {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
+            if (deliberateIntentNow && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             applyLoadedDb(cached.data);
-            const localRevision = Number(cached.revision) || 0;
-            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true);
+            const cachedRevision = Number(cached.revision) || 0;
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow || deliberateIntentNow));
           } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
+            if (deliberateIntentNow) {
+              if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            } else {
+              rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
+            }
             applyLoadedDb(cached.data); stateRevision = remoteRevision;
             hasPendingCloudSync = true; cloudStale = false; cloudReady = true;
             pendingSyncConflict = null;
             writeLocalNow(); await pushStudentState();
           } else {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
             applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
+            rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
-            writeLocalNow(); setSyncPill('synced', 'Sincronizado');
+            const cacheSaved = writeLocalNow();
+            setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Sincronizado' : 'Salvo na nuvem — cache local não atualizado');
           }
         } else {
           const initial = cached && cached.data ? cached.data : null;
           if (initial) applyLoadedDb(initial); else applyLoadedDb({});
+          if (uncertainNow) {
+            registerSyncConflict({}, 0, null, Number(cached?.revision) || 0, false, true);
+            return false;
+          }
           stateRevision = 0; cloudStale = false; cloudReady = true;
           if (hasStudentData(initial)) {
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = cached?.pending ? deliberateIntentNow : null;
+            if (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) {
+              if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            } else {
+              rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
+            }
             hasPendingCloudSync = true; writeLocalNow(); await pushStudentState();
           } else {
-            hasPendingCloudSync = false; writeLocalNow(); setSyncPill('synced', 'Conta sincronizada');
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
+            rememberConfirmedMergeBase(serializeStudentState(buildLoadedStudentDb({}, [])), 0);
+            hasPendingCloudSync = false;
+            const cacheSaved = writeLocalNow();
+            setSyncPill(cacheSaved !== false ? 'synced' : 'error', cacheSaved !== false ? 'Conta sincronizada' : 'Conta sincronizada — cache local não atualizado');
           }
         }
         if (!isCurrentRequest()) return false;
@@ -3696,39 +4719,112 @@
       } catch (err) {
         if (!isCurrentRequest()) return false;
         console.warn('Falha ao carregar dados da conta:', err);
-        if (cached && cached.data) {
-          applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
-          hasPendingCloudSync = Boolean(cached.pending); cloudReady = false; cloudSyncFailed = true;
-          if (cached.syncConflict) {
+        const uncertainNow = hasUncertainNow();
+        const conflictNow = hasConflictNow();
+        const deliberateIntentNow = getDeliberateIntentNow();
+        if (typeof pendingManualSyncIntent !== 'undefined' && deliberateIntentNow) {
+          pendingManualSyncIntent = deliberateIntentNow;
+        }
+        if (preserveMemory()) {
+          hasPendingCloudSync = true; cloudReady = false; cloudSyncFailed = true;
+          if (uncertainNow || conflictNow) {
+            const existing = pendingSyncConflict || cached?.syncConflict || null;
             pendingSyncConflict = {
-              remoteData: cached.syncConflict.remoteData || {},
-              remoteRevision: Number(cached.syncConflict.remoteRevision) || 0,
-              remoteUpdatedAt: cached.syncConflict.remoteUpdatedAt || null,
-              localRevision: Number(cached.revision) || 0,
-              detectedAt: cached.syncConflict.detectedAt || new Date().toISOString(),
-              canResolve: false
+              remoteData: existing?.remoteData || {},
+              remoteRevision: Number(existing?.remoteRevision) || 0,
+              remoteUpdatedAt: existing?.remoteUpdatedAt || null,
+              localRevision,
+              detectedAt: existing?.detectedAt || new Date().toISOString(),
+              canResolve: false,
+              manualOnly: Boolean(uncertainNow || deliberateIntentNow)
             };
             cloudStale = true;
-            setSyncPill('error', 'Conflito — aguardando conexão');
+          }
+          const cacheSaved = writeLocalNow();
+          loadFromCloud.lastOfflineOutcome = cacheSaved ? 'preserved' : 'cache_write_failed';
+          if (pendingSyncConflict) {
+            if (pendingSyncConflict.manualOnly) {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'A operação anterior não pôde ser confirmada. Seu progresso local foi preservado; consulte a nuvem antes de escolher.'
+                : 'A operação anterior não pôde ser confirmada e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup até consultar a nuvem.';
+            }
+            setSyncPill('error', cacheSaved ? 'Conflito — aguardando conexão' : 'Conflito — cache local não atualizado');
             showSyncConflictModal(false);
           } else {
-            setSyncPill('error', 'Offline — cache deste dispositivo');
+            setSyncPill('error', cacheSaved ? 'Offline — alterações salvas neste dispositivo' : 'Offline — cache local não atualizado');
+          }
+          scheduleCloudLoadRetry(); return false;
+        }
+        if (cached && cached.data) {
+          applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
+          if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict && !deliberateIntentNow) {
+            rememberConfirmedMergeBase(cached.data, stateRevision);
+          } else if (deliberateIntentNow && typeof confirmedMergeBase !== 'undefined') {
+            confirmedMergeBase = null;
+          }
+          hasPendingCloudSync = Boolean(cached.pending || deliberateIntentNow); cloudReady = false; cloudSyncFailed = true;
+          const isVolatileOnly = Boolean(cached.__volatile);
+          loadFromCloud.lastOfflineOutcome = isVolatileOnly ? 'cache_write_failed' : 'preserved';
+          if (conflictNow || uncertainNow) {
+            pendingSyncConflict = {
+              remoteData: cached.syncConflict?.remoteData || {},
+              remoteRevision: Number(cached.syncConflict?.remoteRevision) || 0,
+              remoteUpdatedAt: cached.syncConflict?.remoteUpdatedAt || null,
+              localRevision: Number(cached.revision) || 0,
+              detectedAt: cached.syncConflict?.detectedAt || new Date().toISOString(),
+              canResolve: false,
+              manualOnly: Boolean(uncertainNow || deliberateIntentNow)
+            };
+            cloudStale = true;
+            if (pendingSyncConflict.manualOnly) {
+              $('syncConflictDescription').textContent = isVolatileOnly
+                ? 'A operação anterior não pôde ser confirmada e o cache local não foi gravado no dispositivo. Mantenha esta aba aberta ou exporte um backup até consultar a nuvem.'
+                : 'A operação anterior não pôde ser confirmada. Seu progresso local foi preservado; consulte a nuvem antes de escolher.';
+            }
+            setSyncPill('error', isVolatileOnly ? 'Conflito — apenas nesta aba (cache não gravado)' : 'Conflito — aguardando conexão');
+            showSyncConflictModal(false);
+          } else {
+            setSyncPill('error', isVolatileOnly ? 'Offline — apenas nesta aba (cache não gravado)' : 'Offline — cache deste dispositivo');
           }
           scheduleCloudLoadRetry(); return false;
         }
         cloudReady = false; cloudSyncFailed = true;
+        loadFromCloud.lastOfflineOutcome = 'unavailable';
         setSyncPill('error', 'Falha ao carregar a conta'); scheduleCloudLoadRetry(); return false;
       }
     }
 
     // Grava apenas os dados pessoais. A biblioteca compartilhada usa outra tabela e permissões próprias.
-    function pushStudentState() {
-      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale) return Promise.resolve();
+    function pushStudentState(options = {}) {
+      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      if (!HAS_SUPABASE_SYNC || !supabaseClient || !activeUser || !cloudReady || cloudStale || restoreOperation?.phase === 'rpc' || resolvingConflict) return Promise.resolve();
       clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = null;
       clearTimeout(retryTimer);
-      if (saveInFlight) { saveQueued = true; return saveInFlightPromise || Promise.resolve(); }
+      retryTimer = null;
 
       const ownerId = activeUser.id;
+      const generation = authGeneration;
+      const manualRetry = Boolean(options && options.manual);
+      const currentPerm = pushStudentState.permanentRejection;
+      if (currentPerm && currentPerm.ownerId === ownerId) {
+        const preflightSnapshot = JSON.stringify(serializeStudentState());
+        if (currentPerm.snapshot === preflightSnapshot) {
+          if (!manualRetry) return Promise.resolve();
+        } else {
+          pushStudentState.permanentRejection = null;
+          oversizedStateWarned = false;
+        }
+      }
+      const currentOp = pushStudentState.activeOp;
+      if (saveInFlight && currentOp && currentOp.ownerId === ownerId && currentOp.generation === generation) {
+        saveQueued = true;
+        return saveInFlightPromise || Promise.resolve();
+      }
+
+      const op = { ownerId, generation };
+      const isCurrentSave = () => Boolean(activeUser && activeUser.id === ownerId && authGeneration === generation && pushStudentState.activeOp === op);
+      pushStudentState.activeOp = op;
       saveInFlight = true;
       saveQueued = false;
       hasPendingCloudSync = true;
@@ -3736,37 +4832,59 @@
 
       const drain = async () => {
         let lastSentVersion = -1;
+        let lastSentSnapshot = '';
+        let lastAttemptSnapshot = '';
         try {
           do {
             saveQueued = false;
-            if (!activeUser || activeUser.id !== ownerId || !cloudReady || cloudStale) return;
+            const conflictActive = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+            if (!isCurrentSave() || !cloudReady || cloudStale || restoreOperation?.phase === 'rpc' || conflictActive) return;
             const sentVersion = db.updatedAt;
             const expectedRevision = stateRevision;
-            const payload = serializeStudentState();
-            const payloadBytes = syncCore.measureJsonBytes(payload);
+            const payload = JSON.parse(JSON.stringify(serializeStudentState()));
+            const sentSnapshot = JSON.stringify(payload);
+            lastAttemptSnapshot = sentSnapshot;
+            const compactBytes = syncCore.measureJsonBytes(payload);
+            const jsonbBytes = typeof syncCore.measurePostgresJsonbTextBytes === 'function'
+              ? syncCore.measurePostgresJsonbTextBytes(payload)
+              : compactBytes;
+            const payloadBytes = Math.max(compactBytes, jsonbBytes);
             if (payloadBytes > MAX_STUDENT_STATE_BYTES) {
+              pushStudentState.permanentRejection = {
+                ownerId,
+                snapshot: sentSnapshot,
+                code: 'CLIENT_SIZE_LIMIT',
+                oversized: true
+              };
               hasPendingCloudSync = true;
               cloudSyncFailed = true;
-              writeLocalNow();
-              setSyncPill('error', 'Estado grande demais para sincronizar');
-              if (!oversizedStateWarned) {
+              const cacheSaved = writeLocalNow();
+              setSyncPill('error', cacheSaved !== false ? 'Limite de 8 MiB atingido — exporte um backup' : 'Limite de 8 MiB — cache local não atualizado');
+              if (!oversizedStateWarned || manualRetry) {
                 oversizedStateWarned = true;
-                showToast('Seu progresso excedeu o limite de 8 MiB por estado. O histórico local foi mantido, mas a sincronização está pausada. Exporte um backup antes de reorganizar os dados.');
+                showToast(cacheSaved !== false
+                  ? 'Seu progresso excedeu o limite de 8 MiB no formato do banco. O histórico local foi mantido e a sincronização foi pausada. Exporte um backup e reduza simulados antigos ou sessões salvas para retomar.'
+                  : 'Seu progresso excedeu o limite de 8 MiB no formato do banco e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup e reduza os dados para retomar.');
               }
               return;
             }
             if (payloadBytes >= WARN_STUDENT_STATE_BYTES && !stateSizeWarningShown) {
               stateSizeWarningShown = true;
-              showToast('Seu progresso está próximo do limite de sincronização (8 MiB). Exporte um backup preventivo em Backup e dados.');
+              showToast('Seu progresso está próximo do limite de sincronização (8 MiB no formato do banco). Exporte um backup preventivo em Backup e dados.');
             } else if (payloadBytes < WARN_STUDENT_STATE_BYTES) {
               stateSizeWarningShown = false;
-              oversizedStateWarned = false;
+              if (!pushStudentState.permanentRejection) oversizedStateWarned = false;
             }
-            const { data, error } = await supabaseClient.rpc('save_estudo_state', {
-              p_data: payload, p_expected_revision: expectedRevision
-            });
-            if (!activeUser || activeUser.id !== ownerId) return;
-            if (error) throw new Error(error.message || 'Falha ao salvar os dados.');
+            const saveArgs = { p_data: payload, p_expected_revision: expectedRevision };
+            const rpcRes = await (typeof runIdentityScoped === 'function'
+              ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('save_estudo_state', saveArgs))
+              : supabaseClient.rpc('save_estudo_state', saveArgs));
+            const { data, error, status: rpcStatus, statusText: rpcStatusText } = rpcRes || {};
+            if (!isCurrentSave()) return;
+            const rpcErr = typeof syncCore.normalizeRpcError === 'function'
+              ? syncCore.normalizeRpcError(error, rpcStatus, rpcStatusText)
+              : error;
+            if (rpcErr) throw rpcErr;
 
             const result = Array.isArray(data) ? data[0] : data;
             if (result && result.stale) {
@@ -3775,47 +4893,119 @@
               cloudStale = true;
               cloudReady = false;
               const localRevision = stateRevision;
-              const { data: remote, error: remoteError } = await supabaseClient
-                .from('estudo_student_states')
-                .select('data, revision, updated_at')
-                .eq('user_id', ownerId)
-                .maybeSingle();
-              if (!activeUser || activeUser.id !== ownerId) return;
+              const { data: remote, error: remoteError } = await (typeof runIdentityScoped === 'function'
+                ? runIdentityScoped(ownerId, generation, (signal) => {
+                  const q = supabaseClient
+                    .from('estudo_student_states')
+                    .select('data, revision, updated_at')
+                    .eq('user_id', ownerId);
+                  return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+                })
+                : supabaseClient
+                  .from('estudo_student_states')
+                  .select('data, revision, updated_at')
+                  .eq('user_id', ownerId)
+                  .maybeSingle());
+              if (!isCurrentSave()) return;
+              const manualOnly = Boolean(typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent);
               if (remoteError) {
-                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false);
+                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false, manualOnly);
                 console.warn('Não foi possível consultar a versão concorrente:', remoteError);
               } else {
                 registerSyncConflict(remote?.data || {}, Number(remote?.revision ?? result.revision) || 0,
-                  remote?.updated_at || null, localRevision, true);
+                  remote?.updated_at || null, localRevision, true, manualOnly);
               }
               return;
             }
-            if (!result || result.ok !== true) throw new Error('Resposta inesperada ao salvar os dados.');
-            stateRevision = Number(result.revision) || stateRevision;
+            if (!result || result.ok !== true || !Number.isSafeInteger(Number(result.revision)) || Number(result.revision) !== expectedRevision + 1)
+              throw new Error('Resposta inesperada ao salvar os dados.');
+            stateRevision = Number(result.revision);
+            if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
+            pushStudentState.permanentRejection = null;
+            oversizedStateWarned = false;
+            rememberConfirmedMergeBase(payload, stateRevision);
             cloudSyncFailed = false;
             lastSentVersion = sentVersion;
-            if (saveQueued || db.updatedAt !== sentVersion) {
+            lastSentSnapshot = sentSnapshot;
+            const editedDuringSave = saveQueued || db.updatedAt !== sentVersion || JSON.stringify(serializeStudentState()) !== sentSnapshot;
+            if (editedDuringSave) {
               hasPendingCloudSync = true;
-              writeLocalNow();
+              const cacheSaved = writeLocalNow();
+              if (cacheSaved === false) setSyncPill('error', 'Salvando alterações — cache local não atualizado');
             } else {
               hasPendingCloudSync = false;
-              writeLocalNow();
-              setSyncPill('synced', 'Sincronizado');
+              const cacheSaved = writeLocalNow();
+              if (cacheSaved !== false) {
+                setSyncPill('synced', 'Sincronizado');
+              } else {
+                // Servidor confirmou a gravação, mas o cache local falhou: sinalizar honestamente sem apagar cache.
+                setSyncPill('error', 'Salvo na nuvem — cache local não atualizado');
+                showToast('Alterações salvas na nuvem, mas o cache deste dispositivo não pôde ser atualizado. Libere espaço ou exporte um backup.');
+              }
             }
-          } while (activeUser && activeUser.id === ownerId && !cloudStale &&
-            (saveQueued || (lastSentVersion >= 0 && db.updatedAt !== lastSentVersion)));
+          } while (isCurrentSave() && cloudReady && !cloudStale &&
+            restoreOperation?.phase !== 'rpc' && !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) &&
+            (saveQueued || (lastSentVersion >= 0 && (db.updatedAt !== lastSentVersion || JSON.stringify(serializeStudentState()) !== lastSentSnapshot))));
         } catch (err) {
-          if (activeUser && activeUser.id === ownerId) {
+          if (isCurrentSave()) {
             hasPendingCloudSync = true;
             cloudSyncFailed = true;
             console.warn('Falha ao sincronizar a conta:', err);
-            writeLocalNow();
-            setSyncPill('error', 'Falha ao sincronizar — nova tentativa');
-            retryTimer = setTimeout(pushStudentState, 20000);
+            const cacheSaved = writeLocalNow();
+            const isAuthError = err?.status === 401 || err?.code === '42501' ||
+              /jwt|expired|autentica|unauthorized|invalid claim/i.test(String(err?.message || ''));
+            const perm = typeof syncCore.isPermanentSyncRejection === 'function'
+              ? syncCore.isPermanentSyncRejection(err)
+              : { permanent: false, oversized: false, code: null };
+            if (isAuthError) {
+              setSyncPill('error', cacheSaved !== false
+                ? 'Sessão expirada — alterações salvas neste dispositivo'
+                : 'Sessão expirada — cache local não atualizado');
+            } else if (perm.permanent) {
+              // R-13: rejeição permanente do servidor (ex.: SQLSTATE 22023 / 8 MiB em jsonb::text / HTTP 413)
+              // não agenda retryTimer infinito, preserva cache/intenção e retoma quando o estado mudar.
+              clearTimeout(retryTimer);
+              retryTimer = null;
+              pushStudentState.permanentRejection = {
+                ownerId,
+                snapshot: lastAttemptSnapshot || JSON.stringify(serializeStudentState()),
+                code: perm.code,
+                oversized: perm.oversized
+              };
+              if (perm.oversized) {
+                setSyncPill('error', cacheSaved !== false
+                  ? 'Limite de 8 MiB no servidor — exporte um backup'
+                  : 'Limite de 8 MiB no servidor — cache local não atualizado');
+                if (!oversizedStateWarned || manualRetry) {
+                  oversizedStateWarned = true;
+                  showToast(cacheSaved !== false
+                    ? 'O servidor rejeitou o salvamento por exceder o limite de 8 MiB no formato do banco. Seus dados locais foram preservados; exporte um backup e remova simulados antigos ou sessões salvas para retomar a sincronização.'
+                    : 'O servidor rejeitou o salvamento por exceder o limite de 8 MiB e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup e reduza os dados para retomar.');
+                }
+              } else {
+                setSyncPill('error', cacheSaved !== false
+                  ? 'Sincronização pausada — revise os dados'
+                  : 'Sincronização pausada — cache local não atualizado');
+                showToast(cacheSaved !== false
+                  ? 'O servidor rejeitou permanentemente o salvamento (' + (perm.code || 'validação') + '). Seus dados locais foram preservados; exporte um backup antes de reorganizar os dados.'
+                  : 'O servidor rejeitou permanentemente o salvamento e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup.');
+              }
+            } else {
+              setSyncPill('error', cacheSaved !== false
+                ? 'Falha ao sincronizar — nova tentativa'
+                : 'Falha ao sincronizar e atualizar cache local');
+              retryTimer = setTimeout(() => {
+                retryTimer = null;
+                if (activeUser && activeUser.id === ownerId && authGeneration === generation) pushStudentState();
+              }, 20000);
+            }
           }
         } finally {
-          saveInFlight = false;
-          saveInFlightPromise = null;
+          if (pushStudentState.activeOp === op) {
+            pushStudentState.activeOp = null;
+            saveInFlight = false;
+            saveInFlightPromise = null;
+          }
         }
       };
       saveInFlightPromise = drain();
@@ -3825,36 +5015,94 @@
     function persistDb(immediate = false) {
       db.updatedAt = Math.max(Date.now(), (db.updatedAt || 0) + 1);
       hasPendingCloudSync = Boolean(activeUser);
+      const scheduledOwnerId = activeUser?.id || null;
+      const scheduledGeneration = authGeneration;
+      const persistLocal = () => {
+        if (!activeUser || activeUser.id !== scheduledOwnerId || authGeneration !== scheduledGeneration) return false;
+        const saved = writeLocalNow();
+        if (saved === false && (!HAS_SUPABASE_SYNC || !cloudReady || cloudStale || !navigator.onLine)) {
+          setSyncPill('error', 'Falha ao atualizar o cache local');
+        } else if (saved !== false && cloudStale && pendingSyncConflict &&
+          typeof conflictReorganizeMode !== 'undefined' && conflictReorganizeMode) {
+          const currentSnap = serializeStudentState();
+          const currentBytes = Math.max(
+            syncCore.measureJsonBytes(currentSnap),
+            typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(currentSnap) : 0
+          );
+          const stillRejected = Boolean(
+            typeof resolveSyncConflict === 'function' &&
+            resolveSyncConflict.oversizedRejection &&
+            resolveSyncConflict.oversizedRejection.ownerId === activeUser.id &&
+            resolveSyncConflict.oversizedRejection.snapshot === JSON.stringify(currentSnap)
+          );
+          if (currentBytes <= MAX_STUDENT_STATE_BYTES && !stillRejected) {
+            setSyncPill('error', 'Conflito — clique para retomar a escolha');
+          }
+        }
+        return saved;
+      };
       if (immediate) {
-        writeLocalNow();
+        persistLocal();
       } else {
         clearTimeout(localDebounceTimer);
-        localDebounceTimer = setTimeout(writeLocalNow, 300);
+        localDebounceTimer = setTimeout(persistLocal, 300);
       }
       updateBankBadge();
 
       if (HAS_SUPABASE_SYNC && activeUser) {
-        if (cloudReady && !cloudStale) setSyncPill('saving', 'Salvando alterações...');
+        const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+        if (cloudReady && !cloudStale && restoreOperation?.phase !== 'rpc' && !resolvingConflict) setSyncPill('saving', 'Salvando alterações...');
         clearTimeout(saveDebounceTimer);
+        saveDebounceTimer = null;
         if (immediate) pushStudentState();
-        else saveDebounceTimer = setTimeout(pushStudentState, 550);
+        else saveDebounceTimer = setTimeout(() => {
+          saveDebounceTimer = null;
+          if (activeUser && activeUser.id === scheduledOwnerId && authGeneration === scheduledGeneration) pushStudentState();
+        }, 550);
       }
     }
 
     async function flushPendingPersistence() {
+      // Eventos de ciclo de vida podem ocorrer antes de a conta terminar de
+      // carregar (ou enquanto a tela de recuperação mantém db vazio). Não
+      // sobrescrever o cache pessoal com esse estado transitório. A própria
+      // hidratação cuida da leitura, reconciliação e persistência do progresso.
+      if (!activeUser || authMode === 'recovery' || hydratedUserId !== activeUser.id) return;
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
+      const hadLocalDebounce = Boolean(localDebounceTimer);
       clearTimeout(localDebounceTimer);
-      writeLocalNow();
-      if (saveInFlightPromise) await saveInFlightPromise;
-      if (HAS_SUPABASE_SYNC && activeUser && hasPendingCloudSync && !cloudStale) {
-        clearTimeout(saveDebounceTimer);
-        if (cloudReady) await pushStudentState();
-        else await loadFromCloud({ authGeneration });
+      localDebounceTimer = null;
+      const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      const hasLocalPending = Boolean(
+        hadLocalDebounce ||
+        hasPendingCloudSync ||
+        pendingSyncConflict ||
+        (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
+        restoreOperation?.phase === 'rpc' ||
+        (resolvingConflict && conflictResolutionOperation?.phase === 'rpc') ||
+        (typeof writeLocalNow === 'function' && writeLocalNow.volatileCaches?.has(userStorageKey))
+      );
+      if (activeUser && hasLocalPending) writeLocalNow();
+      if (restoreOperation?.phase === 'rpc' || resolvingConflict) return;
+      if (saveInFlightPromise) {
+        try { await saveInFlightPromise; } catch (_) {}
       }
-      if (saveInFlightPromise) await saveInFlightPromise;
+      if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) return;
+      if (HAS_SUPABASE_SYNC && hasPendingCloudSync && !cloudStale &&
+        restoreOperation?.phase !== 'rpc' && !(typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation)) {
+        clearTimeout(saveDebounceTimer);
+        saveDebounceTimer = null;
+        if (cloudReady) await pushStudentState();
+        else await loadFromCloud({ authGeneration: generation });
+      }
+      if (activeUser?.id === ownerId && authGeneration === generation && saveInFlightPromise) {
+        try { await saveInFlightPromise; } catch (_) {}
+      }
     }
 
     window.addEventListener('beforeunload', (e) => {
-      if (hasPendingCloudSync) {
+      if (hasPendingCloudSync || restoreOperation?.phase === 'rpc' || conflictResolutionOperation?.phase === 'rpc' || writeLocalNow.volatileCaches?.size) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -3863,9 +5111,53 @@
       if (document.visibilityState === 'hidden') flushPendingPersistence();
     });
     window.addEventListener('pagehide', flushPendingPersistence);
-    window.addEventListener('online', async () => {
+    function refreshAdminStatusOnReconnect() {
+      if (!supabaseClient || !activeUser || adminStatusConfirmed ||
+        (typeof authMode !== 'undefined' && authMode === 'recovery') ||
+        (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return Promise.resolve(false);
+      const requestUserId = activeUser.id;
+      const generation = authGeneration;
+      const key = requestUserId + '|' + generation;
+      if (refreshAdminStatusOnReconnect.inFlightKey === key) return refreshAdminStatusOnReconnect.inFlightPromise;
+      const promise = loadAdminStatus({ authGeneration: generation }).then(() => {
+        if (activeUser?.id === requestUserId && authGeneration === generation) {
+          $('profileRole').textContent = isAdmin ? 'Administrador' : 'Estudante';
+        }
+        return isAdmin;
+      }).catch((e) => {
+        console.warn(e);
+        return false;
+      }).finally(() => {
+        if (refreshAdminStatusOnReconnect.inFlightPromise === promise) {
+          refreshAdminStatusOnReconnect.inFlightKey = null;
+          refreshAdminStatusOnReconnect.inFlightPromise = null;
+        }
+      });
+      refreshAdminStatusOnReconnect.inFlightKey = key;
+      refreshAdminStatusOnReconnect.inFlightPromise = promise;
+      return promise;
+    }
+
+    async function handleOnlineReconnect() {
+      // Eventos de reconexão não podem contornar a tela de recuperação de senha
+      // nem disparar consultas fora de ordem antes da conclusão da hidratação inicial.
+      if (!activeUser ||
+        (typeof authMode !== 'undefined' && authMode === 'recovery') ||
+        (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) return;
+      // Reconfirma permissões administrativas em segundo plano sem bloquear a sincronização pessoal.
+      void refreshAdminStatusOnReconnect();
+      const reloadDegradedLibrary = () => {
+        if (typeof libraryLoaded === 'undefined' || libraryLoaded || typeof loadLibrary !== 'function') return;
+        const generation = authGeneration;
+        loadLibrary({ authGeneration: generation, allowDegraded: true })
+          .then(() => { if (generation === authGeneration) refreshCurrentView(); })
+          .catch((e) => console.warn(e));
+      };
       if (cloudStale && pendingSyncConflict) {
-        await retryPendingSyncConflict();
+        if (typeof conflictReorganizeMode === 'undefined' || !conflictReorganizeMode) {
+          await retryPendingSyncConflict();
+        }
+        reloadDegradedLibrary();
         return;
       }
       if (cloudStale) return;
@@ -3873,11 +5165,14 @@
         const generation = authGeneration;
         await loadFromCloud({ authGeneration: generation });
         if (generation !== authGeneration) return;
-        try { await loadLibrary({ authGeneration: generation }); } catch (e) { console.warn(e); }
+        try { await loadLibrary({ authGeneration: generation, allowDegraded: true }); } catch (e) { console.warn(e); }
         if (generation === authGeneration) refreshCurrentView();
+      } else {
+        if (cloudSyncFailed || hasPendingCloudSync) pushStudentState();
+        reloadDegradedLibrary();
       }
-      else if (cloudSyncFailed || hasPendingCloudSync) pushStudentState();
-    });
+    }
+    window.addEventListener('online', handleOnlineReconnect);
 
     function applyTheme() {
       document.documentElement.setAttribute('data-theme', db.theme);
@@ -3908,37 +5203,75 @@
       $('authModeToggle').classList.toggle('hidden', authMode === 'recovery');
       $('authForgot').classList.toggle('hidden', authMode !== 'login');
       $('authPassword').autocomplete = authMode === 'login' ? 'current-password' : 'new-password';
+      if (authMode === 'login') {
+        $('authPassword').removeAttribute('minlength');
+        $('authPassword').placeholder = 'Sua senha';
+      } else {
+        $('authPassword').minLength = 12;
+        $('authPassword').placeholder = 'Pelo menos 12 caracteres';
+      }
       $('authEmail').required = authMode !== 'recovery';
       $('authEmail').closest('.form-group').classList.toggle('hidden', authMode === 'recovery');
       setAuthFeedback('');
     }
 
     function resetStudentStateInMemory() {
-      clearTimeout(retryTimer);
-      clearTimeout(cloudLoadRetryTimer);
-      clearTimeout(saveDebounceTimer);
-      clearTimeout(localDebounceTimer);
+      const scopedReg = globalThis.__estudoScopedRequests;
+      if (scopedReg?.controllers) {
+        for (const ctrl of Array.from(scopedReg.controllers)) {
+          try { ctrl.abort(); } catch (_) {}
+        }
+        scopedReg.controllers.clear();
+      }
+      clearTimeout(retryTimer); retryTimer = null;
+      clearTimeout(cloudLoadRetryTimer); cloudLoadRetryTimer = null;
+      clearTimeout(saveDebounceTimer); saveDebounceTimer = null;
+      clearTimeout(localDebounceTimer); localDebounceTimer = null;
       stopTimer();
-      const sharedBank = Array.isArray(db.bank) ? db.bank : [];
-      db = { history: [], bank: sharedBank, activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
+      if (typeof libraryLoaded !== 'undefined') libraryLoaded = false;
+      db = { history: [], bank: [], activeExam: null, activeExams: [], theme: 'dark', uiThemeVersion: 2,
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
         studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
-      currentResultId = null; stateRevision = 0; hydratedUserId = null;
+      currentResultId = null; stateRevision = 0; hydratedUserId = null; confirmedMergeBase = null;
       pendingSyncConflict = null;
+      pendingManualSyncIntent = null;
+      restoreOperation = null; conflictResolutionOperation = null; versionHistoryRequest++;
+      globalThis.__estudoSyncEpoch = (Number(globalThis.__estudoSyncEpoch) || 0) + 1;
+      if (typeof loadFromCloud === 'function') loadFromCloud.inFlight = null;
+      if (typeof pushStudentState === 'function') {
+        pushStudentState.activeOp = null;
+        pushStudentState.permanentRejection = null;
+      }
+      if (typeof resolveSyncConflict === 'function') resolveSyncConflict.oversizedRejection = null;
+      if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
+      if (typeof signOutUser === 'function') signOutUser.activeOp = null;
+      if (typeof syncConflictRefreshInFlight !== 'undefined') syncConflictRefreshInFlight = false;
+      isAdmin = false; adminStatusConfirmed = false;
+      if (typeof loadAdminStatus === 'function') loadAdminStatus.requestId = (loadAdminStatus.requestId || 0) + 1;
+      $('navAdmin')?.classList.add('hidden');
+      document.querySelectorAll?.('.admin-only')?.forEach((el) => el.classList.add('hidden'));
+      $('savedVersionList').innerHTML = '';
+      $('versionHistoryStatus').textContent = 'Entre na sua conta para consultar o histórico.';
+      if (!$('confirmModal').classList.contains('hidden')) $('btnConfirmCancel').click();
       $('syncConflictModal')?.classList.add('hidden');
       cloudReady = false; cloudStale = false; hasPendingCloudSync = false; cloudSyncFailed = false; saveQueued = false;
+      saveInFlight = false; saveInFlightPromise = null;
       applyTheme(); updateBankBadge();
     }
 
     function showAuthGate(message = '') {
-      activeUser = null; userStorageKey = null; isAdmin = false; hydratedUserId = null;
-      clearTimeout(retryTimer); clearTimeout(cloudLoadRetryTimer); clearTimeout(saveDebounceTimer); clearTimeout(localDebounceTimer);
+      activeUser = null; userStorageKey = null; isAdmin = false; adminStatusConfirmed = false; hydratedUserId = null;
+      clearTimeout(retryTimer); retryTimer = null;
+      clearTimeout(cloudLoadRetryTimer); cloudLoadRetryTimer = null;
+      clearTimeout(saveDebounceTimer); saveDebounceTimer = null;
+      clearTimeout(localDebounceTimer); localDebounceTimer = null;
       stopTimer();
       resetStudentStateInMemory();
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
       $('authGate').classList.remove('hidden');
       document.querySelector('.app-shell').classList.add('hidden');
       $('navAdmin').classList.add('hidden');
+      document.querySelectorAll?.('.admin-only')?.forEach((el) => el.classList.add('hidden'));
       if (message) setAuthFeedback(message);
     }
 
@@ -3956,15 +5289,95 @@
         return;
       }
       try {
+        const isRecoveryLandingUrl = () => {
+          try {
+            const loc = typeof window !== 'undefined' ? window.location : null;
+            if (!loc) return false;
+            const hashParams = new URLSearchParams(String(loc.hash || '').replace(/^#/, ''));
+            const searchParams = new URLSearchParams(String(loc.search || '').replace(/^\?/, ''));
+            if (hashParams.get('error') || searchParams.get('error')) return false;
+            return (hashParams.get('type') === 'recovery' && Boolean(hashParams.get('access_token'))) ||
+              (searchParams.get('type') === 'recovery' && Boolean(searchParams.get('code') || searchParams.get('token_hash') || searchParams.get('token')));
+          } catch (_) {
+            return false;
+          }
+        };
+        const recoveryLanding = isRecoveryLandingUrl();
+        if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = recoveryLanding;
+        const decodeJwtSub = (authHeader) => {
+          if (!authHeader || !/^Bearer\s+/i.test(authHeader)) return null;
+          const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+          const parts = token.split('.');
+          if (parts.length !== 3) return null;
+          try {
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+            const payload = JSON.parse(atob(b64 + pad));
+            return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
+          } catch (_) {
+            return null;
+          }
+        };
+        const baseFetch = typeof fetch === 'function' ? fetch.bind(globalThis) : window.fetch.bind(window);
+        // Garante que nenhuma requisição /rest/v1/ iniciada por uma sessão saia pela rede
+        // após troca/encerramento de identidade, durante recovery ou com JWT de outro titular.
+        const guardedFetch = (input, init = {}) => {
+          const reqUrl = typeof input === 'string'
+            ? input
+            : (input && (input.url || input.href) ? (input.url || input.href) : String(input || ''));
+          if (/\/rest\/v1\//.test(reqUrl)) {
+            const signal = init?.signal || (input && typeof input === 'object' ? input.signal : null);
+            if (signal?.aborted) {
+              const err = new Error('Operação cancelada por mudança de sessão.');
+              err.name = 'AbortError';
+              return Promise.reject(err);
+            }
+            if ((typeof authMode !== 'undefined' && authMode === 'recovery') ||
+                (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery)) {
+              return Promise.reject(new Error('Operação remota bloqueada durante recuperação de senha.'));
+            }
+            const meta = signal ? globalThis.__estudoScopedRequests?.signalMeta?.get(signal) : null;
+            const headers = new Headers(init?.headers || (input && typeof input === 'object' ? input.headers : undefined));
+            const jwtSub = decodeJwtSub(headers.get('Authorization') || '');
+            if (!activeUser) {
+              return Promise.reject(new Error('Sessão encerrada antes do envio da operação.'));
+            }
+            if (meta && (meta.ownerId !== activeUser.id || meta.generation !== authGeneration)) {
+              return Promise.reject(new Error('Identidade ou geração de sessão alterada antes do envio.'));
+            }
+            if (meta?.ownerId && jwtSub !== meta.ownerId) {
+              return Promise.reject(new Error('Token de autenticação incompatível com a identidade da operação.'));
+            }
+            if (jwtSub && jwtSub !== activeUser.id) {
+              return Promise.reject(new Error('Token de autenticação divergente da sessão ativa.'));
+            }
+          }
+          return baseFetch(input, init);
+        };
         supabaseClient = window.supabase.createClient(url, key, {
-          auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true }
+          auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true },
+          global: { fetch: guardedFetch }
         });
         supabaseClient.auth.onAuthStateChange((event, session) => {
           // Evita aguardar operações de rede dentro do callback síncrono de Auth.
-          queueMicrotask(() => handleAuthSession(session, event));
+          handleAuthSession(session, event).catch((err) => console.warn('Falha na transição de autenticação:', err));
         });
         const { data, error } = await supabaseClient.auth.getSession();
-        if (error) throw error;
+        if (error) {
+          if (typeof handleAuthSession === 'function') handleAuthSession.pendingUrlRecovery = false;
+          throw error;
+        }
+        if (typeof handleAuthSession === 'function' && handleAuthSession.pendingUrlRecovery) {
+          if (data.session && data.session.user) {
+            // Em @supabase/supabase-js v2, getSession() pode resolver antes do macrotask
+            // que entrega onAuthStateChange('PASSWORD_RECOVERY'). Como a URL de abertura
+            // trouxe type=recovery válido e getSession() confirmou a sessão, entrar direto
+            // em PASSWORD_RECOVERY impede que INITIAL_SESSION dispare GET/push prematuros.
+            await handleAuthSession(data.session, 'PASSWORD_RECOVERY');
+            return;
+          }
+          handleAuthSession.pendingUrlRecovery = false;
+        }
         await handleAuthSession(data.session, 'INITIAL_SESSION');
       } catch (err) {
         console.error('Falha ao iniciar Supabase Auth:', err);
@@ -3973,20 +5386,169 @@
     }
 
     function handleAuthSession(session, eventName = '') {
+      const incomingUserId = session?.user?.id || null;
+      if (eventName === 'PASSWORD_RECOVERY') {
+        handleAuthSession.pendingUrlRecovery = false;
+        // Deduplica PASSWORD_RECOVERY repetido (ex.: getSession() + macrotask de onAuthStateChange)
+        // quando já estamos em modo recovery para a mesma identidade.
+        if (typeof authMode !== 'undefined' && authMode === 'recovery' &&
+            session?.user && activeUser?.id === session.user.id && !authPendingCount) {
+          activeUser = session.user;
+          userStorageKey = STORAGE_KEY + ':' + session.user.id;
+          return Promise.resolve(true);
+        }
+      }
+      // Durante a abertura de um link de recuperação (type=recovery), o SDK do Supabase
+      // pode emitir SIGNED_IN/INITIAL_SESSION antes de PASSWORD_RECOVERY; aguardar o
+      // evento de recuperação sem hidratar, consultar /rest/v1/ ou alterar o cache local.
+      if (handleAuthSession.pendingUrlRecovery &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED'].includes(eventName)) {
+        return Promise.resolve(true);
+      }
+      // Enquanto a redefinição de senha estiver ativa, eventos de manutenção da mesma
+      // conta não podem sair do modo recovery nem disparar hidratação antes de USER_UPDATED.
+      if (typeof authMode !== 'undefined' && authMode === 'recovery' &&
+          session?.user && (!activeUser || activeUser.id === session.user.id) &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED'].includes(eventName)) {
+        activeUser = session.user;
+        userStorageKey = STORAGE_KEY + ':' + session.user.id;
+        return Promise.resolve(true);
+      }
+      // Um INITIAL_SESSION tardio (ex.: getSession() resolvendo após login rápido)
+      // jamais pode sobrescrever ou abortar um evento real já recebido nesta aba.
+      if (eventName === 'INITIAL_SESSION' && handleAuthSession.hasLiveEvent) {
+        return Promise.resolve(false);
+      }
+      if (eventName && eventName !== 'INITIAL_SESSION') {
+        handleAuthSession.hasLiveEvent = true;
+      }
+      const scheduleSameUserResume = (targetUserId, targetGeneration) => {
+        const canResumePending = typeof HAS_SUPABASE_SYNC !== 'undefined' && HAS_SUPABASE_SYNC &&
+          !authPendingCount && hydratedUserId === targetUserId &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+          (typeof cloudStale === 'undefined' || !cloudStale) &&
+          (typeof pendingSyncConflict === 'undefined' || !pendingSyncConflict) &&
+          (typeof restoreOperation === 'undefined' || restoreOperation?.phase !== 'rpc') &&
+          (typeof conflictResolutionOperation === 'undefined' || !conflictResolutionOperation) &&
+          ((typeof hasPendingCloudSync !== 'undefined' && hasPendingCloudSync) ||
+           (typeof cloudSyncFailed !== 'undefined' && cloudSyncFailed));
+        if (!canResumePending) return;
+        Promise.resolve().then(() => {
+          if (!activeUser || activeUser.id !== targetUserId || authGeneration !== targetGeneration) return;
+          if ((typeof cloudStale !== 'undefined' && cloudStale) || (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict)) return;
+          if (typeof cloudReady !== 'undefined' && cloudReady && typeof pushStudentState === 'function') {
+            if (typeof saveInFlight === 'undefined' || !saveInFlight) pushStudentState();
+          } else if (typeof loadFromCloud === 'function') {
+            loadFromCloud({ authGeneration: targetGeneration });
+          }
+        });
+      };
+      // Renovação de token da mesma conta ativa (fora de recovery) não invalida geração
+      // nem descarta progresso local, e retoma sincronização pendente após 401/JWT.
+      if (eventName === 'TOKEN_REFRESHED' && session?.user && activeUser?.id === session.user.id && authMode !== 'recovery') {
+        activeUser = session.user;
+        scheduleSameUserResume(session.user.id, authGeneration);
+        return Promise.resolve(true);
+      }
+      // Deduplica INITIAL_SESSION repetido para a mesma identidade já na fila (onAuthStateChange + getSession).
+      if (eventName === 'INITIAL_SESSION' && authPendingCount > 0 &&
+          handleAuthSession.lastQueued?.eventName === 'INITIAL_SESSION' &&
+          handleAuthSession.lastQueued?.userId === incomingUserId) {
+        return authQueue;
+      }
+      // Eventos de manutenção de uma sessão hidratada não iniciam nova hidratação
+      // nem invalidam uma consulta em curso. Transições de identidade continuam na fila.
+      if (!authPendingCount && ['INITIAL_SESSION', 'SIGNED_IN', 'USER_UPDATED'].includes(eventName) &&
+          session?.user && activeUser?.id === session.user.id && hydratedUserId === session.user.id && authMode !== 'recovery') {
+        activeUser = session.user;
+        if (eventName === 'SIGNED_IN') scheduleSameUserResume(session.user.id, authGeneration);
+        return Promise.resolve(true);
+      }
+      // A notificação é a fronteira de identidade: isolar imediatamente, sem
+      // aguardar RPCs antigas nem a fila de hidratação.
       const generation = ++authGeneration;
+      handleAuthSession.lastQueued = { eventName, userId: incomingUserId, generation };
+      const transitionMessage = checkpointAuthTransition(incomingUserId, eventName, generation);
+      authPendingCount++;
       authQueue = authQueue.catch((err) => console.warn('Falha anterior na fila de autenticação:', err)).then(() => {
         if (generation !== authGeneration) return false;
-        return processAuthSession(session, eventName, generation);
-      });
+        return processAuthSession(session, eventName, generation, transitionMessage);
+      }).finally(() => { authPendingCount--; });
       return authQueue;
     }
 
-    async function processAuthSession(session, eventName, generation) {
-      const incomingUserId = session && session.user ? session.user.id : null;
-      if (activeUser && activeUser.id !== incomingUserId && saveInFlightPromise) {
-        try { await saveInFlightPromise; } catch (_) {}
-        if (generation !== authGeneration) return false;
+    function checkpointAuthTransition(incomingUserId, eventName, generation) {
+      if (!activeUser || (activeUser.id === incomingUserId && eventName !== 'PASSWORD_RECOVERY')) return null;
+      const scopedReg = globalThis.__estudoScopedRequests;
+      if (scopedReg?.controllers) {
+        for (const ctrl of Array.from(scopedReg.controllers)) {
+          try { ctrl.abort(); } catch (_) {}
+        }
+        scopedReg.controllers.clear();
       }
+      const oldStorageKey = userStorageKey;
+      const intent = typeof signOutUser === 'function' ? signOutUser.discardIntent : null;
+      const currentSnapshot = typeof serializeStudentState === 'function' ? JSON.stringify(serializeStudentState()) : null;
+      const exactDiscard = eventName === 'SIGNED_OUT' && !incomingUserId &&
+        intent?.discard === true && intent.ownerId === activeUser.id && intent.generation === generation - 1 &&
+        currentSnapshot !== null && intent.snapshot === currentSnapshot;
+      const editedAfterConsent = intent?.ownerId === activeUser.id && intent.generation === generation - 1 &&
+        currentSnapshot !== null && intent.snapshot !== currentSnapshot;
+      if (editedAfterConsent) hasPendingCloudSync = true;
+      const wasHydrated = typeof hydratedUserId !== 'undefined' && hydratedUserId === activeUser.id;
+      const hasMemoryEdits = typeof db !== 'undefined' && (Number(db.updatedAt) || 0) > 0;
+      const existingCached = typeof readUserCache === 'function' ? readUserCache() : null;
+      const existingHasPending = Boolean(
+        existingCached && (existingCached.pending || existingCached.syncConflict ||
+          existingCached.restorePending || existingCached.resolutionPending || existingCached.manualSyncIntent)
+      );
+      const hasActiveVolatile = typeof writeLocalNow === 'function' && Boolean(writeLocalNow.volatileCaches?.has(oldStorageKey));
+      const pending = Boolean(hasPendingCloudSync || cloudStale ||
+        (typeof pendingSyncConflict !== 'undefined' && pendingSyncConflict) ||
+        (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) ||
+        restoreOperation?.phase === 'rpc' ||
+        (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation?.phase === 'rpc') ||
+        (typeof localDebounceTimer !== 'undefined' && localDebounceTimer) ||
+        hasActiveVolatile || existingHasPending);
+      let saved = true;
+      if (!wasHydrated && !hasMemoryEdits) {
+        // Conta ainda estava em hidratação inicial (memória vazia): nunca sobrescrever
+        // cache pré-existente nem apagar pendências/conflitos já gravados no disco.
+        if (existingHasPending && !exactDiscard) {
+          saved = !existingCached?.__volatile;
+        } else if (oldStorageKey && !pending) {
+          try {
+            localStorage.removeItem(oldStorageKey);
+            if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(oldStorageKey);
+          } catch (_) {}
+        }
+      } else if (pending && !exactDiscard) {
+        saved = typeof writeLocalNow === 'function' ? writeLocalNow() !== false : false;
+      } else if (oldStorageKey) {
+        try {
+          localStorage.removeItem(oldStorageKey);
+          if (typeof writeLocalNow === 'function') writeLocalNow.volatileCaches?.delete(oldStorageKey);
+        } catch (_) {}
+      }
+      const message = exactDiscard
+        ? 'Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.'
+        : pending ? (saved
+          ? 'Sua sessão foi encerrada. Alterações pendentes foram mantidas no cache deste dispositivo para sincronizar quando você entrar novamente.'
+          : 'Sua sessão foi encerrada. Não foi possível gravar o cache; alterações estão apenas nesta aba. Entre novamente com a mesma conta antes de fechá-la.')
+        : 'Você saiu da sua conta.';
+      if (incomingUserId && pending && !saved && typeof showToast === 'function') {
+        showToast('Não foi possível gravar o cache da conta anterior no dispositivo; alterações pendentes estão apenas nesta aba até entrar novamente nessa conta.');
+      }
+      if (eventName === 'SIGNED_OUT' && !incomingUserId && typeof libraryCacheKey !== 'undefined' && libraryCacheKey) {
+        try { localStorage.removeItem(libraryCacheKey); } catch (_) {}
+      }
+      showAuthGate(message);
+      return message;
+    }
+
+    async function processAuthSession(session, eventName, generation, transitionMessage = null) {
+      if (generation !== authGeneration) return false;
+      if (transitionMessage === null) transitionMessage = checkpointAuthTransition(session?.user?.id || null, eventName, generation);
       if (eventName === 'PASSWORD_RECOVERY' && session && session.user) {
         if (!activeUser || activeUser.id !== session.user.id) resetStudentStateInMemory();
         activeUser = session.user; userStorageKey = STORAGE_KEY + ':' + session.user.id;
@@ -3995,24 +5557,27 @@
         return true;
       }
       if (!session || !session.user) {
-        const oldStorageKey = userStorageKey;
-        if (oldStorageKey && !hasPendingCloudSync && !cloudStale) {
-          try { localStorage.removeItem(oldStorageKey); } catch (_) {}
+        if (eventName === 'SIGNED_OUT' && typeof libraryCacheKey !== 'undefined' && libraryCacheKey) {
+          try { localStorage.removeItem(libraryCacheKey); } catch (_) {}
         }
-        showAuthGate(eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
+        if (transitionMessage === null) showAuthGate(eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre ou crie uma conta para acessar o ESTUDO.');
         return true;
       }
       const user = session.user;
-      if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && cloudReady) return true;
-      if (!activeUser || activeUser.id !== user.id) {
-        const previousCacheKey = userStorageKey;
-        if (previousCacheKey && !hasPendingCloudSync && !cloudStale) {
-          try { localStorage.removeItem(previousCacheKey); } catch (_) {}
-        }
-        resetStudentStateInMemory();
+      if (activeUser && activeUser.id === user.id && hydratedUserId === user.id && authMode !== 'recovery') {
+        activeUser = user;
+        return true;
       }
+      if (typeof authMode !== 'undefined' && authMode === 'recovery') {
+        if (typeof setAuthMode === 'function') setAuthMode('login');
+        else authMode = 'login';
+      }
+      if (!activeUser || activeUser.id !== user.id) resetStudentStateInMemory();
       activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
       stateRevision = 0; cloudStale = false; cloudReady = false; hasPendingCloudSync = false;
+      isAdmin = false; adminStatusConfirmed = false;
+      $('navAdmin')?.classList.add('hidden');
+      document.querySelectorAll?.('.admin-only')?.forEach((el) => el.classList.add('hidden'));
       $('profileEmail').textContent = user.email || 'Conta conectada';
       $('profileRole').textContent = 'Carregando permissões...';
       $('authTitle').textContent = 'Carregando seu espaço';
@@ -4020,7 +5585,7 @@
       try {
         const stateLoaded = await loadFromCloud({ authGeneration: generation });
         if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
-        await loadLibrary({ authGeneration: generation });
+        await loadLibrary({ authGeneration: generation, allowDegraded: true });
         if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
         await loadAdminStatus({ authGeneration: generation });
         if (generation !== authGeneration || !activeUser || activeUser.id !== user.id) return false;
@@ -4030,7 +5595,19 @@
         applyTheme(); updateBankBadge(); refreshCurrentView(); showView('home');
         hydratedUserId = user.id;
         try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
-        if (!stateLoaded && cloudSyncFailed) showToast('Os dados locais deste dispositivo foram preservados; a sincronização será retomada quando houver conexão.');
+        if (!stateLoaded && cloudSyncFailed) {
+          if (loadFromCloud.lastOfflineOutcome === 'cache_write_failed') {
+            showToast('Sem conexão e não foi possível atualizar o cache deste dispositivo. Mantenha esta aba aberta ou exporte um backup.');
+          } else if (loadFromCloud.lastOfflineOutcome === 'unavailable') {
+            showToast('Não foi possível carregar os dados da conta sem conexão. A sincronização será retomada quando houver conexão.');
+          } else if (loadLibrary?.lastOutcome === 'degraded') {
+            showToast('Os dados locais deste dispositivo foram preservados. A biblioteca compartilhada será recarregada quando houver conexão.');
+          } else {
+            showToast('Os dados locais deste dispositivo foram preservados; a sincronização será retomada quando houver conexão.');
+          }
+        } else if (loadLibrary?.lastOutcome === 'degraded') {
+          showToast('Não foi possível carregar a biblioteca compartilhada agora; seus dados pessoais foram preservados e a biblioteca será recarregada ao reconectar.');
+        }
         return true;
       } catch (err) {
         console.error('Falha ao abrir o espaço do usuário:', err);
@@ -4051,8 +5628,8 @@
         if (authMode === 'recovery') {
           const { error } = await supabaseClient.auth.updateUser({ password });
           if (error) throw error;
-          setAuthFeedback('Senha atualizada. Você já pode continuar no ESTUDO.');
           setAuthMode('login');
+          setAuthFeedback('Senha atualizada. Você já pode continuar no ESTUDO.');
           return;
         }
         if (authMode === 'signup') {
@@ -4087,23 +5664,47 @@
     }
 
     async function signOutUser() {
-      if (!supabaseClient) return;
-      const cacheKeyToClear = userStorageKey;
+      if (!supabaseClient || !activeUser) return;
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
+      if (signOutUser.activeOp && signOutUser.activeOp.ownerId === ownerId && signOutUser.activeOp.generation === generation) return;
+      if (restoreOperation) { showToast('Conclua ou cancele a restauração antes de sair.'); return; }
+      if (conflictResolutionOperation) { showToast('Aguarde a conclusão da resolução do conflito antes de sair.'); return; }
+      const isCurrentLogout = () => Boolean(activeUser && activeUser.id === ownerId && authGeneration === generation);
+      const op = { ownerId, generation };
+      signOutUser.activeOp = op;
       try {
         await flushPendingPersistence();
-        if (hasPendingCloudSync || cloudStale) {
+        if (!isCurrentLogout()) return;
+        let intent = null;
+        if (hasPendingCloudSync || cloudStale || pendingSyncConflict) {
+          const snapshot = JSON.stringify(serializeStudentState());
           const proceed = await showConfirmModal('Sair com alterações pendentes?',
             'Há dados pessoais que ainda não foram confirmados na nuvem. O cache local deste navegador será apagado após a saída. Exporte um backup antes de continuar para não perder alterações que ainda não foram sincronizadas.',
             'Sair e apagar cache local', true);
-          if (!proceed) return;
+          if (!proceed || !isCurrentLogout()) return;
+          if (snapshot !== JSON.stringify(serializeStudentState())) {
+            showToast('Seu progresso mudou durante a confirmação. Revise as alterações antes de sair.');
+            return;
+          }
+          intent = { ownerId, generation, snapshot, discard: true };
+        } else {
+          intent = { ownerId, generation, snapshot: JSON.stringify(serializeStudentState()), discard: false };
         }
+        signOutUser.discardIntent = intent;
         const { error } = await supabaseClient.auth.signOut();
         if (error) throw error;
-        try { if (cacheKeyToClear) localStorage.removeItem(cacheKeyToClear); localStorage.removeItem(STORAGE_KEY); }
-        catch (storageError) { console.warn('Não foi possível limpar o cache local após sair:', storageError); }
-        showAuthGate('Você saiu da sua conta. Os dados pessoais em cache foram removidos deste navegador.');
+        // Se o evento já ocorreu, ele é o único responsável pela saída.
+        // Uma conclusão tardia jamais pode encerrar uma nova geração da mesma conta.
+        if (!isCurrentLogout()) return;
+        await handleAuthSession(null, 'SIGNED_OUT');
       } catch (err) {
-        showToast('Não foi possível sair da conta: ' + (err.message || err));
+        if (isCurrentLogout()) showToast('Não foi possível sair da conta: ' + (err.message || err));
+      } finally {
+        if (signOutUser.discardIntent?.ownerId === ownerId && signOutUser.discardIntent?.generation === generation) {
+          signOutUser.discardIntent = null;
+        }
+        if (signOutUser.activeOp === op) signOutUser.activeOp = null;
       }
     }
 
@@ -4113,9 +5714,13 @@
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
       const current = () => Boolean(activeUser && activeUser.id === requestUserId && authGeneration === requestGeneration);
       const pageSize = 1000; let offset = 0; const rows = [];
+      loadLibrary.lastOutcome = null;
       try {
         while (true) {
-          const { data, error } = await supabaseClient.rpc('get_estudo_questions', { p_limit: pageSize, p_offset: offset });
+          const pageArgs = { p_limit: pageSize, p_offset: offset };
+          const { data, error } = await (typeof runIdentityScoped === 'function'
+            ? runIdentityScoped(requestUserId, requestGeneration, () => supabaseClient.rpc('get_estudo_questions', pageArgs))
+            : supabaseClient.rpc('get_estudo_questions', pageArgs));
           if (!current()) return db.bank;
           if (error) throw error;
           rows.push(...(Array.isArray(data) ? data : []));
@@ -4129,16 +5734,57 @@
           return { ...q, bankId: String(q.bankId || row.id), origin: normalizeOriginName(row.origin || q.origin), addedAt: q.addedAt || row.updated_at || new Date().toISOString() };
         }).filter(Boolean);
         db.bank = bank;
-        try { localStorage.setItem(libraryCacheKey, JSON.stringify({ savedAt: Date.now(), bank })); } catch (_) {}
+        if (typeof libraryLoaded !== 'undefined') libraryLoaded = true;
+        loadLibrary.lastOutcome = 'remote';
+        try {
+          const serializedLibrary = JSON.stringify({ savedAt: Date.now(), bank });
+          const maxBytes = typeof MAX_LIBRARY_CACHE_BYTES !== 'undefined' ? MAX_LIBRARY_CACHE_BYTES : (2 * 1024 * 1024);
+          const byteLen = typeof TextEncoder === 'function'
+            ? new TextEncoder().encode(serializedLibrary).length
+            : serializedLibrary.length;
+          if (byteLen <= maxBytes) {
+            localStorage.setItem(libraryCacheKey, serializedLibrary);
+          } else if (typeof localStorage.removeItem === 'function') {
+            localStorage.removeItem(libraryCacheKey);
+          }
+        } catch (_) {
+          try { if (typeof localStorage.removeItem === 'function') localStorage.removeItem(libraryCacheKey); } catch (__) {}
+        }
         updateBankBadge(); return bank;
       } catch (err) {
         if (!current()) return db.bank;
+        if (typeof libraryLoaded !== 'undefined') libraryLoaded = false;
+        const hasCriticalPersonalStatus = Boolean(
+          pendingSyncConflict || cloudStale || cloudSyncFailed ||
+          (typeof loadFromCloud === 'function' && loadFromCloud.lastOfflineOutcome === 'cache_write_failed')
+        );
         try {
           const cached = JSON.parse(localStorage.getItem(libraryCacheKey) || 'null');
           if (cached && Array.isArray(cached.bank)) {
-            db.bank = cached.bank; updateBankBadge(); setSyncPill('error', 'Biblioteca em cache — sem conexão'); return db.bank;
+            const sanitizedBank = cached.bank.map((item) => {
+              const q = sanitizeQuestion(item);
+              if (!q) return null;
+              return {
+                ...q,
+                bankId: String(q.bankId || item.bankId || ''),
+                origin: normalizeOriginName(item.origin || q.origin),
+                addedAt: item.addedAt || new Date().toISOString()
+              };
+            }).filter(Boolean);
+            db.bank = sanitizedBank;
+            loadLibrary.lastOutcome = 'cache';
+            updateBankBadge();
+            if (!hasCriticalPersonalStatus) setSyncPill('error', 'Biblioteca em cache — sem conexão');
+            return db.bank;
           }
         } catch (_) {}
+        if (options.allowDegraded) {
+          db.bank = [];
+          loadLibrary.lastOutcome = 'degraded';
+          updateBankBadge();
+          if (!hasCriticalPersonalStatus) setSyncPill('error', 'Sem conexão — biblioteca indisponível');
+          return db.bank;
+        }
         throw err;
       }
     }
@@ -4147,10 +5793,19 @@
       if (!supabaseClient || !activeUser) return false;
       const requestUserId = activeUser.id;
       const requestGeneration = Number.isInteger(options.authGeneration) ? options.authGeneration : authGeneration;
-      const { data, error } = await supabaseClient.rpc('is_estudo_admin');
-      if (activeUser?.id !== requestUserId || authGeneration !== requestGeneration) return false;
-      if (error) throw error;
-      isAdmin = data === true;
+      const requestId = (loadAdminStatus.requestId = (loadAdminStatus.requestId || 0) + 1);
+      let data = null, failed = false;
+      try {
+        const result = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(requestUserId, requestGeneration, () => supabaseClient.rpc('is_estudo_admin'))
+          : supabaseClient.rpc('is_estudo_admin'));
+        if (result?.error) failed = true; else data = result?.data;
+      } catch (err) { failed = true; }
+      if (activeUser?.id !== requestUserId || authGeneration !== requestGeneration || loadAdminStatus.requestId !== requestId) return false;
+      // Fail-closed: sem confirmação explícita (offline/erro), nenhum privilégio administrativo.
+      // O acesso offline aos dados pessoais não depende desta consulta.
+      adminStatusConfirmed = !failed;
+      isAdmin = !failed && data === true;
       $('navAdmin').classList.toggle('hidden', !isAdmin);
       document.querySelectorAll('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin));
       return isAdmin;
@@ -4171,9 +5826,16 @@
     }
 
     async function publishQuestionsToLibrary(questions) {
-      if (!isAdmin || !supabaseClient) throw new Error('Somente uma conta administradora pode publicar questões.');
+      if (!isAdmin || !supabaseClient || !activeUser) throw new Error('Somente uma conta administradora pode publicar questões.');
       if (!Array.isArray(questions) || !questions.length) return 0;
-      const { data, error } = await supabaseClient.rpc('publish_estudo_questions', { p_questions: questions });
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
+      const { data, error } = await (typeof runIdentityScoped === 'function'
+        ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('publish_estudo_questions', { p_questions: questions }))
+        : supabaseClient.rpc('publish_estudo_questions', { p_questions: questions }));
+      if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) {
+        throw new Error('A sessão foi alterada durante a publicação.');
+      }
       if (error) throw error;
       return Number(data) || questions.length;
     }
@@ -4195,12 +5857,14 @@
     }
 
     async function deleteLibraryOrigin(origin) {
-      if (!isAdmin) throw new Error('Somente administradores podem remover materiais.');
+      if (!isAdmin || !supabaseClient || !activeUser) throw new Error('Somente administradores podem remover materiais.');
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
       const name = normalizeOriginName(origin);
-      const { error } = await supabaseClient
-        .from('estudo_bank_questions')
-        .delete()
-        .eq('origin', name);
+      const { error } = await (typeof runIdentityScoped === 'function'
+        ? runIdentityScoped(ownerId, generation, () => supabaseClient.from('estudo_bank_questions').delete().eq('origin', name))
+        : supabaseClient.from('estudo_bank_questions').delete().eq('origin', name));
+      if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) return false;
       if (error) throw error;
       if (selectedBankOrigin === name) selectedBankOrigin = null;
       await loadLibrary();
@@ -4351,6 +6015,7 @@
 
 // ==================== MODAL DE CONFIRMAÇÃO ====================
     function showConfirmModal(title, message, confirmLabel = 'Confirmar', isDanger = false) {
+      if (!$('confirmModal').classList.contains('hidden')) return Promise.resolve(false);
       return new Promise((resolve) => {
         const m = $('confirmModal'), ok = $('btnConfirmOk'), cancel = $('btnConfirmCancel');
         $('confirmTitle').textContent = title;
@@ -4611,9 +6276,10 @@
         const key = b.dataset.key, now = Date.now();
         const en = db.srs[key] || (db.srs[key] = { streak: 0, mastered: false, wrongCount: 0, reviewsDone: 0, intervalDays: 0, lastReviewedAt: now, nextReviewAt: startOfLocalDay(now) });
         const act = b.dataset.srsQ;
-        if (act === 'today') { en.mastered = false; en.nextReviewAt = startOfLocalDay(now); }
-        else if (act === 'mastered') en.mastered = true;
-        else if (act === 'reset') { en.streak = 0; en.mastered = false; srsSchedule(en, now); }
+        const nextReviewedAt = Math.max(now, (Number(en.lastReviewedAt) || 0) + 1);
+        if (act === 'today') { en.mastered = false; en.nextReviewAt = startOfLocalDay(now); en.lastReviewedAt = nextReviewedAt; }
+        else if (act === 'mastered') { en.mastered = true; en.lastReviewedAt = nextReviewedAt; }
+        else if (act === 'reset') { en.streak = 0; en.mastered = false; srsSchedule(en, now); en.lastReviewedAt = Math.max(en.lastReviewedAt || 0, nextReviewedAt); }
         persistDb();
         renderErrorNotebook();
       });
@@ -5280,19 +6946,28 @@
     }
 
     async function deleteEditedBankQuestion() {
+      if (!isAdmin || !supabaseClient || !activeUser) return;
+      const ownerId = activeUser.id;
+      const generation = authGeneration;
       const bankId = editingBankQuestionId || $('editBankId').value;
       const q = db.bank.find((item) => item.bankId === bankId);
       if (!q) return;
       if (!(await showConfirmModal('Excluir questão do Banco', 'A questão será removida somente do Banco. Registros existentes no histórico e no SRS serão preservados.', 'Excluir do Banco', true))) return;
+      if (!isAdmin || !activeUser || activeUser.id !== ownerId || authGeneration !== generation) return;
       try {
-        const { error } = await supabaseClient.from('estudo_bank_questions').delete().eq('id', bankId);
+        const { error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.from('estudo_bank_questions').delete().eq('id', bankId))
+          : supabaseClient.from('estudo_bank_questions').delete().eq('id', bankId));
+        if (!activeUser || activeUser.id !== ownerId || authGeneration !== generation) return;
         if (error) throw error;
         db.bank = db.bank.filter((item) => item.bankId !== bankId);
         closeEditQuestion();
         renderBankView();
         renderAdminView();
         showToast('Questão removida da biblioteca. Histórico preservado.');
-      } catch (err) { showToast('Não foi possível excluir a questão: ' + (err.message || err)); }
+      } catch (err) {
+        if (activeUser?.id === ownerId && authGeneration === generation) showToast('Não foi possível excluir a questão: ' + (err.message || err));
+      }
     }
 
     // ==================== EXAM ENGINE ====================
@@ -5325,12 +7000,21 @@
 
     function startTimer() {
       stopTimer();
+      const timerOwnerId = typeof activeUser !== 'undefined' && activeUser ? activeUser.id : null;
+      const timerGeneration = typeof authGeneration !== 'undefined' ? authGeneration : null;
       lastTickTs = Date.now();
       tickPersistCounter = 0;
       timerCloudPersistCounter = 0;
       updateTimerDisplay();
       timerInterval = setInterval(() => {
-        if (!db.activeExam || timerPaused) {
+        const ownerMismatch = (timerOwnerId !== null && (typeof activeUser === 'undefined' || !activeUser || activeUser.id !== timerOwnerId)) ||
+          (timerGeneration !== null && typeof authGeneration !== 'undefined' && authGeneration !== timerGeneration);
+        const conflictActive = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+        if (ownerMismatch) {
+          stopTimer();
+          return;
+        }
+        if (!db.activeExam || timerPaused || cloudStale || pendingSyncConflict || restoreOperation?.phase === 'rpc' || conflictActive) {
           lastTickTs = Date.now();
           return;
         }
@@ -5352,17 +7036,18 @@
             tickPersistCounter = 0;
             // Checkpoint local frequente: protege o tempo da sessão sem depender da rede.
             db.updatedAt = Math.max(Date.now(), (db.updatedAt || 0) + 1);
-            writeLocalNow();
+            const checkpointSaved = writeLocalNow() !== false;
 
             if (HAS_SUPABASE_SYNC) {
               hasPendingCloudSync = true;
               timerCloudPersistCounter += localCheckpointSec;
-              if (cloudReady && !cloudStale) setSyncPill('saving', 'Checkpoint local salvo; sincronizando...');
+              if (cloudReady && !cloudStale) {
+                setSyncPill(checkpointSaved ? 'saving' : 'error', checkpointSaved ? 'Checkpoint local salvo; sincronizando...' : 'Falha ao salvar checkpoint local; sincronizando...');
+              }
               // O relógio sincroniza a cada 30s para evitar milhares de gravações durante sessões longas.
               if (timerCloudPersistCounter >= 30) {
                 timerCloudPersistCounter = 0;
                 if (cloudReady && !cloudStale) pushStudentState();
-                else if (!cloudReady) loadFromCloud();
               }
             }
           }
@@ -5470,8 +7155,8 @@
         const banner = $('studyResultBanner');
         banner.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
         banner.innerHTML = ok
-          ? `<strong>Resposta correta.</strong> Gabarito: <strong>${q.gabarito}</strong>.`
-          : `<strong>Resposta incorreta.</strong> Você marcou <strong>${ans}</strong>; o gabarito é <strong>${q.gabarito}</strong>.`;
+          ? `<strong>Resposta correta.</strong> Gabarito: <strong>${escapeHtml(q.gabarito)}</strong>.`
+          : `<strong>Resposta incorreta.</strong> Você marcou <strong>${escapeHtml(ans)}</strong>; o gabarito é <strong>${escapeHtml(q.gabarito)}</strong>.`;
 
         $('studyPegadinha').innerHTML = `<strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv || 'Atenção aos detalhes literais do enunciado e das exceções.')}`;
         $('studyComment').innerHTML = `<strong>Comentário:</strong>${renderParagraphs(q.comentario)}`;
@@ -5587,6 +7272,8 @@
         if (!(await showConfirmModal('Finalizar simulado', msg, 'Finalizar'))) return;
       }
 
+      // A confirmação é assíncrona: o timer ou outra ação pode ter encerrado a sessão.
+      if (db.activeExam !== ex || ex.finishedAt || db.history.some(h => h.id === ex.id)) return;
       stopTimer();
       ex.finishedAt = new Date().toISOString();
       db.history.push(ex);
@@ -6787,7 +8474,9 @@
         const del = e.target.closest('[data-calendar-event-delete]');
         if (del) { db.studyEvents = db.studyEvents.filter((ev) => ev.id !== del.dataset.calendarEventDelete); persistDb(true); renderStudyCalendar(); return; }
         if (e.target.closest('#btnCalendarReviewNow')) {
-          const due = getSrsForCalendarDate(calendarSelectedKey).slice(0, db.srsConfig.batchLimit);
+          const now = Date.now();
+          if (calendarSelectedKey !== localDateKey(now)) return;
+          const due = buildSrsCalendarIndex(startOfLocalDay(now)).todayDue.slice(0, db.srsConfig.batchLimit);
           if (due.length) startExam(`Revisão SRS — Calendário (${due.length}q)`, due.map((x) => x.q), { mode: 'estudo', shuffle: false, shuffleAlts: true });
         }
       });
@@ -6865,6 +8554,8 @@
       $('btnKeepLocalVersion').addEventListener('click', () => resolveSyncConflict('device'));
       $('btnUseCloudVersion').addEventListener('click', () => resolveSyncConflict('cloud'));
       $('btnRetrySyncConflict').addEventListener('click', retryPendingSyncConflict);
+      $('btnExportConflictBackup')?.addEventListener('click', exportPersonalBackup);
+      $('btnReorganizeConflictData')?.addEventListener('click', enterConflictReorganizeMode);
       $('btnRefreshVersionHistory').addEventListener('click', loadVersionHistory);
       $('savedVersionList').addEventListener('click', (event) => {
         const button = event.target.closest('[data-restore-version]');
@@ -6889,8 +8580,22 @@
       pill.title = 'Clique para sincronizar ou resolver conflito entre dispositivos';
       pill.addEventListener('click', async () => {
         if (!activeUser) { showToast('Entre na sua conta para sincronizar.'); return; }
+        if ((typeof authMode !== 'undefined' && authMode === 'recovery') ||
+          (typeof hydratedUserId !== 'undefined' && hydratedUserId !== activeUser.id)) {
+          showToast('Conclua a autenticação ou o carregamento da conta antes de sincronizar.');
+          return;
+        }
+        if (restoreOperation) {
+          showToast('Aguarde a conclusão ou o cancelamento da restauração antes de sincronizar.');
+          return;
+        }
+        if (typeof conflictResolutionOperation !== 'undefined' && conflictResolutionOperation) {
+          showToast('Aguarde a conclusão da resolução do conflito.');
+          return;
+        }
         if (cloudStale) {
           if (pendingSyncConflict) {
+            conflictReorganizeMode = false;
             if (navigator.onLine) await retryPendingSyncConflict();
             else showSyncConflictModal(false);
           } else {
@@ -6899,9 +8604,15 @@
           return;
         }
         if (!cloudReady) { showToast('Ainda carregando os dados da conta…'); return; }
-        hasPendingCloudSync = true;
-        writeLocalNow();
-        pushStudentState();
+        if (saveInFlight || (typeof saveInFlightPromise !== 'undefined' && saveInFlightPromise)) {
+          showToast('Sincronização já está em andamento.');
+          return;
+        }
+        if (!hasPendingCloudSync && !cloudSyncFailed && !(typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent)) {
+          showToast('Sua conta já está sincronizada.');
+          return;
+        }
+        pushStudentState({ manual: true });
       });
       bindSrsEvents();
       $('bankOriginQuestionsPanel').addEventListener('keydown', (e) => {
@@ -7443,17 +9154,59 @@
       });
 
       // Backup
-      $('btnExportBackup').addEventListener('click', () => {
-        const blob = new Blob([JSON.stringify(serializeStudentState(), null, 2)], { type: 'application/json' });
-        const dateStr = new Date().toISOString().slice(0, 10);
-        downloadBlob(blob, `backup_estudo_pessoal_${dateStr}.json`);
-        showToast('Backup exportado com sucesso!');
-      });
+      $('btnExportBackup').addEventListener('click', exportPersonalBackup);
 
       const bfi = $('backupFileInput');
-      $('btnImportBackupMerge').addEventListener('click', () => { backupImportMode = 'merge'; bfi.click(); });
+      let backupOwner = null;
+      const canModifyBackup = () => {
+        const resolvingConflict = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+        if (!activeUser || !cloudReady || cloudStale || pendingSyncConflict || restoreOperation || resolvingConflict) {
+          showToast('Conclua o carregamento ou resolva o conflito de sincronização antes de alterar os dados.');
+          return false;
+        }
+        return true;
+      };
+      const hasSaveOperationPending = () => Boolean(
+        hasPendingCloudSync ||
+        saveInFlight ||
+        (typeof saveInFlightPromise !== 'undefined' && Boolean(saveInFlightPromise))
+      );
+      const canStartDestructiveBackupOp = () => {
+        if (!canModifyBackup()) return false;
+        if (hasSaveOperationPending()) {
+          showToast('Aguarde a conclusão da sincronização pendente antes de substituir ou apagar os dados.');
+          return false;
+        }
+        return true;
+      };
+      const captureBackupOwner = () => ({
+        id: activeUser.id,
+        generation: authGeneration,
+        updatedAt: db.updatedAt,
+        revision: stateRevision,
+        snapshot: JSON.stringify(serializeStudentState())
+      });
+      const isBackupOwner = owner => Boolean(owner && activeUser && owner.id === activeUser.id && owner.generation === authGeneration);
+      const hasBackupStateChanged = owner => Boolean(
+        !owner ||
+        owner.updatedAt !== db.updatedAt ||
+        owner.revision !== stateRevision ||
+        owner.snapshot !== JSON.stringify(serializeStudentState())
+      );
+      $('btnImportBackupMerge').addEventListener('click', () => {
+        if (!canModifyBackup()) return;
+        backupOwner = captureBackupOwner(); backupImportMode = 'merge'; bfi.click();
+      });
       $('btnImportBackupReplace').addEventListener('click', async () => {
-        if (!(await showConfirmModal('Restaurar backup', 'Substituir TODOS os dados atuais pelo arquivo de backup?', 'Substituir', true))) return;
+        if (!canStartDestructiveBackupOp()) return;
+        const owner = captureBackupOwner();
+        if (!(await showConfirmModal('Restaurar backup', 'Substituir TODOS os dados pessoais atuais pelo arquivo de backup completo? Exporte o progresso atual antes de continuar.', 'Substituir', true))) return;
+        if (!isBackupOwner(owner) || !canStartDestructiveBackupOp()) return;
+        if (hasBackupStateChanged(owner)) {
+          showToast('O progresso mudou durante a confirmação. Revise os dados e tente novamente.');
+          return;
+        }
+        backupOwner = owner;
         backupImportMode = 'replace';
         bfi.click();
       });
@@ -7461,104 +9214,69 @@
       bfi.addEventListener('change', async (e) => {
         const file = e.target.files[0];
         bfi.value = '';
-        if (!file) return;
+        const owner = backupOwner;
+        const mode = backupImportMode;
+        backupOwner = null;
+        if (!file || !isBackupOwner(owner) || !canModifyBackup()) return;
         try {
+          // O arquivo exportado é formatado; limite bruto separado do estado compacto.
+          if (file.size > 32 * 1024 * 1024) throw new Error('Arquivo de backup muito grande.');
           const parsed = JSON.parse(await file.text());
-          if (!parsed || typeof parsed !== 'object') throw new Error('Arquivo de backup inválido.');
-          let omittedSavedSessions = 0;
-
-          if (backupImportMode === 'replace') {
-            applyLoadedDb(parsed);
-          } else {
-            const existingIds = new Set(db.history.map((h) => h.id));
-            const existingEventIds = new Set((db.studyEvents || []).map((ev) => ev.id));
-            (parsed.studyEvents || []).forEach((ev) => {
-              if (ev && ev.id && !existingEventIds.has(ev.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || ''))) {
-                existingEventIds.add(ev.id);
-                db.studyEvents.push({ ...ev, id: String(ev.id), title: String(ev.title || '').trim(), type: ['goal','law','exam'].includes(ev.type) ? ev.type : 'goal', date: String(ev.date), completed: Boolean(ev.completed) });
-              }
-            });
-            (parsed.history || []).forEach((h) => {
-              if (h && typeof h === 'object' && !existingIds.has(h.id)) db.history.push(ensureRecordSchema(h));
-            });
-            // Mescla sessões salvas sem substituir a sessão ativa local.
-            db.activeExams = Array.isArray(db.activeExams) ? db.activeExams : [];
-            const savedIds = new Set(db.activeExams.map((item) => item && item.id).filter(Boolean));
-            (Array.isArray(parsed.activeExams) ? parsed.activeExams : []).forEach((item) => {
-              if (!item || typeof item !== 'object' || !item.id || savedIds.has(item.id) || item.id === (db.activeExam || {}).id) return;
-              if (db.activeExams.length >= 30) { omittedSavedSessions++; return; }
-              savedIds.add(item.id);
-              db.activeExams.push(ensureRecordSchema(item));
-            });
-
-            // Restaura a sessão ativa do backup sem perder uma sessão ativa local.
-            if (parsed.activeExam && typeof parsed.activeExam === 'object') {
-              const importedActiveExam = ensureRecordSchema(parsed.activeExam);
-              const importedId = importedActiveExam && importedActiveExam.id;
-              const alreadyPresent = importedId && (savedIds.has(importedId) || importedId === (db.activeExam || {}).id);
-              if (importedActiveExam && importedId && !alreadyPresent) {
-                if (!db.activeExam) {
-                  db.activeExam = importedActiveExam;
-                } else if (db.activeExams.length < 30) {
-                  savedIds.add(importedId);
-                  db.activeExams.push(importedActiveExam);
-                } else {
-                  omittedSavedSessions++;
-                }
-              }
-            }
-
-            // Mescla cada entrada SRS, dando preferência à revisão mais recente.
-            const importedSrs = parsed.srs && typeof parsed.srs === 'object' && !Array.isArray(parsed.srs) ? parsed.srs : {};
-            Object.entries(importedSrs).forEach(([key, incoming]) => {
-              if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
-              const current = db.srs && db.srs[key];
-              const incomingAt = Number(incoming.lastReviewedAt) || 0;
-              const currentAt = Number(current && current.lastReviewedAt) || 0;
-              if (!current || incomingAt > currentAt) db.srs[key] = { ...incoming };
-            });
-
-            // Restaura preferências SRS válidas que acompanham o backup.
-            if (parsed.srsConfig && typeof parsed.srsConfig === 'object' && !Array.isArray(parsed.srsConfig)) {
-              const importedConfig = parsed.srsConfig;
-              const requestedBatch = Number(importedConfig.batchLimit);
-              db.srsConfig = {
-                preset: SRS_PRESETS[importedConfig.preset] ? importedConfig.preset : db.srsConfig.preset,
-                batchLimit: Number.isFinite(requestedBatch)
-                  ? Math.min(100, Math.max(1, Math.round(requestedBatch)))
-                  : db.srsConfig.batchLimit,
-                includeUncertain: typeof importedConfig.includeUncertain === 'boolean'
-                  ? importedConfig.includeUncertain
-                  : db.srsConfig.includeUncertain
-              };
-            }
-
-            const importedBankStudy = normalizeBankStudyState(parsed.bankStudy);
-            ['favorites','review','consulted'].forEach(kind => { db.bankStudy[kind] = { ...db.bankStudy[kind], ...importedBankStudy[kind] }; });
-            // Questões incluídas em backups antigos não são importadas para a biblioteca compartilhada.
-            db.history.sort((a, b) => String(a.finishedAt || '').localeCompare(String(b.finishedAt || '')));
-          }
-          persistDb(true);
-          refreshCurrentView();
-          showToast(typeof omittedSavedSessions !== 'undefined' && omittedSavedSessions > 0
-            ? `Backup restaurado. ${omittedSavedSessions} sessão(ões) não foram importadas porque o limite de 30 sessões salvas foi atingido.`
-            : 'Backup restaurado com sucesso!');
+          if (!isBackupOwner(owner) || !canModifyBackup()) return;
+          const saveRunning = Boolean(saveInFlight || (typeof saveInFlightPromise !== 'undefined' && Boolean(saveInFlightPromise)));
+          if (saveRunning || (mode === 'replace' && (hasPendingCloudSync || hasBackupStateChanged(owner))))
+            throw new Error('O progresso mudou ou está sendo sincronizado. Aguarde e selecione o backup novamente.');
+          const candidate = buildBackupCandidate(db, parsed, mode);
+          commitBackupCandidate(candidate, mode === 'replace' ? { manualSyncIntent: 'replace', stopActiveTimer: true } : {});
         } catch (err) {
-          showToast('Erro ao restaurar backup: ' + err.message);
+          showToast('Backup não aplicado: ' + err.message);
+          return;
+        }
+        try {
+          pushStudentState();
+          applyTheme();
+          updateBankBadge();
+          refreshCurrentView();
+          showToast(mode === 'merge'
+            ? 'Backup mesclado neste dispositivo. Sessões e compromissos existentes foram mantidos; acompanhe a sincronização no cabeçalho.'
+            : 'Backup aplicado neste dispositivo. A sincronização da conta está indicada no cabeçalho.');
+        } catch (err) {
+          console.warn('Backup gravado no cache, falha ao atualizar a interface:', err);
+          showToast('Backup salvo neste dispositivo. Recarregue para verificar a sincronização.');
         }
       });
 
       $('btnWipeAll').addEventListener('click', async () => {
-        if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, a sessão ativa, o SRS, o calendário e as preferências desta conta? A biblioteca compartilhada será preservada.', 'Apagar tudo', true))) return;
-        db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: 0, srs: {}, srsConfig: db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
-        persistDb(true);
-        showView('home');
-        showToast('Os dados pessoais desta conta foram apagados. A biblioteca compartilhada foi preservada.');
+        if (!canStartDestructiveBackupOp()) return;
+        const owner = captureBackupOwner();
+        if (!(await showConfirmModal('Apagar tudo', 'Tem certeza que deseja apagar o histórico, as sessões ativas, as revisões, o calendário e os registros pessoais de estudo desta conta? O tema, a configuração do SRS e a biblioteca compartilhada serão preservados.', 'Apagar tudo', true))) return;
+        if (!isBackupOwner(owner) || !canStartDestructiveBackupOp()) return;
+        if (hasBackupStateChanged(owner)) {
+          showToast('Exclusão cancelada: seus dados mudaram durante a confirmação. Revise antes de tentar novamente.');
+          return;
+        }
+        const wipe_db = { history: [], bank: db.bank, activeExam: null, activeExams: [], theme: db.theme, uiThemeVersion: 2, updatedAt: Math.max(Date.now(), (db.updatedAt || 0) + 1), srs: {}, srsConfig: db.srsConfig && typeof db.srsConfig === 'object' ? { ...db.srsConfig } : db.srsConfig, studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
+        try {
+          commitBackupCandidate(wipe_db, { manualSyncIntent: 'wipe', stopActiveTimer: true });
+        } catch (err) {
+          showToast('Exclusão não aplicada: ' + (err.message || 'não foi possível atualizar o cache local.'));
+          return;
+        }
+        try {
+          pushStudentState();
+          updateBankBadge();
+          showView('home');
+          showToast('Os dados pessoais desta conta foram apagados neste dispositivo. A biblioteca compartilhada foi preservada; acompanhe a sincronização no cabeçalho.');
+        } catch (err) {
+          console.warn('Exclusão gravada no cache, falha ao atualizar a interface:', err);
+          showToast('Exclusão salva neste dispositivo. Recarregue para verificar a sincronização.');
+        }
       });
 
       // Keyboard Shortcuts
       document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankOriginQuestionsPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); const input = $('bankExplorerSearch'); if (input) input.focus({ preventScroll: true }); return; }
+        if (['authGate', 'syncConflictModal', 'confirmModal'].some(id => !$(id).classList.contains('hidden'))) return;
+        if (!['helpModal', 'redoModal', 'editQuestionModal'].some(id => !$(id).classList.contains('hidden')) && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankOriginQuestionsPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); const input = $('bankExplorerSearch'); if (input) input.focus({ preventScroll: true }); return; }
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         // Não sequestrar atalhos do navegador (Ctrl/Cmd+C, Ctrl+F...) nem repetir ao segurar a tecla

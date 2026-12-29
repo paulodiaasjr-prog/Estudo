@@ -401,7 +401,7 @@ returns table(ok boolean, stale boolean, revision bigint, latest_data jsonb, con
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
   v_user_id uuid := (select auth.uid());
   v_current_data jsonb;
@@ -474,7 +474,7 @@ begin
 
   return query select true, false, v_new_revision, v_final_data, v_conflict_id;
 end;
-$;
+$$;
 revoke all on function public.resolve_estudo_sync_conflict_v2(text, jsonb, jsonb, bigint, bigint) from public, anon, authenticated;
 grant execute on function public.resolve_estudo_sync_conflict_v2(text, jsonb, jsonb, bigint, bigint) to authenticated;
 comment on function public.resolve_estudo_sync_conflict_v2(text, jsonb, jsonb, bigint, bigint)

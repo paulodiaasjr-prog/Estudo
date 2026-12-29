@@ -9,11 +9,18 @@
   const DEFAULT_SRS_PRESETS = ['default', 'intensive', 'longterm'];
 
   function stableStudentValue(value) {
-    if (Array.isArray(value)) return '[' + value.map(stableStudentValue).join(',') + ']';
+    if (Array.isArray(value)) {
+      return '[' + value.map((item) => (
+        item === undefined || typeof item === 'function' || typeof item === 'symbol'
+          ? 'null'
+          : stableStudentValue(item)
+      )).join(',') + ']';
+    }
     if (value && typeof value === 'object') {
-      return '{' + Object.keys(value).sort().map((key) =>
-        JSON.stringify(key) + ':' + stableStudentValue(value[key])
-      ).join(',') + '}';
+      return '{' + Object.keys(value).sort()
+        .filter((key) => value[key] !== undefined && typeof value[key] !== 'function' && typeof value[key] !== 'symbol')
+        .map((key) => JSON.stringify(key) + ':' + stableStudentValue(value[key]))
+        .join(',') + '}';
     }
     return JSON.stringify(value);
   }
@@ -73,81 +80,95 @@
     return { value: merged, conflicts };
   }
 
-  function mergeIndependentStudentVersions(localState, cloudState, srsPresetKeys = DEFAULT_SRS_PRESETS) {
-    const local = localState && typeof localState === 'object' ? localState : {};
-    const cloud = cloudState && typeof cloudState === 'object' ? cloudState : {};
-    const validPresets = new Set(Array.isArray(srsPresetKeys) ? srsPresetKeys : DEFAULT_SRS_PRESETS);
-    const merged = { ...cloud };
+  // A ausência de uma chave tem significado: pode ser uma exclusão deliberada.
+  // Sem uma base confirmada não é possível distinguir exclusão de inclusão.
+  function mergeIndependentStudentVersions(local, cloud, base, srsPresetKeys = DEFAULT_SRS_PRESETS) {
+    const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const fail = conflicts => ({ ok: false, conflicts: [...new Set(conflicts)], data: null });
+    if (!isMap(base)) return fail(['base comum não disponível; escolha uma versão']);
+    const categories = ['favorites', 'review', 'consulted', 'errorArchive'];
+    const validPresets = new Set(srsPresetKeys);
+    const valid = s => isMap(s) && s.schemaVersion === 1 &&
+      ['history', 'activeExams', 'studyEvents'].every(k => Array.isArray(s[k])) &&
+      (s.activeExam === null || isMap(s.activeExam)) && isMap(s.srs) &&
+      isMap(s.bankStudy) && categories.every(k => isMap(s.bankStudy[k])) &&
+      ['dark', 'light'].includes(s.theme) && isMap(s.srsConfig) &&
+      validPresets.has(s.srsConfig.preset) && Number.isInteger(s.srsConfig.batchLimit) &&
+      s.srsConfig.batchLimit >= 1 && s.srsConfig.batchLimit <= 100 &&
+      typeof s.srsConfig.includeUncertain === 'boolean';
+    if (![base, local, cloud].every(valid)) return fail(['estrutura de versão incompatível; escolha uma versão']);
     const conflicts = [];
-
-    const history = mergeStudentRecords(local.history, cloud.history, 'id',
-      'the same completed simulation changed on both devices');
-    const saved = mergeStudentRecords(local.activeExams, cloud.activeExams, 'id',
-      'the same saved session changed on both devices');
-    const events = mergeStudentRecords(local.studyEvents, cloud.studyEvents, 'id',
-      'the same calendar item changed on both devices');
-    conflicts.push(...history.conflicts, ...saved.conflicts, ...events.conflicts);
-    merged.history = history.value;
-    merged.activeExams = saved.value;
-    merged.studyEvents = events.value;
-    if (merged.activeExams.length > 30) conflicts.push('the combined saved sessions exceed the limit of 30');
-
-    const localActive = local.activeExam || null;
-    const cloudActive = cloud.activeExam || null;
-    if (stableStudentValue(localActive) !== stableStudentValue(cloudActive)) {
-      conflicts.push('an active simulation changed on both devices');
-    } else {
-      merged.activeExam = cloudActive;
-    }
-
-    const srs = mergeStudentMap(local.srs, cloud.srs,
-      'the same SRS entry changed with equal review timestamps', true);
-    conflicts.push(...srs.conflicts);
-    merged.srs = srs.value;
-
-    const localBankStudy = local.bankStudy && typeof local.bankStudy === 'object' ? local.bankStudy : {};
-    const cloudBankStudy = cloud.bankStudy && typeof cloud.bankStudy === 'object' ? cloud.bankStudy : {};
-    merged.bankStudy = {};
-    ['favorites', 'review', 'consulted', 'errorArchive'].forEach((category) => {
-      const itemMap = mergeStudentMap(
-        localBankStudy[category],
-        cloudBankStudy[category],
-        'the same ' + category + ' marker changed on both devices',
-        category === 'errorArchive'
-      );
-      conflicts.push(...itemMap.conflicts);
-      merged.bankStudy[category] = itemMap.value;
-    });
-
-    const defaultSrsConfig = { preset: 'default', batchLimit: 15, includeUncertain: true };
-    const normalizeSrsConfig = (value) => ({
-      preset: value && validPresets.has(value.preset) ? value.preset : 'default',
-      batchLimit: Math.min(100, Math.max(1, Number(value && value.batchLimit) || 15)),
-      includeUncertain: !value || value.includeUncertain !== false
-    });
-    const localPreferences = {
-      theme: local.theme === 'light' ? 'light' : 'dark',
-      srsConfig: normalizeSrsConfig(local.srsConfig || defaultSrsConfig)
+    const absent = Symbol('absent');
+    const same = (a,b) => a === absent || b === absent
+      ? a === b : stableStudentValue(a) === stableStudentValue(b);
+    const choose = (before, here, there, label) => {
+      if (same(here, there)) return here;
+      if (same(before, here)) return there;
+      if (same(before, there)) return here;
+      // Duas alterações diferentes do mesmo item (inclusive remoção versus edição).
+      // Não decidir por relógio do dispositivo nem descartar uma revisão silenciosamente.
+      conflicts.push(label);
+      return absent;
     };
-    const cloudPreferences = {
-      theme: cloud.theme === 'light' ? 'light' : 'dark',
-      srsConfig: normalizeSrsConfig(cloud.srsConfig || defaultSrsConfig)
-    };
-    ['theme', 'srsConfig'].forEach((key) => {
-      if (stableStudentValue(localPreferences[key]) !== stableStudentValue(cloudPreferences[key])) {
-        conflicts.push('the ' + key + ' preference changed');
-      } else {
-        merged[key] = cloudPreferences[key];
+    const indexRecords = (items, label) => {
+      const result = new Map();
+      for (const item of items) {
+        if (!isMap(item) || typeof item.id !== 'string' || !item.id.trim() || result.has(item.id)) {
+          conflicts.push(label + ' (ID ausente ou duplicado)');
+          continue;
+        }
+        result.set(item.id, item);
       }
-    });
-
-    merged.schemaVersion = Math.max(Number(local.schemaVersion) || 1, Number(cloud.schemaVersion) || 1);
+      return result;
+    };
+    const combine = (before, here, there, label) => {
+      const result = new Map();
+      const get = (map,key) => map.has(key) ? map.get(key) : absent;
+      for (const key of new Set([...there.keys(), ...here.keys(), ...before.keys()])) {
+        const value = choose(get(before,key), get(here,key), get(there,key), label);
+        if (value !== absent) result.set(key,value);
+      }
+      return result;
+    };
+    const merged = { history:[], activeExams:[], activeExam:null };
+    // Uma sessão é uma entidade única durante todo seu ciclo de vida. Mesclar
+    // separadamente as três coleções confundiria concluir/interromper com excluir.
+    const indexSessions = state => {
+      const result = new Map();
+      for (const [slot,items] of Object.entries({
+        history:state.history, activeExams:state.activeExams, activeExam:state.activeExam ? [state.activeExam] : []
+      })) {
+        for (const [id,record] of indexRecords(items,'sessão inválida')) {
+          if (result.has(id)) conflicts.push('mesma sessão em estados incompatíveis');
+          else result.set(id,{slot,record});
+        }
+      }
+      return result;
+    };
+    for (const {slot,record} of combine(...[base,local,cloud].map(indexSessions),'mesma sessão alterada nos dois dispositivos').values()) {
+      if (slot === 'activeExam') {
+        if (merged.activeExam) conflicts.push('sessão ativa alterada nos dois dispositivos');
+        else merged.activeExam=record;
+      } else merged[slot].push(record);
+    }
+    if (merged.activeExams.length > 30) conflicts.push('limite de 30 sessões interrompidas excedido');
+    const eventLabel='mesmo compromisso alterado nos dois dispositivos';
+    merged.studyEvents=[...combine(...[base,local,cloud].map(s=>indexRecords(s.studyEvents,eventLabel)),eventLabel).values()];
+    const mergeMaps = (b,l,c,label) => Object.fromEntries(combine(...[b,l,c].map(m => new Map(Object.entries(m))),label));
+    merged.srs = mergeMaps(base.srs,local.srs,cloud.srs,'mesma revisão SRS alterada nos dois dispositivos');
+    merged.bankStudy = Object.fromEntries(categories.map(k => [
+      k, mergeMaps(base.bankStudy[k],local.bankStudy[k],cloud.bankStudy[k],'mesmo registro de estudo ('+k+') alterado nos dois dispositivos')
+    ]));
+    merged.theme = choose(base.theme,local.theme,cloud.theme,'preferência de tema alterada');
+    merged.srsConfig = {};
+    for (const key of ['preset','batchLimit','includeUncertain']) {
+      merged.srsConfig[key] = choose(base.srsConfig[key],local.srsConfig[key],cloud.srsConfig[key],'preferência SRS alterada nos dois dispositivos');
+    }
+    if (conflicts.length) return fail(conflicts);
+    merged.schemaVersion = 1;
     merged.uiThemeVersion = 2;
     merged.updatedAt = Math.max(Date.now(), Number(local.updatedAt) || 0, Number(cloud.updatedAt) || 0) + 1;
-
-    return conflicts.length
-      ? { ok: false, conflicts: Array.from(new Set(conflicts)), data: null }
-      : { ok: true, conflicts: [], data: merged };
+    return { ok:true, conflicts:[], data:merged };
   }
 
   function measureJsonBytes(value) {
@@ -157,11 +178,104 @@
     return unescape(encodeURIComponent(serialized)).length;
   }
 
+  // Estima o tamanho UTF-8 da representação `jsonb::text` do PostgreSQL, que
+  // insere um espaço após cada `:` e `,` em objetos e arrays (expansão típica de 10%-25%).
+  function measurePostgresJsonbTextBytes(value) {
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const strBytes = (str) => {
+      if (!/[^\x00-\x7f]/.test(str)) return str.length;
+      return encoder ? encoder.encode(str).length : unescape(encodeURIComponent(str)).length;
+    };
+    const walk = (node) => {
+      if (node === null || node === undefined) return 4; // 'null'
+      const t = typeof node;
+      if (t === 'boolean') return node ? 4 : 5;
+      if (t === 'number') return Number.isFinite(node) ? String(node).length : 4;
+      if (t === 'string') return strBytes(JSON.stringify(node));
+      if (t !== 'object') return 4;
+      if (typeof node.toJSON === 'function') return walk(node.toJSON());
+      if (Array.isArray(node)) {
+        let bytes = 2; // '[]'
+        for (let i = 0; i < node.length; i++) {
+          if (i > 0) bytes += 2; // ', '
+          const el = node[i];
+          bytes += (el === undefined || typeof el === 'function' || typeof el === 'symbol') ? 4 : walk(el);
+        }
+        return bytes;
+      }
+      let bytes = 2; // '{}'
+      let count = 0;
+      for (const key of Object.keys(node)) {
+        const val = node[key];
+        if (val === undefined || typeof val === 'function' || typeof val === 'symbol') continue;
+        if (count > 0) bytes += 2; // ', '
+        bytes += strBytes(JSON.stringify(key)) + 2 + walk(val); // key + ': ' + val
+        count++;
+      }
+      return bytes;
+    };
+    if (value === undefined) throw new TypeError('O estado não pôde ser serializado como JSON.');
+    return walk(value);
+  }
+
+  // Normaliza erros retornados pelo cliente Supabase/PostgREST preservando o status HTTP
+  // do objeto resposta (ex.: HTTP 413 onde res.status = 413 mas res.error não traz .status).
+  function normalizeRpcError(error, httpStatus = 0, statusText = '') {
+    const status = Number(httpStatus) || 0;
+    if (!error) {
+      if (status === 413) {
+        return Object.assign(new Error(statusText || 'Payload Too Large'), {
+          status: 413,
+          statusText: statusText || 'Payload Too Large'
+        });
+      }
+      return null;
+    }
+    if (typeof error === 'object' && status > 0 && error.status == null && error.statusCode == null) {
+      return Object.assign(new Error(error.message || statusText || ('HTTP ' + status)), error, {
+        status,
+        statusText: error.statusText || statusText || ''
+      });
+    }
+    return error;
+  }
+
+  // Distingue rejeições permanentes do servidor (ex.: limite de 8 MiB / SQLSTATE 22023 / HTTP 413)
+  // de falhas transitórias de rede, 5xx ou expiração de autenticação (401/42501).
+  function isPermanentSyncRejection(err, httpStatus = 0) {
+    if (!err || typeof err !== 'object') {
+      if (Number(httpStatus) === 413) return { permanent: true, oversized: true, code: '413' };
+      return { permanent: false, oversized: false, code: null };
+    }
+    const rawCode = err.code != null ? String(err.code).trim() : '';
+    const code = rawCode || null;
+    const status = Number(err.status || err.statusCode || httpStatus) || 0;
+    const msg = String(err.message || err.details || err.hint || '');
+    if (status === 401 || status === 403 || code === '42501') {
+      return { permanent: false, oversized: false, code };
+    }
+    const oversizedPattern = /8\s*mib|excede o limite|grande demais|payload too large|entity too large|request body too large/i;
+    const invalidPayloadPattern = /estado pessoal é inválido|versão.*é inválida|invalid input syntax for type json/i;
+    if (status === 413) {
+      return { permanent: true, oversized: true, code: code || '413' };
+    }
+    if (code === '22023' || code === '22P02' || code === '23514') {
+      return { permanent: true, oversized: oversizedPattern.test(msg) || (code === '22023' && !msg), code };
+    }
+    if ((status === 400 || status === 422) && (oversizedPattern.test(msg) || invalidPayloadPattern.test(msg))) {
+      return { permanent: true, oversized: oversizedPattern.test(msg), code: code || String(status) };
+    }
+    return { permanent: false, oversized: false, code };
+  }
+
   return Object.freeze({
     stableStudentValue,
     mergeStudentRecords,
     mergeStudentMap,
     mergeIndependentStudentVersions,
-    measureJsonBytes
+    measureJsonBytes,
+    measurePostgresJsonbTextBytes,
+    normalizeRpcError,
+    isPermanentSyncRejection
   });
 });
