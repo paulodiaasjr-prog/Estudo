@@ -48,7 +48,7 @@ test('P7 builder automatic pool applies banca and origin without changing manual
  selector.value='b:fgv';assert.deepEqual(Array.from(c.getFilteredBankPool(),q=>q.bankId),['1']);
  selector.value='sem-banca';assert.deepEqual(Array.from(c.getFilteredBankPool(),q=>q.bankId),['4']);
  selector.value='';assert.deepEqual(Array.from(c.getFilteredBankPool(),q=>q.bankId),['1','3','4']);
- assert.match(app,/const selectedManually = db\.bank\.filter\(q => bankManualSelection\.has\(bankStudyQuestionKey\(q\)\)\)/);
+ assert.match(app,/const selectedManually = uniqueBankQuestions\(db\.bank\.filter\(q => bankManualSelection\.has\(bankStudyQuestionKey\(q\)\)\)\)/);
 });
 test('P8 recent materials aggregate lotes, count total vs new, exclude future, missing and invalid dates',()=>{
  const now=Date.parse('2026-12-29T12:00:00Z');const rows=[Q({origin:'A - Lote 1',addedAt:'2026-12-29T11:00:00Z'}),Q({origin:'A - Lote 2',addedAt:'2026-11-29T12:00:00Z'}),Q({origin:'A',addedAt:'2026-10-01T00:00:00Z'}),Q({origin:'B',addedAt:'2026-12-27T00:00:00Z'}),Q({origin:'C',addedAt:'2026-12-30T00:00:00Z'}),Q({origin:'D'}),Q({origin:'E',addedAt:'invalid'}),Q({origin:'F',addedAt:'12'})];
