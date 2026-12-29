@@ -352,19 +352,29 @@ test('R-13: rejeição permanente 22023 do PostgreSQL em pushStudentState interr
   assert.ok(ctx.retryTimer !== null, 'falha transitória 503 deve continuar agendando retryTimer');
 });
 
-test('R-13: rejeição 22023 em resolveSyncConflict preserva dados locais e orienta recuperação sem marcar resposta como perda de rede', async () => {
+test('R-13: rejeição 22023 em resolveSyncConflict (inclusive ao escolher nuvem) bloqueia escolhas até reduzir snapshot, oferece exportação e reorganização e converge após revisão concorrente', async () => {
   const storage = new Map();
   const storageKey = 'estudo_student_cache_v1:user-r13-conf';
   const { makeEl } = makeDom();
   const toasts = [];
   const pills = [];
+  const views = [];
+  let exportedBlobs = 0;
 
   const localState = makeBaseState({
-    studyEvents: [{ id: 'ev-local', title: 'Local grande', date: '2027-06-01', type: 'goal', completed: false, notes: 'x', createdAt: 1 }]
+    activeExams: [{ id: 'int-big', title: 'Sessão Excessiva', questions: [QUESTION], answers: { 0: 'A' }, timePerQ: { 0: 10 } }],
+    studyEvents: [{ id: 'ev-local', title: 'Local preservado', date: '2027-06-01', type: 'goal', completed: false, notes: 'x', createdAt: 1 }]
   });
-  const cloudState = makeBaseState({
-    studyEvents: [{ id: 'ev-cloud', title: 'Nuvem', date: '2027-06-01', type: 'goal', completed: false, notes: '', createdAt: 1 }]
+  const cloudStateRev3 = makeBaseState({
+    studyEvents: [{ id: 'ev-cloud-3', title: 'Nuvem Rev 3', date: '2027-06-01', type: 'goal', completed: false, notes: '', createdAt: 1 }]
   });
+  const cloudStateRev4 = makeBaseState({
+    studyEvents: [{ id: 'ev-cloud-4', title: 'Nuvem Rev 4', date: '2027-06-02', type: 'goal', completed: false, notes: '', createdAt: 2 }]
+  });
+
+  let remoteData = cloudStateRev3;
+  let remoteRevision = 3;
+  let rpcCalls = 0;
 
   const ctx = {
     HAS_SUPABASE_SYNC: true,
@@ -393,7 +403,7 @@ test('R-13: rejeição 22023 em resolveSyncConflict preserva dados locais e orie
     cloudLoadRetryTimer: null,
     confirmedMergeBase: null,
     pendingSyncConflict: {
-      remoteData: cloudState,
+      remoteData: cloudStateRev3,
       remoteRevision: 3,
       remoteUpdatedAt: '2026-12-28T00:00:00.000Z',
       localRevision: 2,
@@ -401,7 +411,7 @@ test('R-13: rejeição 22023 em resolveSyncConflict preserva dados locais e orie
       canResolve: true,
       manualOnly: true
     },
-    pendingManualSyncIntent: null,
+    pendingManualSyncIntent: 'replace',
     restoreOperation: null,
     conflictResolutionOperation: null,
     syncConflictRefreshInFlight: false,
@@ -415,6 +425,9 @@ test('R-13: rejeição 22023 em resolveSyncConflict preserva dados locais e orie
     $: makeEl,
     showToast: (msg) => toasts.push(msg),
     setSyncPill: (state, text) => pills.push({ state, text }),
+    showView: (v) => views.push(v),
+    downloadBlob: () => { exportedBlobs++; },
+    Blob: class FakeBlob { constructor(parts) { this.parts = parts; } },
     refreshCurrentView: () => {},
     updateBankBadge: () => {},
     applyTheme: () => {},
@@ -424,10 +437,35 @@ test('R-13: rejeição 22023 em resolveSyncConflict preserva dados locais e orie
       removeItem: (k) => storage.delete(k)
     },
     supabaseClient: {
-      rpc: async () => ({
-        data: null,
-        error: { code: '22023', status: 400, message: 'A versão original deste dispositivo é inválida ou excede o limite de 8 MiB.' }
-      })
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { data: remoteData, revision: remoteRevision, updated_at: '2026-12-28T00:05:00.000Z' },
+              error: null
+            })
+          })
+        })
+      }),
+      rpc: async (name, params) => {
+        rpcCalls++;
+        if (name === 'resolve_estudo_sync_conflict_v2') {
+          if ((params.p_local_data.activeExams || []).some((x) => x.id === 'int-big')) {
+            return {
+              data: null,
+              status: 400,
+              error: { code: '22023', message: 'A versão original deste dispositivo é inválida ou excede o limite de 8 MiB.' }
+            };
+          }
+          if (params.p_expected_remote_revision !== remoteRevision) {
+            return { data: [{ ok: false, stale: true, revision: remoteRevision, latest_data: remoteData }], error: null };
+          }
+          const finalData = params.p_choice === 'cloud' ? remoteData : params.p_local_data;
+          const nextRev = params.p_choice === 'cloud' ? remoteRevision : remoteRevision + 1;
+          return { data: [{ ok: true, stale: false, revision: nextRev, latest_data: finalData, conflict_id: 'cid-1' }], error: null };
+        }
+        return { data: null, error: new Error('RPC inesperada: ' + name) };
+      }
     },
     setTimeout, clearTimeout,
     console: { warn: () => {}, error: () => {}, log: () => {} },
@@ -443,14 +481,62 @@ test('R-13: rejeição 22023 em resolveSyncConflict preserva dados locais e orie
     ctx
   );
 
-  const ok = await ctx.resolveSyncConflict('device');
+  // 1) Mesmo escolhendo 'cloud', resolve_estudo_sync_conflict_v2 valida p_local_data e rejeita com 22023
+  const ok = await ctx.resolveSyncConflict('cloud');
   assert.equal(ok, false);
-  assert.equal(ctx.db.studyEvents[0].title, 'Local grande', 'dados locais não podem ser descartados após 22023 na resolução');
-  assert.equal(ctx.pendingSyncConflict?.canResolve, true, '22023 é rejeição pré-gravação no servidor: usuário ainda pode escolher nuvem ou exportar backup');
+  assert.equal(ctx.db.studyEvents[0].title, 'Local preservado', 'dados locais não podem ser descartados após 22023 na resolução');
   assert.equal(ctx.pendingSyncConflict?.manualOnly, true);
-  assert.ok(/8 MiB|limite/i.test(makeEl('syncConflictDescription').textContent),
-    'descrição do modal deve orientar sobre o limite de 8 MiB: ' + makeEl('syncConflictDescription').textContent);
-  assert.ok(toasts.some((m) => /8 MiB/i.test(m) && /backup/i.test(m)), 'toast deve orientar backup/redução');
+  assert.equal(makeEl('btnKeepLocalVersion').disabled, true, 'botão local deve ficar desabilitado enquanto snapshot exceder 8 MiB no servidor');
+  assert.equal(makeEl('btnUseCloudVersion').disabled, true, 'botão nuvem também deve ficar desabilitado enquanto p_local_data exceder 8 MiB (RPC rejeita ambos)');
+  assert.equal(makeEl('syncConflictOfflineNotice').classList.contains('hidden'), false, 'aviso de recuperação de tamanho deve estar visível');
+  assert.equal(makeEl('btnExportConflictBackup').classList.contains('hidden'), false, 'botão de exportar backup deve estar acessível no modal');
+  assert.equal(makeEl('btnReorganizeConflictData').classList.contains('hidden'), false, 'botão de reorganizar dados deve estar acessível no modal');
+  assert.equal(makeEl('btnReorganizeConflictData').disabled, false);
+  assert.doesNotMatch(makeEl('syncConflictDescription').textContent, /escolha manter a versão da nuvem/i,
+    'não deve orientar escolha da nuvem enquanto p_local_data for rejeitado pela RPC');
+
+  // 2) Exportação direta e saída controlada para reorganizar preservam conflito, intenção e cache
+  assert.equal(typeof ctx.exportPersonalBackup, 'function', 'deve existir exportPersonalBackup reutilizável');
+  ctx.exportPersonalBackup();
+  assert.equal(exportedBlobs, 1, 'exportação direta a partir do conflito deve gerar arquivo de backup');
+
+  assert.equal(typeof ctx.enterConflictReorganizeMode, 'function', 'deve existir enterConflictReorganizeMode para sair temporariamente do modal sem perder o conflito');
+  ctx.enterConflictReorganizeMode();
+  assert.equal(makeEl('syncConflictModal').classList.contains('hidden'), true, 'modal deve ocultar temporariamente para reorganização');
+  assert.equal(ctx.cloudStale, true, 'cloudStale deve permanecer true durante reorganização');
+  assert.ok(ctx.pendingSyncConflict && ctx.pendingSyncConflict.manualOnly === true, 'conflito manualOnly deve ser preservado');
+  assert.equal(ctx.pendingManualSyncIntent, 'replace', 'intenção manualSyncIntent deve ser preservada');
+  assert.equal(views[views.length - 1], 'solve', 'deve direcionar para view de sessões salvas quando houver activeExams');
+  const cachedDuringReorg = JSON.parse(storage.get(storageKey));
+  assert.equal(cachedDuringReorg.pending, true);
+  assert.equal(cachedDuringReorg.manualSyncIntent, 'replace');
+  assert.equal(cachedDuringReorg.syncConflict?.manualOnly, true);
+
+  // 3) Estudante reduz o snapshot local enquanto outro dispositivo avança a nuvem para rev 4
+  ctx.db.activeExams = [];
+  ctx.db.updatedAt += 100;
+  remoteData = cloudStateRev4;
+  remoteRevision = 4;
+
+  // 4) Retorno ao conflito via retryPendingSyncConflict atualiza rev 4 e reabilita as escolhas sem auto-merge
+  const refreshed = await ctx.retryPendingSyncConflict();
+  assert.equal(refreshed, true);
+  assert.equal(ctx.pendingSyncConflict.remoteRevision, 4, 'nova consulta deve refletir revisão concorrente 4');
+  assert.equal(makeEl('syncConflictModal').classList.contains('hidden'), false, 'modal deve reabrir com escolhas liberadas');
+  assert.equal(makeEl('btnKeepLocalVersion').disabled, false, 'após reduzir snapshot, botão local deve reabilitar');
+  assert.equal(makeEl('btnUseCloudVersion').disabled, false, 'após reduzir snapshot, botão nuvem deve reabilitar');
+  assert.equal(makeEl('btnReorganizeConflictData').classList.contains('hidden'), true, 'botão de reorganização deve ocultar quando dentro do limite');
+
+  // 5) Escolha explícita agora converge com sucesso na rev 4
+  const resolved = await ctx.resolveSyncConflict('cloud');
+  assert.equal(resolved, true);
+  assert.equal(ctx.stateRevision, 4);
+  assert.equal(ctx.pendingSyncConflict, null);
+  assert.equal(ctx.pendingManualSyncIntent, null);
+  assert.equal(ctx.cloudReady, true);
+  assert.equal(ctx.cloudStale, false);
+  assert.equal(ctx.db.studyEvents[0].title, 'Nuvem Rev 4');
+  assert.equal(rpcCalls, 2);
 });
 
 // ======================== R-12: Lacunas integradas remanescentes (Auth × Cache × Sync × Backup × Restore × Wipe) ========================
@@ -712,3 +798,250 @@ test('R-12 integrada B: cadeia SRS manual (mastered/today) -> merge de backup in
   assert.equal(ctx.db.activeExam.id, 'sim-active-1', 'prova ativa deve permanecer intacta durante conflito');
   assert.equal(ctx.db.activeExam.answers[0], 'A', 'resposta da prova ativa preservada');
 });
+
+test('R-13: showSyncConflictModal com snapshot local acima do limite estimado oferece exportação direta e reorganização sem deadlock', () => {
+  const storage = new Map();
+  const storageKey = 'estudo_student_cache_v1:user-r13-est';
+  const { makeEl } = makeDom();
+  const toasts = [];
+  const pills = [];
+  const views = [];
+  let exported = 0;
+
+  const bigNotes = 'x'.repeat(1500);
+  const localState = makeBaseState({
+    studyEvents: [{ id: 'ev-huge', title: 'Grande', date: '2027-06-01', type: 'goal', completed: false, notes: bigNotes, createdAt: 1 }]
+  });
+  const ctx = {
+    HAS_SUPABASE_SYNC: true,
+    STORAGE_KEY: 'estudo_student_cache_v1',
+    MAX_STUDENT_STATE_BYTES: 1024, // Teto reduzido para teste rápido e determinístico de limite estimado
+    WARN_STUDENT_STATE_BYTES: 512,
+    SRS_PRESETS: { default: [], intensive: [], longterm: [] },
+    LETTERS: ['A', 'B', 'C', 'D', 'E'],
+    syncCore,
+    activeUser: { id: 'user-r13-est', email: 'est@example.test' },
+    userStorageKey: storageKey,
+    hydratedUserId: 'user-r13-est',
+    authGeneration: 1,
+    authMode: 'login',
+    stateRevision: 1,
+    cloudReady: false,
+    cloudStale: true,
+    cloudSyncFailed: false,
+    hasPendingCloudSync: true,
+    pendingSyncConflict: {
+      remoteData: makeBaseState(),
+      remoteRevision: 2,
+      remoteUpdatedAt: '2026-12-28T00:00:00.000Z',
+      localRevision: 1,
+      detectedAt: '2026-12-28T00:00:00.000Z',
+      canResolve: true,
+      manualOnly: false
+    },
+    pendingManualSyncIntent: null,
+    restoreOperation: null,
+    conflictResolutionOperation: null,
+    syncConflictRefreshInFlight: false,
+    db: { ...JSON.parse(JSON.stringify(localState)), bank: [] },
+    navigator: { onLine: true },
+    normalizeDifficulty: () => 'Intermediária',
+    normalizeOriginName: (v) => String(v || 'Material sem origem'),
+    normalizeKey: (v) => String(v || '').toLowerCase(),
+    escapeHtml: (s) => String(s || ''),
+    formatDateTime: (v) => String(v || ''),
+    $: makeEl,
+    showToast: (msg) => toasts.push(msg),
+    setSyncPill: (state, text) => pills.push({ state, text }),
+    showView: (v) => views.push(v),
+    downloadBlob: () => { exported++; },
+    Blob: class FakeBlob { constructor(parts) { this.parts = parts; } },
+    refreshCurrentView: () => {},
+    updateBankBadge: () => {},
+    applyTheme: () => {},
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    localDebounceTimer: null,
+    setTimeout, clearTimeout,
+    Date, JSON, Math, Number, String, Boolean, Array, Object, Set, Map, Error,
+    globalThis: {}
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(
+    slice('    function sanitizeQuestion(', '    function bankStudyQuestionKey(') +
+    slice('    function buildLoadedStudentDb(', '    function validateBackup(') +
+    slice('    function serializeStudentState(', '    async function loadVersionHistory('),
+    ctx
+  );
+
+  ctx.showSyncConflictModal(true);
+  assert.equal(makeEl('btnKeepLocalVersion').disabled, true, 'escolha local deve ficar bloqueada acima do limite');
+  assert.equal(makeEl('btnUseCloudVersion').disabled, true, 'escolha nuvem deve ficar bloqueada enquanto p_local_data exceder o limite');
+  assert.equal(makeEl('btnRetrySyncConflict').classList.contains('hidden'), true);
+  assert.equal(makeEl('btnExportConflictBackup').classList.contains('hidden'), false, 'exportação direta deve estar visível no modal');
+  assert.equal(makeEl('btnReorganizeConflictData').classList.contains('hidden'), false, 'reorganização controlada deve estar visível no modal');
+
+  ctx.exportPersonalBackup();
+  assert.equal(exported, 1);
+  ctx.enterConflictReorganizeMode();
+  assert.equal(makeEl('syncConflictModal').classList.contains('hidden'), true);
+  assert.equal(ctx.cloudStale, true);
+  assert.equal(ctx.pendingSyncConflict.manualOnly, true, 'reorganização força manualOnly para impedir auto-merge não intencional');
+
+  // Reduz o estado local abaixo do limite e reabre o modal
+  ctx.db.studyEvents[0].notes = 'ok';
+  ctx.showSyncConflictModal(true);
+  assert.equal(makeEl('btnKeepLocalVersion').disabled, false);
+  assert.equal(makeEl('btnUseCloudVersion').disabled, false);
+  assert.equal(makeEl('btnReorganizeConflictData').classList.contains('hidden'), true);
+});
+
+test('R-13: HTTP 413 na fronteira real do SDK Supabase (status no objeto resposta, sem error.status nem texto padrão) é permanente, enquanto HTTP 502 permanece incerto', async () => {
+  const storage = new Map();
+  const storageKey = 'estudo_student_cache_v1:user-r13-413';
+  const { makeEl } = makeDom();
+  const toasts = [];
+  const pills = [];
+  let rpcResponse = null;
+  let rpcCalls = 0;
+
+  const localState = makeBaseState({
+    studyEvents: [{ id: 'ev-413', title: 'Evento 413', date: '2027-06-01', type: 'goal', completed: false, notes: 'ok', createdAt: 1 }]
+  });
+
+  const ctx = {
+    HAS_SUPABASE_SYNC: true,
+    STORAGE_KEY: 'estudo_student_cache_v1',
+    MAX_STUDENT_STATE_BYTES: 8 * 1024 * 1024,
+    WARN_STUDENT_STATE_BYTES: 6 * 1024 * 1024,
+    SRS_PRESETS: { default: [], intensive: [], longterm: [] },
+    LETTERS: ['A', 'B', 'C', 'D', 'E'],
+    syncCore,
+    activeUser: { id: 'user-r13-413', email: '413@example.test' },
+    userStorageKey: storageKey,
+    hydratedUserId: 'user-r13-413',
+    authGeneration: 1,
+    authMode: 'login',
+    stateRevision: 1,
+    cloudReady: true,
+    cloudStale: false,
+    cloudSyncFailed: false,
+    hasPendingCloudSync: true,
+    saveInFlight: false,
+    saveInFlightPromise: null,
+    saveQueued: false,
+    localDebounceTimer: null,
+    saveDebounceTimer: null,
+    retryTimer: null,
+    cloudLoadRetryTimer: null,
+    confirmedMergeBase: null,
+    pendingSyncConflict: null,
+    pendingManualSyncIntent: 'replace',
+    restoreOperation: null,
+    conflictResolutionOperation: null,
+    syncConflictRefreshInFlight: false,
+    db: { ...JSON.parse(JSON.stringify(localState)), bank: [] },
+    navigator: { onLine: true },
+    normalizeDifficulty: () => 'Intermediária',
+    normalizeOriginName: (v) => String(v || 'Material sem origem'),
+    normalizeKey: (v) => String(v || '').toLowerCase(),
+    escapeHtml: (s) => String(s || ''),
+    formatDateTime: (v) => String(v || ''),
+    $: makeEl,
+    showToast: (msg) => toasts.push(msg),
+    setSyncPill: (state, text) => pills.push({ state, text }),
+    refreshCurrentView: () => {},
+    updateBankBadge: () => {},
+    applyTheme: () => {},
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    supabaseClient: {
+      rpc: async () => {
+        rpcCalls++;
+        return rpcResponse;
+      }
+    },
+    setTimeout: (fn, ms) => ({ fn, ms, cleared: false }),
+    clearTimeout: (t) => { if (t) t.cleared = true; },
+    console: { warn: () => {}, error: () => {}, log: () => {} },
+    Date, Promise, JSON, Math, Number, String, Boolean, Array, Object, Set, Map, Error,
+    globalThis: {}
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(
+    slice('    function sanitizeQuestion(', '    function bankStudyQuestionKey(') +
+    slice('    function buildLoadedStudentDb(', '    function validateBackup(') +
+    slice('    function serializeStudentState(', '    function persistDb('),
+    ctx
+  );
+
+  // 1) pushStudentState com formato exato do @supabase/postgrest-js para HTTP 413 (status no wrapper, error sem .status e sem "payload too large")
+  rpcResponse = {
+    data: null,
+    error: { message: 'Gateway rejected entity', details: null, hint: null, code: '' },
+    status: 413,
+    statusText: 'Payload Too Large'
+  };
+  await ctx.pushStudentState();
+  assert.equal(rpcCalls, 1);
+  assert.equal(ctx.retryTimer, null, 'HTTP 413 no wrapper do SDK não pode agendar retryTimer infinito');
+  assert.ok(ctx.pushStudentState.permanentRejection && ctx.pushStudentState.permanentRejection.oversized === true,
+    'HTTP 413 no wrapper do SDK deve registrar permanentRejection oversized');
+  assert.match(pills[pills.length - 1].text, /Limite de 8 MiB/i);
+
+  // Segunda chamada automática para o mesmo snapshot não dispara nova RPC
+  await ctx.pushStudentState();
+  assert.equal(rpcCalls, 1, 'HTTP 413 deve bloquear retentativa automática repetida para o mesmo snapshot');
+
+  // 2) resolveSyncConflict com o mesmo HTTP 413 no wrapper do SDK -> rejeição permanente (export + reorganizar, escolhas bloqueadas)
+  ctx.cloudReady = false;
+  ctx.cloudStale = true;
+  ctx.pendingSyncConflict = {
+    remoteData: makeBaseState(),
+    remoteRevision: 2,
+    remoteUpdatedAt: '2026-12-28T00:00:00.000Z',
+    localRevision: 1,
+    detectedAt: '2026-12-28T00:00:00.000Z',
+    canResolve: true,
+    manualOnly: true
+  };
+  const ok413 = await ctx.resolveSyncConflict('device');
+  assert.equal(ok413, false);
+  assert.equal(ctx.pendingSyncConflict.canResolve, true, 'HTTP 413 é rejeição pré-gravação comprovada, não falha incerta de transporte');
+  assert.equal(makeEl('btnKeepLocalVersion').disabled, true, 'botão local bloqueado após HTTP 413');
+  assert.equal(makeEl('btnUseCloudVersion').disabled, true, 'botão nuvem bloqueado após HTTP 413');
+  assert.equal(makeEl('btnReorganizeConflictData').classList.contains('hidden'), false, 'HTTP 413 em conflito deve liberar caminho de reorganização');
+
+  // 3) Contraste obrigatório: HTTP 502 no wrapper do SDK em resolveSyncConflict É INCERTO (canResolve=false, sem modo reorganização)
+  ctx.db.studyEvents[0].notes = 'alterado-para-novo-snapshot';
+  ctx.db.updatedAt += 50;
+  ctx.pendingSyncConflict = {
+    remoteData: makeBaseState(),
+    remoteRevision: 2,
+    remoteUpdatedAt: '2026-12-28T00:00:00.000Z',
+    localRevision: 1,
+    detectedAt: '2026-12-28T00:00:00.000Z',
+    canResolve: true,
+    manualOnly: true
+  };
+  rpcResponse = {
+    data: null,
+    error: { message: 'Bad Gateway', details: null, hint: null, code: '' },
+    status: 502,
+    statusText: 'Bad Gateway'
+  };
+  const ok502 = await ctx.resolveSyncConflict('device');
+  assert.equal(ok502, false);
+  assert.equal(ctx.pendingSyncConflict.canResolve, false, 'HTTP 502 deve ser tratado como resultado INCERTO exigindo nova consulta');
+  assert.equal(makeEl('btnRetrySyncConflict').classList.contains('hidden'), false, 'HTTP 502 deve exibir botão Tentar novamente');
+  assert.equal(makeEl('btnReorganizeConflictData').classList.contains('hidden'), true, 'HTTP 502 não deve ser classificado como excesso de tamanho');
+});
+

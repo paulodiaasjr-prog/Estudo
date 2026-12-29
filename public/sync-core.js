@@ -218,12 +218,38 @@
     return walk(value);
   }
 
+  // Normaliza erros retornados pelo cliente Supabase/PostgREST preservando o status HTTP
+  // do objeto resposta (ex.: HTTP 413 onde res.status = 413 mas res.error não traz .status).
+  function normalizeRpcError(error, httpStatus = 0, statusText = '') {
+    const status = Number(httpStatus) || 0;
+    if (!error) {
+      if (status === 413) {
+        return Object.assign(new Error(statusText || 'Payload Too Large'), {
+          status: 413,
+          statusText: statusText || 'Payload Too Large'
+        });
+      }
+      return null;
+    }
+    if (typeof error === 'object' && status > 0 && error.status == null && error.statusCode == null) {
+      return Object.assign(new Error(error.message || statusText || ('HTTP ' + status)), error, {
+        status,
+        statusText: error.statusText || statusText || ''
+      });
+    }
+    return error;
+  }
+
   // Distingue rejeições permanentes do servidor (ex.: limite de 8 MiB / SQLSTATE 22023 / HTTP 413)
   // de falhas transitórias de rede, 5xx ou expiração de autenticação (401/42501).
-  function isPermanentSyncRejection(err) {
-    if (!err || typeof err !== 'object') return { permanent: false, oversized: false, code: null };
-    const code = err.code != null ? String(err.code).trim() : null;
-    const status = Number(err.status || err.statusCode) || 0;
+  function isPermanentSyncRejection(err, httpStatus = 0) {
+    if (!err || typeof err !== 'object') {
+      if (Number(httpStatus) === 413) return { permanent: true, oversized: true, code: '413' };
+      return { permanent: false, oversized: false, code: null };
+    }
+    const rawCode = err.code != null ? String(err.code).trim() : '';
+    const code = rawCode || null;
+    const status = Number(err.status || err.statusCode || httpStatus) || 0;
     const msg = String(err.message || err.details || err.hint || '');
     if (status === 401 || status === 403 || code === '42501') {
       return { permanent: false, oversized: false, code };
@@ -234,7 +260,7 @@
       return { permanent: true, oversized: true, code: code || '413' };
     }
     if (code === '22023' || code === '22P02' || code === '23514') {
-      return { permanent: true, oversized: oversizedPattern.test(msg) || code === '22023', code };
+      return { permanent: true, oversized: oversizedPattern.test(msg) || (code === '22023' && !msg), code };
     }
     if ((status === 400 || status === 422) && (oversizedPattern.test(msg) || invalidPayloadPattern.test(msg))) {
       return { permanent: true, oversized: oversizedPattern.test(msg), code: code || String(status) };
@@ -249,6 +275,7 @@
     mergeIndependentStudentVersions,
     measureJsonBytes,
     measurePostgresJsonbTextBytes,
+    normalizeRpcError,
     isPermanentSyncRejection
   });
 });

@@ -2828,7 +2828,11 @@
       </div>
       <div id="syncConflictOfflineNotice" class="sync-conflict-offline hidden" role="status" aria-live="polite">
         <span id="syncConflictOfflineText">Reconecte à Internet para consultar a versão atual e resolver o conflito com segurança.</span>
-        <button class="btn btn-sm" id="btnRetrySyncConflict" type="button">Tentar novamente</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" id="btnRetrySyncConflict" type="button">Tentar novamente</button>
+          <button class="btn btn-sm" id="btnExportConflictBackup" type="button">Exportar backup local</button>
+          <button class="btn btn-sm btn-primary hidden" id="btnReorganizeConflictData" type="button">Reduzir dados neste dispositivo</button>
+        </div>
       </div>
       <p class="sync-conflict-footnote">As duas versões ficarão disponíveis em Backup e dados → Histórico de versões por até 30 dias. Nenhum arquivo precisa ser baixado.</p>
     </div>
@@ -3819,11 +3823,23 @@
       if (!pendingSyncConflict || !activeUser || (typeof authMode !== 'undefined' && authMode === 'recovery')) return;
       const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       const localSnapshot = serializeStudentState();
+      const localSnapshotStr = JSON.stringify(localSnapshot);
       const localBytes = Math.max(
         syncCore.measureJsonBytes(localSnapshot),
         typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(localSnapshot) : 0
       );
-      const withinLimit = localBytes <= MAX_STUDENT_STATE_BYTES;
+      const serverOversized = Boolean(
+        typeof resolveSyncConflict === 'function' &&
+        resolveSyncConflict.oversizedRejection &&
+        resolveSyncConflict.oversizedRejection.ownerId === activeUser.id &&
+        resolveSyncConflict.oversizedRejection.snapshot === localSnapshotStr
+      );
+      if (!serverOversized && typeof resolveSyncConflict === 'function' &&
+        resolveSyncConflict.oversizedRejection &&
+        resolveSyncConflict.oversizedRejection.ownerId === activeUser.id) {
+        resolveSyncConflict.oversizedRejection = null;
+      }
+      const withinLimit = localBytes <= MAX_STUDENT_STATE_BYTES && !serverOversized;
       const canChoose = Boolean(canResolve && navigator.onLine && withinLimit && !resolving);
       $('syncConflictLocalSummary').textContent = summarizeStudentVersion(localSnapshot);
       $('syncConflictCloudSummary').textContent = summarizeStudentVersion(pendingSyncConflict.remoteData || {});
@@ -3832,19 +3848,36 @@
       const notice = $('syncConflictOfflineNotice');
       const noticeText = $('syncConflictOfflineText');
       const retryButton = $('btnRetrySyncConflict');
+      const exportButton = $('btnExportConflictBackup');
+      const reorganizeButton = $('btnReorganizeConflictData');
       notice.classList.toggle('hidden', canChoose || resolving);
+      if (exportButton) {
+        exportButton.classList.toggle('hidden', canChoose || resolving);
+        exportButton.disabled = Boolean(resolving);
+      }
       if (!withinLimit) {
-        noticeText.textContent = 'O progresso deste dispositivo excede 8 MiB. As escolhas ficam bloqueadas enquanto o snapshot local não puder ser preservado. Exporte um backup antes de reorganizar o histórico.';
+        noticeText.textContent = serverOversized
+          ? 'O servidor rejeitou o snapshot deste dispositivo por exceder o limite de 8 MiB no formato do banco. Enquanto o estado local exceder 8 MiB, nenhuma escolha (nem a versão da nuvem) pode ser confirmada no servidor. Exporte um backup local e clique em "Reduzir dados neste dispositivo"; depois clique no indicador de sincronização no topo para retomar a escolha.'
+          : 'O progresso deste dispositivo excede o limite de 8 MiB no formato do banco. Enquanto o snapshot local exceder 8 MiB, nenhuma escolha (nem a versão da nuvem) pode ser confirmada no servidor. Exporte um backup local e clique em "Reduzir dados neste dispositivo"; depois clique no indicador de sincronização no topo para retomar a escolha.';
         retryButton.classList.add('hidden');
+        if (reorganizeButton) {
+          reorganizeButton.classList.remove('hidden');
+          reorganizeButton.disabled = Boolean(resolving);
+        }
       } else {
         noticeText.textContent = !navigator.onLine
           ? 'Sem conexão. O progresso local foi mantido neste dispositivo; a comparação será atualizada quando a conexão voltar.'
           : 'Não foi possível confirmar a versão atual da nuvem. O progresso local foi mantido. Tente consultar novamente antes de escolher.';
         retryButton.classList.remove('hidden');
         retryButton.disabled = !navigator.onLine || syncConflictRefreshInFlight || resolving;
+        if (reorganizeButton) {
+          reorganizeButton.classList.add('hidden');
+          reorganizeButton.disabled = true;
+        }
       }
       $('syncConflictModal').classList.remove('hidden');
       if (canChoose) $('btnKeepLocalVersion').focus();
+      else if (!withinLimit && reorganizeButton && !reorganizeButton.disabled) reorganizeButton.focus();
       else if (!retryButton.classList.contains('hidden') && !retryButton.disabled) retryButton.focus();
     }
 
@@ -3852,12 +3885,46 @@
       $('syncConflictModal').classList.add('hidden');
     }
 
+    function exportPersonalBackup() {
+      const blob = new Blob([JSON.stringify(serializeStudentState(), null, 2)], { type: 'application/json' });
+      const dateStr = new Date().toISOString().slice(0, 10);
+      downloadBlob(blob, `backup_estudo_pessoal_${dateStr}.json`);
+      showToast('Backup exportado com sucesso!');
+    }
+
     let syncConflictMergeInFlight = false;
     let syncConflictRefreshInFlight = false;
+    let conflictReorganizeMode = false;
     let oversizedStateWarned = false;
     let stateSizeWarningShown = false;
 
+    function enterConflictReorganizeMode() {
+      const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
+      if (!pendingSyncConflict || !activeUser || resolving) return false;
+      conflictReorganizeMode = true;
+      pendingSyncConflict = {
+        ...pendingSyncConflict,
+        manualOnly: true
+      };
+      hasPendingCloudSync = true;
+      cloudStale = true;
+      cloudReady = false;
+      const cacheSaved = writeLocalNow();
+      hideSyncConflictModal();
+      setSyncPill('error', cacheSaved !== false
+        ? 'Limite de 8 MiB em conflito — reduza os dados e clique para retomar'
+        : 'Limite de 8 MiB em conflito — cache não salvo (reduza e clique para retomar)');
+      if (typeof showView === 'function') {
+        if (Array.isArray(db.activeExams) && db.activeExams.length > 0) showView('solve');
+        else if (Array.isArray(db.history) && db.history.length > 0) showView('home');
+        else showView('backup');
+      }
+      showToast('Conflito mantido em espera. Exporte um backup, exclua sessões salvas ou simulados antigos e clique no indicador de sincronização no topo para retomar a escolha.');
+      return true;
+    }
+
     function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true, manualOnly = false) {
+      if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
       $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
       const deliberateIntent = typeof pendingManualSyncIntent !== 'undefined' ? pendingManualSyncIntent : null;
       const effectiveManualOnly = Boolean(manualOnly || deliberateIntent);
@@ -3904,6 +3971,7 @@
     async function retryPendingSyncConflict() {
       const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       if (!pendingSyncConflict || !activeUser || !supabaseClient || !navigator.onLine || syncConflictRefreshInFlight || resolving) return false;
+      if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
       const ownerId = activeUser.id;
       const generation = authGeneration;
       const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
@@ -3993,6 +4061,20 @@
           (typeof pendingManualSyncIntent !== 'undefined' && Boolean(pendingManualSyncIntent)) ||
           (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !navigator.onLine || !cloudStale) return;
         const localSnapshot = JSON.parse(JSON.stringify(serializeStudentState()));
+        const localBytes = Math.max(
+          syncCore.measureJsonBytes(localSnapshot),
+          typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(localSnapshot) : 0
+        );
+        const serverOversized = Boolean(
+          typeof resolveSyncConflict === 'function' &&
+          resolveSyncConflict.oversizedRejection &&
+          resolveSyncConflict.oversizedRejection.ownerId === ownerId &&
+          resolveSyncConflict.oversizedRejection.snapshot === JSON.stringify(localSnapshot)
+        );
+        if (localBytes > MAX_STUDENT_STATE_BYTES || serverOversized) {
+          showSyncConflictModal(true);
+          return;
+        }
         const merge = mergeIndependentStudentVersions(localSnapshot, conflict.remoteData || {});
         if (!merge.ok) {
           $('syncConflictDescription').textContent = 'Encontramos alterações incompatíveis (' + merge.conflicts.join('; ') + '). As versões originais serão preservadas. Escolha qual deseja continuar utilizando; a outra ficará no Histórico de versões.';
@@ -4085,7 +4167,18 @@
         const finalBytes = finalData == null ? 0 : measureLimitBytes(finalData);
         if (localBytes > MAX_STUDENT_STATE_BYTES || finalBytes > MAX_STUDENT_STATE_BYTES) {
           releaseLock();
-          showToast('O estado local ou combinado excede 8 MiB no formato do banco. Faça um backup antes de reorganizar os dados; nenhuma versão foi descartada.');
+          if (localBytes <= MAX_STUDENT_STATE_BYTES && rpcChoice === 'merged') {
+            $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+            pendingSyncConflict = { ...conflict, canResolve: true, manualOnly: true };
+            writeLocalNow();
+            $('syncConflictDescription').textContent = 'A versão combinada excedeu o limite de 8 MiB no formato do banco. Nenhuma versão foi descartada; escolha manter a versão deste dispositivo ou a versão da nuvem.';
+            showToast('A versão combinada excede 8 MiB no formato do banco. Escolha qual versão deseja manter.');
+          } else {
+            $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+            pendingSyncConflict = { ...conflict, canResolve: true, manualOnly: true };
+            writeLocalNow();
+            showToast('O estado local excede 8 MiB no formato do banco. Exporte um backup local e clique em "Reduzir dados neste dispositivo" para retomar a escolha.');
+          }
           return false;
         }
 
@@ -4111,9 +4204,10 @@
           p_expected_remote_revision: remoteRevision,
           p_local_revision: localRevision
         };
-        const { data, error } = await (typeof runIdentityScoped === 'function'
+        const rpcRes = await (typeof runIdentityScoped === 'function'
           ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams))
           : supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams));
+        const { data, error, status: rpcStatus, statusText: rpcStatusText } = rpcRes || {};
         if (!isCurrent()) {
           operation.phase = 'done';
           releaseLock();
@@ -4128,7 +4222,10 @@
           }
           return false;
         }
-        if (error) throw error;
+        const rpcErr = typeof syncCore.normalizeRpcError === 'function'
+          ? syncCore.normalizeRpcError(error, rpcStatus, rpcStatusText)
+          : error;
+        if (rpcErr) throw rpcErr;
 
         const result = Array.isArray(data) ? data[0] : data;
         const localChangedDuringRpc = db.updatedAt !== startUpdatedAt || JSON.stringify(serializeStudentState()) !== startSnapshot;
@@ -4185,6 +4282,8 @@
         cloudStale = false;
         cloudReady = true;
         cloudSyncFailed = false;
+        if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
+        resolveSyncConflict.oversizedRejection = null;
         if (typeof pushStudentState === 'function') pushStudentState.permanentRejection = null;
         hideSyncConflictModal();
         const cacheSaved = writeLocalNow();
@@ -4210,9 +4309,18 @@
           operation.phase = 'done';
           releaseLock();
           if (hadSentRpc && permanentRejection.permanent) {
-            // Rejeição definitiva de validação no PostgreSQL (ex.: SQLSTATE 22023 / limite de 8 MiB
-            // em jsonb::text) ocorre antes de gravar no banco: preservar dados locais e orientar recuperação.
+            // Rejeição definitiva de validação pré-gravação no PostgreSQL (SQLSTATE 22023 / HTTP 413):
+            // resolve_estudo_sync_conflict_v2 valida p_local_data antes de qualquer escolha (inclusive 'cloud').
             invalidatePendingReads();
+            $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
+            const mergedOnlyOversize = rpcChoice === 'merged' && /versão combinada/i.test(String(err?.message || ''));
+            if (permanentRejection.oversized && !mergedOnlyOversize) {
+              resolveSyncConflict.oversizedRejection = {
+                ownerId,
+                snapshot: startSnapshot || JSON.stringify(serializeStudentState()),
+                code: permanentRejection.code
+              };
+            }
             pendingSyncConflict = {
               ...conflict,
               canResolve: true,
@@ -4223,19 +4331,27 @@
             cloudReady = false;
             cloudSyncFailed = true;
             const cacheSaved = writeLocalNow();
-            $('syncConflictDescription').textContent = permanentRejection.oversized
-              ? (cacheSaved
-                ? 'O servidor rejeitou esta versão por exceder o limite de 8 MiB no formato do banco. Seus dados locais foram preservados; exporte um backup e reduza o volume local, ou escolha manter a versão da nuvem.'
-                : 'O servidor rejeitou esta versão por exceder o limite de 8 MiB e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup e reduza o volume local, ou escolha a versão da nuvem.')
-              : (cacheSaved
-                ? 'O servidor rejeitou permanentemente esta versão (' + (permanentRejection.code || 'validação') + '). Seus dados locais foram preservados; exporte um backup antes de tentar outra opção.'
-                : 'O servidor rejeitou permanentemente esta versão e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup.');
-            setSyncPill('error', cacheSaved
-              ? (permanentRejection.oversized ? 'Limite de 8 MiB no servidor — exporte um backup' : 'Conflito — versão rejeitada pelo servidor')
-              : 'Limite de 8 MiB no servidor — cache local não atualizado');
-            showToast(permanentRejection.oversized
-              ? 'O servidor rejeitou a resolução por exceder o limite de 8 MiB no formato do banco. Exporte um backup para reduzir os dados locais ou escolha a versão da nuvem.'
-              : 'O servidor rejeitou a resolução por validação permanente. Exporte um backup antes de continuar.');
+            if (mergedOnlyOversize) {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'A versão combinada excedeu o limite de 8 MiB no formato do banco. Nenhuma versão foi descartada; escolha manter a versão deste dispositivo ou a versão da nuvem.'
+                : 'A versão combinada excedeu o limite de 8 MiB e o cache local não pôde ser atualizado. Escolha manter a versão deste dispositivo ou a versão da nuvem, ou exporte um backup.';
+              setSyncPill('error', cacheSaved ? 'Conflito — escolha qual versão manter' : 'Conflito — cache local não atualizado');
+              showToast('A versão combinada excede 8 MiB no formato do banco. Escolha qual versão deseja manter.');
+            } else if (permanentRejection.oversized) {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'O servidor rejeitou o snapshot deste dispositivo por exceder o limite de 8 MiB no formato do banco. Enquanto o estado local exceder 8 MiB, nenhuma escolha pode ser gravada no histórico. Exporte um backup local e clique em "Reduzir dados neste dispositivo" para remover itens antigos antes de retomar.'
+                : 'O servidor rejeitou o snapshot deste dispositivo por exceder o limite de 8 MiB e o cache local não pôde ser atualizado. Mantenha esta aba aberta, exporte um backup local e clique em "Reduzir dados neste dispositivo" antes de retomar.';
+              setSyncPill('error', cacheSaved
+                ? 'Limite de 8 MiB no servidor — reduza os dados para resolver'
+                : 'Limite de 8 MiB no servidor — cache local não atualizado');
+              showToast('O servidor rejeitou o snapshot local por exceder 8 MiB no formato do banco. Exporte um backup local e reduza os dados deste dispositivo para destravar a escolha.');
+            } else {
+              $('syncConflictDescription').textContent = cacheSaved
+                ? 'O servidor rejeitou permanentemente esta versão (' + (permanentRejection.code || 'validação') + '). Seus dados locais foram preservados; exporte um backup antes de reorganizar os dados.'
+                : 'O servidor rejeitou permanentemente esta versão e o cache local não pôde ser atualizado. Mantenha esta aba aberta e exporte um backup.';
+              setSyncPill('error', cacheSaved ? 'Conflito — versão rejeitada pelo servidor' : 'Conflito — cache local não atualizado');
+              showToast('O servidor rejeitou a resolução por validação permanente. Exporte um backup antes de continuar.');
+            }
           } else if (hadSentRpc) {
             // A falha de transporte não prova que o servidor deixou de executar a resolução.
             invalidatePendingReads();
@@ -4760,11 +4876,15 @@
               if (!pushStudentState.permanentRejection) oversizedStateWarned = false;
             }
             const saveArgs = { p_data: payload, p_expected_revision: expectedRevision };
-            const { data, error } = await (typeof runIdentityScoped === 'function'
+            const rpcRes = await (typeof runIdentityScoped === 'function'
               ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('save_estudo_state', saveArgs))
               : supabaseClient.rpc('save_estudo_state', saveArgs));
+            const { data, error, status: rpcStatus, statusText: rpcStatusText } = rpcRes || {};
             if (!isCurrentSave()) return;
-            if (error) throw error;
+            const rpcErr = typeof syncCore.normalizeRpcError === 'function'
+              ? syncCore.normalizeRpcError(error, rpcStatus, rpcStatusText)
+              : error;
+            if (rpcErr) throw rpcErr;
 
             const result = Array.isArray(data) ? data[0] : data;
             if (result && result.stale) {
@@ -4902,6 +5022,22 @@
         const saved = writeLocalNow();
         if (saved === false && (!HAS_SUPABASE_SYNC || !cloudReady || cloudStale || !navigator.onLine)) {
           setSyncPill('error', 'Falha ao atualizar o cache local');
+        } else if (saved !== false && cloudStale && pendingSyncConflict &&
+          typeof conflictReorganizeMode !== 'undefined' && conflictReorganizeMode) {
+          const currentSnap = serializeStudentState();
+          const currentBytes = Math.max(
+            syncCore.measureJsonBytes(currentSnap),
+            typeof syncCore.measurePostgresJsonbTextBytes === 'function' ? syncCore.measurePostgresJsonbTextBytes(currentSnap) : 0
+          );
+          const stillRejected = Boolean(
+            typeof resolveSyncConflict === 'function' &&
+            resolveSyncConflict.oversizedRejection &&
+            resolveSyncConflict.oversizedRejection.ownerId === activeUser.id &&
+            resolveSyncConflict.oversizedRejection.snapshot === JSON.stringify(currentSnap)
+          );
+          if (currentBytes <= MAX_STUDENT_STATE_BYTES && !stillRejected) {
+            setSyncPill('error', 'Conflito — clique para retomar a escolha');
+          }
         }
         return saved;
       };
@@ -5018,7 +5154,9 @@
           .catch((e) => console.warn(e));
       };
       if (cloudStale && pendingSyncConflict) {
-        await retryPendingSyncConflict();
+        if (typeof conflictReorganizeMode === 'undefined' || !conflictReorganizeMode) {
+          await retryPendingSyncConflict();
+        }
         reloadDegradedLibrary();
         return;
       }
@@ -5104,6 +5242,8 @@
         pushStudentState.activeOp = null;
         pushStudentState.permanentRejection = null;
       }
+      if (typeof resolveSyncConflict === 'function') resolveSyncConflict.oversizedRejection = null;
+      if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
       if (typeof signOutUser === 'function') signOutUser.activeOp = null;
       if (typeof syncConflictRefreshInFlight !== 'undefined') syncConflictRefreshInFlight = false;
       isAdmin = false; adminStatusConfirmed = false;
@@ -8414,6 +8554,8 @@
       $('btnKeepLocalVersion').addEventListener('click', () => resolveSyncConflict('device'));
       $('btnUseCloudVersion').addEventListener('click', () => resolveSyncConflict('cloud'));
       $('btnRetrySyncConflict').addEventListener('click', retryPendingSyncConflict);
+      $('btnExportConflictBackup')?.addEventListener('click', exportPersonalBackup);
+      $('btnReorganizeConflictData')?.addEventListener('click', enterConflictReorganizeMode);
       $('btnRefreshVersionHistory').addEventListener('click', loadVersionHistory);
       $('savedVersionList').addEventListener('click', (event) => {
         const button = event.target.closest('[data-restore-version]');
@@ -8453,6 +8595,7 @@
         }
         if (cloudStale) {
           if (pendingSyncConflict) {
+            conflictReorganizeMode = false;
             if (navigator.onLine) await retryPendingSyncConflict();
             else showSyncConflictModal(false);
           } else {
@@ -9011,12 +9154,7 @@
       });
 
       // Backup
-      $('btnExportBackup').addEventListener('click', () => {
-        const blob = new Blob([JSON.stringify(serializeStudentState(), null, 2)], { type: 'application/json' });
-        const dateStr = new Date().toISOString().slice(0, 10);
-        downloadBlob(blob, `backup_estudo_pessoal_${dateStr}.json`);
-        showToast('Backup exportado com sucesso!');
-      });
+      $('btnExportBackup').addEventListener('click', exportPersonalBackup);
 
       const bfi = $('backupFileInput');
       let backupOwner = null;
