@@ -3271,9 +3271,8 @@ if (s2Active) {
         'Stale por geração em restore_v2 não preservou conflito manual ou dados P7/P9');
 
       // 1º clique envia fakeNewGen -> PostgreSQL real devolve stale com serverGen real e atualiza o modal; 2º clique converge rev 2 -> 3
-      const staleResolveRes = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
-      const staleResolveBody = await staleResolveRes.json();
-      check(staleResolveBody?.[0]?.stale === true && staleResolveBody?.[0]?.recovery_generation === serverGen,
+      const { rows: staleResolveRows } = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+      check(staleResolveRows?.[0]?.stale === true && staleResolveRows?.[0]?.recovery_generation === serverGen,
         'resolve_estudo_sync_conflict_v3 deveria rejeitar fakeNewGen e devolver serverGen real');
       await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled({ timeout: 15000 });
       await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
