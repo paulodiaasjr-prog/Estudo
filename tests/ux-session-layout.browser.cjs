@@ -53,7 +53,11 @@ for(const width of [320,360,390,412,768,1280]){
  assert.equal(await page.locator('[data-cert="Dúvida"]').getAttribute('aria-pressed'),'true');
  assert.equal(await page.locator('#examProgress').evaluate(e=>e.value),8);
  await page.locator('#btnFlagQ').click();assert.equal(await page.locator('#btnFlagQ').getAttribute('aria-pressed'),'true');
+ assert((await page.locator('#studyLiveStats').innerText()).includes('0/123 confirmadas'));
  await page.locator('#btnConfirmStudy').click();assert((await page.locator('#studyResultBanner').innerText()).includes('Resposta correta'));
+ assert((await page.locator('#studyLiveStats').innerText()).includes('100% de acerto'));
+ assert((await page.locator('#studyLiveStats').innerText()).includes('1/123 confirmadas'));
+ assert((await page.locator('#studyLiveStats').innerText()).includes('1 acertos com chute/dúvida'));
  await page.locator('#btnNextQ').click();assert.equal(await page.locator('#qCounter').innerText(),'Questão 9 de 123');
  await page.locator('#btnPrevQ').click();assert.equal(await page.locator('#btnFlagQ').getAttribute('aria-pressed'),'true');
  await page.locator('#btnToggleMap').click();
@@ -65,7 +69,11 @@ for(const width of [320,360,390,412,768,1280]){
  await page.locator('#btnInterruptExam').click();
  await page.locator('[data-resume-saved-exam]').first().click();
  assert.equal(await page.locator('#qCounter').innerText(),'Questão 10 de 123');
+ assert((await page.locator('#studyLiveStats').innerText()).includes('1/123 confirmadas'));
  await page.evaluate(()=>window.testExam('prova',true));
+ assert(await page.locator('#studyLivePerformance').isHidden());
+ assert.equal(await page.locator('#studyLiveStats').textContent(),'');
+ console.log('P6',width,'confirmed only, resume, prova isolation PASS');
  assert.equal(await page.locator('#btnPauseTimer').isVisible(),false);
  assert.equal(await page.locator('#qDiffBadge').isVisible(),false);
  assert.equal(await page.locator('#btnConfirmStudy').isVisible(),false);
