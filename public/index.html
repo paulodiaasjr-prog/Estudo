@@ -2626,7 +2626,8 @@
       <div class="exam-topbar">
         <div id="examHeaderTitle" class="exam-session-title" role="heading" aria-level="2"></div>
         <div id="examHeaderSub" class="exam-session-status">
-          <span id="examModeLabel"></span><span id="examAnsweredLabel"></span>
+          <span id="examModeLabel" role="status"></span><span id="examAnsweredLabel"></span>
+          <button class="btn btn-sm" id="btnSwitchExamMode" type="button" style="min-height:44px;">Alternar modo</button>
         </div>
         <progress id="examProgress" class="exam-session-progress" value="0" max="1" aria-label="Progresso de respostas"></progress>
         <div class="exam-time-controls">
@@ -2658,6 +2659,7 @@
           </div>
           <div id="qTopicBadge" class="badge badge-topic"></div>
           <div id="qText" class="question-text"></div>
+          <p id="studyLockedNotice" class="text-muted hidden">Resposta confirmada anteriormente; não pode ser alterada.</p>
           <div id="qAlts" class="alt-list"></div>
 
           <div class="certainty-bar">
@@ -2735,6 +2737,7 @@
         </div>
       </div>
 
+      <details id="resModeHistory" class="card hidden"><summary>Histórico de alternância de modo</summary><div id="resModeHistoryDetail"></div></details>
       <div class="grid-4" id="resKpis" style="margin-bottom:1rem;"></div>
 
       <div class="card">
@@ -3393,10 +3396,24 @@
       const deterministic = Boolean(options && options.deterministic);
       // Mantém os índices (respostas são indexadas por posição): questão inválida vira placeholder, nunca é removida
       const qs = Array.isArray(rec.questions) ? rec.questions.map((q) => sanitizeQuestion(q) || { ...PLACEHOLDER_Q }) : [];
+      const mode = rec.mode === 'prova' ? 'prova' : 'estudo';
+      let transitionData = {};
+      if (Object.hasOwn(rec, 'modeTransitions')) {
+        const trail = rec.modeTransitions;
+        const valid = Array.isArray(trail) && trail.length <= 100 && trail.every((event,i) =>
+          event && typeof event === 'object' && ['estudo','prova'].includes(event.from) && ['estudo','prova'].includes(event.to) &&
+          event.from !== event.to && (i === 0 || trail[i-1].to === event.from) &&
+          typeof event.at === 'string' && event.at.length <= 40 && Number.isFinite(Date.parse(event.at)) &&
+          Number.isFinite(event.elapsedSec) && event.elapsedSec >= 0 && (i === 0 || trail[i-1].elapsedSec <= event.elapsedSec) &&
+          Number.isInteger(event.questionIndex) && event.questionIndex >= 0 && event.questionIndex < qs.length
+        ) && (!trail.length || trail[trail.length-1].to === mode);
+        transitionData = {modeTransitions: valid ? trail.map(({from,to,at,elapsedSec,questionIndex}) => ({from,to,at,elapsedSec,questionIndex})) : null};
+      }
       return {
         id: rec.id != null && String(rec.id).trim() ? String(rec.id) : (deterministic ? '' : ('sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6))),
         title: rec.title || 'Simulado FGV',
-        mode: rec.mode === 'prova' ? 'prova' : 'estudo',
+        mode,
+        ...transitionData,
         timerType: rec.timerType === 'down' ? 'down' : 'up',
         countdownSec: Number(rec.countdownSec) || 3600,
         hideDifficulty: Boolean(rec.hideDifficulty),
@@ -3636,6 +3653,8 @@
         if (exam.answers && Object.entries(exam.answers).some(([key, answer]) => !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= exam.questions.length || !LETTERS.includes(answer)))
           fail('Resposta inválida no backup.');
         if (exam.title !== undefined && typeof exam.title !== 'string') fail('Título de sessão inválido.');
+        if (Object.hasOwn(exam,'modeTransitions') && ensureRecordSchema(exam,{deterministic:true}).modeTransitions === null && exam.modeTransitions !== null)
+          fail('Histórico de alternância de modo inválido no backup.');
         if (exam.timePerQ && Object.values(exam.timePerQ).some(v => !Number.isFinite(v) || v < 0)) fail('Tempo de sessão inválido.');
         if (exam.eliminated && Object.values(exam.eliminated).some(v => !record(v) || Object.values(v).some(flag => typeof flag !== 'boolean'))) fail('Alternativas eliminadas inválidas.');
         for (const key of ['notes','errorCauses']) if (exam[key] && Object.values(exam[key]).some(v => typeof v !== 'string')) fail('Texto de sessão inválido.');
@@ -6599,7 +6618,7 @@
       const ex = db.activeExam;
       const answered = Object.keys(ex.answers || {}).length;
       $('resumeTitle').textContent = ex.title;
-      $('resumeMeta').textContent = `${answered} de ${ex.questions.length} respondidas • Modo ${ex.mode === 'prova' ? 'Prova' : 'Estudo'} • Tempo: ${formatTime(ex.elapsedSec)}`;
+      $('resumeMeta').textContent = `${answered} de ${ex.questions.length} respondidas • ${sessionModeLabel(ex,true)} • Tempo: ${formatTime(ex.elapsedSec)}`;
       banner.classList.remove('hidden');
     }
 
@@ -6837,7 +6856,7 @@
         const answered = m.correct + m.wrong;
         return `<div class="home-activity-row">
           <div class="home-activity-mark ${m.pct >= 70 ? 'positive' : 'neutral'}">${homeActivityIcon(m.pct >= 70)}</div>
-          <div class="home-activity-main"><strong>${escapeHtml(h.title || 'Sessão de questões')}</strong><span>${formatDate(h.finishedAt)} · ${answered}/${m.total} respondidas · ${h.mode === 'prova' ? 'Modo prova' : 'Modo estudo'}</span></div>
+          <div class="home-activity-main"><strong>${escapeHtml(h.title || 'Sessão de questões')}</strong><span>${formatDate(h.finishedAt)} · ${answered}/${m.total} respondidas · ${sessionModeLabel(h)}</span></div>
           <div class="home-activity-score">${m.pct}%<small>acerto</small></div>
           <div class="home-activity-actions"><button class="btn btn-sm" data-open-res="${escapeHtml(h.id)}">Analisar</button><button class="btn btn-sm btn-soft-danger" data-del-res="${escapeHtml(h.id)}" aria-label="Excluir sessão">Excluir</button></div>
         </div>`;
@@ -6999,7 +7018,7 @@
         if (ex) {
           const answeredNow = Object.keys(ex.answers || {}).length;
           $('solveActiveTitle').textContent = ex.title || 'Simulado em andamento';
-          $('solveActiveMeta').textContent = `${answeredNow} de ${ex.questions.length} questões respondidas · ${ex.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · ${formatTime(ex.elapsedSec || 0)}`;
+          $('solveActiveMeta').textContent = `${answeredNow} de ${ex.questions.length} questões respondidas · ${sessionModeLabel(ex,true)} · ${formatTime(ex.elapsedSec || 0)}`;
         }
       }
       const interruptedSessions = Array.isArray(db.activeExams) ? db.activeExams : [];
@@ -7009,7 +7028,7 @@
       if (host) {
         host.innerHTML = interruptedSessions.length ? interruptedSessions.map((item) => {
           const answered = Object.keys(item.answers || {}).length;
-          return `<article class="card saved-exam-item"><div><div class="home-card-eyebrow">SESSÃO INTERROMPIDA</div><h3>${escapeHtml(item.title || 'Simulado')}</h3><p class="home-card-copy">${answered} de ${(item.questions || []).length} respondidas · ${item.mode === 'prova' ? 'Modo prova' : 'Modo estudo'} · Tempo acumulado: ${formatTime(item.elapsedSec || 0)}</p></div><div class="home-card-actions"><button class="btn btn-primary" data-resume-saved-exam="${escapeHtml(item.id)}" ${ex ? 'disabled title="Interrompa a sessão atual antes de retomar outra."' : ''}>Retomar</button><button class="btn btn-soft-danger" data-delete-saved-exam="${escapeHtml(item.id)}">Excluir</button></div></article>`;
+          return `<article class="card saved-exam-item"><div><div class="home-card-eyebrow">SESSÃO INTERROMPIDA</div><h3>${escapeHtml(item.title || 'Simulado')}</h3><p class="home-card-copy">${answered} de ${(item.questions || []).length} respondidas · ${sessionModeLabel(item,true)} · Tempo acumulado: ${formatTime(item.elapsedSec || 0)}</p></div><div class="home-card-actions"><button class="btn btn-primary" data-resume-saved-exam="${escapeHtml(item.id)}" ${ex ? 'disabled title="Interrompa a sessão atual antes de retomar outra."' : ''}>Retomar</button><button class="btn btn-soft-danger" data-delete-saved-exam="${escapeHtml(item.id)}">Excluir</button></div></article>`;
         }).join('') : '';
       }
       renderSolveLibraryPreview();
@@ -7430,6 +7449,64 @@
     }
 
     // ==================== EXAM ENGINE ====================
+    function modeName(mode) { return mode === 'prova' ? 'Prova' : 'Estudo'; }
+
+    function sessionModeLabel(rec, active = false) {
+      const mixed = rec.modeTransitions === null || (Array.isArray(rec.modeTransitions) && rec.modeTransitions.length > 0) ||
+        (rec.mode === 'prova' && Object.values(rec.confirmed || {}).some(Boolean));
+      if (!mixed) return 'Modo ' + modeName(rec.mode);
+      return 'Sessão mista' + (rec.modeTransitions === null || !rec.modeTransitions?.length ? ' (registro incompleto)' : '') +
+        (active ? ' · Modo ' + modeName(rec.mode) : '');
+    }
+
+    function modeSwitchBlockReason(ex, target) {
+      if (!ex || ex.finishedAt || !['estudo','prova'].includes(ex.mode) || !['estudo','prova'].includes(target) || target === ex.mode) return 'Sessão ou modo inválido.';
+      if (ex.modeTransitions === null) return 'O histórico de alternância está incompleto. Finalize esta sessão antes de iniciar outra.';
+      if ((ex.modeTransitions || []).length >= 100) return 'Limite de alternâncias atingido. Finalize esta sessão antes de iniciar outra.';
+      if (target === 'prova' && ex.timerType === 'down' && ex.elapsedSec >= ex.countdownSec) return 'O tempo original da prova já se esgotou. Finalize a sessão ou continue em Estudo.';
+      return '';
+    }
+
+    function appendModeTransition(ex, target, at) {
+      if (modeSwitchBlockReason(ex,target)) return false;
+      const elapsedSec = Number(ex.elapsedSec);
+      if (!Number.isFinite(elapsedSec) || elapsedSec < 0 || typeof at !== 'string' || !Number.isFinite(Date.parse(at)) ||
+          !Number.isInteger(ex.currentIndex) || ex.currentIndex < 0 || ex.currentIndex >= (ex.questions || []).length) return false;
+      const previous = ex.modeTransitions || [];
+      if (previous.length && elapsedSec < previous[previous.length-1].elapsedSec) return false;
+      ex.modeTransitions = [...previous,{from:ex.mode,to:target,at,elapsedSec,questionIndex:ex.currentIndex}];
+      ex.mode = target;
+      return true;
+    }
+
+    async function requestExamModeSwitch() {
+      const ex = db.activeExam;
+      if (!ex || currentView !== 'exam') return;
+      const target = ex.mode === 'prova' ? 'estudo' : 'prova';
+      const ownerId = activeUser?.id || null, generation = authGeneration, oldMode = ex.mode;
+      const blocked = () => cloudStale || pendingSyncConflict || restoreOperation?.phase === 'rpc' || Boolean(conflictResolutionOperation);
+      const reason = modeSwitchBlockReason(ex,target);
+      if (reason || blocked()) { showToast(reason || 'Resolva a pendência de sincronização antes de alternar o modo.'); return; }
+      const message = target === 'estudo'
+        ? 'O feedback estará disponível somente após confirmar cada resposta. A sessão será registrada como mista, não como prova integral. Respostas e tempo serão preservados.'
+        : 'Gabaritos e desempenho serão ocultados; respostas já confirmadas permanecerão bloqueadas. A sessão continuará classificada como mista, com o mesmo tempo acumulado e sem reiniciar o cronômetro.';
+      const confirmation = showConfirmModal('Alternar para modo ' + modeName(target), message, 'Alternar para ' + modeName(target));
+      $('btnConfirmCancel').focus();
+      const accepted = await confirmation;
+      if (db.activeExam !== ex || ex.finishedAt || currentView !== 'exam' || (activeUser?.id || null) !== ownerId ||
+          authGeneration !== generation || ex.mode !== oldMode || blocked()) return;
+      if (!accepted) { $('btnSwitchExamMode').focus(); return; }
+      const lateReason = modeSwitchBlockReason(ex,target);
+      if (lateReason || !appendModeTransition(ex,target,new Date().toISOString())) {
+        showToast(lateReason || 'Não foi possível registrar a alternância com segurança.');
+        $('btnSwitchExamMode').focus(); return;
+      }
+      if (target === 'prova' && timerPaused) { timerPaused = false; lastTickTs = Date.now(); }
+      persistDb(true);
+      renderExamQuestion();
+      $('btnSwitchExamMode').focus();
+    }
+
     function startExam(title, questions, opts = {}) {
       // Nunca sobrescreve uma sessão ainda ativa ao iniciar outra.
       if (db.activeExam) {
@@ -7578,14 +7655,18 @@
       const i = ex.currentIndex;
       const q = ex.questions[i];
       const ans = ex.answers[i] || null;
-      const isConfirmed = ex.mode === 'estudo' && Boolean(ex.confirmed[i]);
+      const answerLocked = Boolean(ex.confirmed[i]);
+      const isConfirmed = ex.mode === 'estudo' && answerLocked;
+      $('studyLockedNotice').classList.toggle('hidden', !(ex.mode === 'prova' && answerLocked));
       const elimMap = ex.eliminated[i] || {};
       const isFlagged = Boolean(ex.flagged[i]);
       const cert = ex.certainty[i] || null;
 
       $('examHeaderTitle').textContent = ex.title;
       const ansCount = Object.keys(ex.answers).length;
-      $('examModeLabel').textContent = `Modo ${ex.mode === 'prova' ? 'Prova' : 'Estudo'}`;
+      $('examModeLabel').textContent = sessionModeLabel(ex,true);
+      const switchBtn = $('btnSwitchExamMode');
+      switchBtn.textContent = 'Alternar para ' + modeName(ex.mode === 'prova' ? 'estudo' : 'prova');
       $('examAnsweredLabel').textContent = `${ansCount}/${ex.questions.length} respondidas`;
       const progress = $('examProgress');
       progress.max = Math.max(1, ex.questions.length);
@@ -7594,7 +7675,7 @@
 
       $('qCounter').textContent = `Questão ${i + 1} de ${ex.questions.length}`;
       const diffBadge = $('qDiffBadge');
-      if (ex.mode === 'prova' && ex.hideDifficulty) {
+      if (ex.mode === 'prova' && (ex.hideDifficulty || ex.modeTransitions?.length)) {
         diffBadge.classList.add('hidden');
       } else {
         diffBadge.classList.remove('hidden');
@@ -7622,11 +7703,11 @@
         }
         return `
           <div class="alt-row">
-            <button class="${cls}" data-alt="${L}" ${isConfirmed ? 'disabled' : ''}>
+            <button class="${cls}" data-alt="${L}" ${answerLocked ? 'disabled' : ''}>
               <span class="alt-letter">${L}</span>
               <span>${escapeHtml(q.alternativas[L])}</span>
             </button>
-            <button class="elim-btn ${elimMap[L] ? 'active' : ''}" data-elim="${L}" title="Riscar alternativa (Shift+${L})" aria-label="Riscar alternativa ${L}" ${isConfirmed ? 'disabled' : ''}><span aria-hidden="true">×</span></button>
+            <button class="elim-btn ${elimMap[L] ? 'active' : ''}" data-elim="${L}" title="Riscar alternativa (Shift+${L})" aria-label="Riscar alternativa ${L}" ${answerLocked ? 'disabled' : ''}><span aria-hidden="true">×</span></button>
           </div>
         `;
       }).join('');
@@ -7636,6 +7717,7 @@
         const selected = cert === c;
         b.className = 'cert-btn' + (selected ? ' active-' + c : '');
         b.setAttribute('aria-pressed', String(selected));
+        b.disabled = ex.mode === 'prova' && answerLocked;
         b.setAttribute('aria-label', `${c} (${b.textContent.match(/\((.)\)/)?.[1] || ''}) — ${selected ? 'selecionado' : 'não selecionado'}`);
       });
 
@@ -7661,6 +7743,11 @@
         $('studyPersonalNote').value = ex.notes[i] || '';
       } else {
         fb.classList.add('hidden');
+        $('studyResultBanner').textContent = '';
+        $('studyPegadinha').textContent = '';
+        $('studyComment').textContent = '';
+        $('studyErrorCause').value = '';
+        $('studyPersonalNote').value = '';
       }
 
       $('btnPrevQ').disabled = i === 0;
@@ -7673,7 +7760,15 @@
     function renderNavMap() {
       const ex = db.activeExam;
       if (!ex) return;
-      const filter = $('mapFilter').value;
+      const mapFilter = $('mapFilter');
+      const hiddenDifficulty = ex.mode === 'prova' && (ex.hideDifficulty || ex.modeTransitions?.length);
+      for (const option of mapFilter.options) {
+        const hidden = ex.mode === 'prova' && (option.value === 'wrong' ||
+          (hiddenDifficulty && ['Intermediária','Difícil','Cirúrgica'].includes(option.value)));
+        option.disabled = option.hidden = hidden;
+      }
+      if (mapFilter.selectedOptions[0]?.disabled) mapFilter.value = 'all';
+      const filter = mapFilter.value;
       const grid = $('mapGrid');
 
       grid.innerHTML = ex.questions.map((q, idx) => {
@@ -7707,7 +7802,7 @@
       const ex = db.activeExam;
       if (!ex) return;
       const i = ex.currentIndex;
-      if (ex.mode === 'estudo' && ex.confirmed[i]) return;
+      if (ex.confirmed[i]) return;
       ex.answers[i] = letter;
       persistDb();
       renderExamQuestion();
@@ -7717,7 +7812,7 @@
       const ex = db.activeExam;
       if (!ex) return;
       const i = ex.currentIndex;
-      if (ex.mode === 'estudo' && ex.confirmed[i]) return;
+      if (ex.confirmed[i]) return;
       if (!ex.eliminated[i]) ex.eliminated[i] = {};
       ex.eliminated[i][letter] = !ex.eliminated[i][letter];
       persistDb();
@@ -7728,6 +7823,7 @@
       const ex = db.activeExam;
       if (!ex) return;
       const i = ex.currentIndex;
+      if (ex.mode === 'prova' && ex.confirmed[i]) return;
       ex.certainty[i] = ex.certainty[i] === level ? null : level;
       persistDb();
       renderExamQuestion();
@@ -7796,7 +7892,15 @@
       const m = computeMetrics(rec);
 
       $('resTitle').textContent = rec.title;
-      $('resMeta').textContent = `Concluído em ${formatDate(rec.finishedAt)} • Modo ${rec.mode === 'prova' ? 'Prova' : 'Estudo'} • ${m.total} questões`;
+      $('resMeta').textContent = `Concluído em ${formatDate(rec.finishedAt)} • ${sessionModeLabel(rec)} • ${m.total} questões`;
+      const modeHistory = $('resModeHistory'), modeDetail = $('resModeHistoryDetail');
+      const mixed = sessionModeLabel(rec).startsWith('Sessão mista');
+      modeHistory.classList.toggle('hidden', !mixed);
+      modeHistory.open = false;
+      modeDetail.innerHTML = !mixed ? '' : '<p>O desempenho desta sessão não equivale ao de uma prova integral sem feedback.</p>' +
+        (rec.modeTransitions?.length ? '<ol>' + rec.modeTransitions.map(event => '<li>' + modeName(event.from) + ' → ' + modeName(event.to) +
+          ' · ' + escapeHtml(formatDate(event.at)) + ' · tempo acumulado ' + formatTime(event.elapsedSec) + ' · questão ' + (event.questionIndex+1) + '</li>').join('') + '</ol>'
+          : '<p>Registro da alternância incompleto.</p>');
 
       $('resKpis').innerHTML = `
         <div class="kpi">
@@ -8181,7 +8285,7 @@ ${escapeHtml(note)}</textarea>
     }
 
     function buildResultPdfHtml(rec, m, items, options) {
-      let html = `<h1 style="margin:0 0 4pt;font-size:16pt;">${escapeHtml(rec.title)}</h1><div style="font-size:9.5pt;margin-bottom:10pt;">Data: ${formatDate(rec.finishedAt)} | Modo: ${rec.mode === 'prova' ? 'Prova' : 'Estudo'} | Questões no PDF: ${items.length}</div>`;
+      let html = `<h1 style="margin:0 0 4pt;font-size:16pt;">${escapeHtml(rec.title)}</h1><div style="font-size:9.5pt;margin-bottom:10pt;">Data: ${formatDate(rec.finishedAt)} | ${sessionModeLabel(rec)} | Questões no PDF: ${items.length}</div>`;
       if (options.summary) html += `<div class="print-summary"><strong>Resumo estatístico da sessão completa:</strong> Acerto geral: ${m.pct}% (${m.correct}/${m.total}) | Tempo total: ${formatTime(rec.elapsedSec)} (Média: ${formatTime(m.avgSec)}/q) | Intermediária: ${m.byDiff['Intermediária'].correct}/${m.byDiff['Intermediária'].total} | Difícil: ${m.byDiff['Difícil'].correct}/${m.byDiff['Difícil'].total} | Cirúrgica: ${m.byDiff['Cirúrgica'].correct}/${m.byDiff['Cirúrgica'].total} | Acertos por chute: ${m.guessCorrect}</div>`;
       items.forEach(({q, idx}) => {
         const ans = LETTERS.includes(rec.answers[idx]) ? rec.answers[idx] : 'Em branco';
@@ -8341,7 +8445,7 @@ ${escapeHtml(note)}</textarea>
       host.innerHTML = sessions.map((record,index) => {
         const metrics = computeMetrics(record);
         const answered = metrics.correct + metrics.wrong;
-        const mode = record.mode === 'prova' ? 'Modo prova' : 'Modo estudo';
+        const mode = sessionModeLabel(record);
         const date = formatDate(record.finishedAt || record.startedAt);
         return '<article class="analytics-session-row">' +
           '<div class="analytics-session-main">' +
@@ -8468,6 +8572,7 @@ ${escapeHtml(note)}</textarea>
           <table>
             <thead><tr><th>Indicador</th><th>Simulado A</th><th>Simulado B</th><th>Evolução (B − A)</th></tr></thead>
             <tbody>
+              <tr><td><strong>Modo da sessão</strong></td><td>${sessionModeLabel(a)}</td><td>${sessionModeLabel(b)}</td><td>Condições podem diferir</td></tr>
               <tr><td><strong>Acerto Geral</strong></td><td>${ma.pct}% (${ma.correct}/${ma.total})</td><td>${mb.pct}% (${mb.correct}/${mb.total})</td><td>${deltaBadge(dGen)}</td></tr>
               <tr><td><strong>Nível Cirúrgica</strong></td><td>${ma.cirPct !== null ? ma.cirPct + '%' : '—'}</td><td>${mb.cirPct !== null ? mb.cirPct + '%' : '—'}</td><td>${deltaBadge(dCir)}</td></tr>
               <tr><td><strong>Tempo Médio / Questão</strong></td><td>${formatTime(ma.avgSec)}</td><td>${formatTime(mb.avgSec)}</td><td>${deltaBadge(dTime, true, 's')}</td></tr>
@@ -9566,18 +9671,19 @@ ${escapeHtml(note)}</textarea>
       });
 
       $('studyErrorCause').addEventListener('change', () => {
-        if (!db.activeExam) return;
+        if (!db.activeExam || db.activeExam.mode !== 'estudo' || !db.activeExam.confirmed[db.activeExam.currentIndex]) return;
         db.activeExam.errorCauses[db.activeExam.currentIndex] = $('studyErrorCause').value;
         persistDb();
       });
 
       $('studyPersonalNote').addEventListener('input', () => {
-        if (!db.activeExam) return;
+        if (!db.activeExam || db.activeExam.mode !== 'estudo' || !db.activeExam.confirmed[db.activeExam.currentIndex]) return;
         db.activeExam.notes[db.activeExam.currentIndex] = $('studyPersonalNote').value;
         persistDb();
       });
 
       $('btnConfirmStudy').addEventListener('click', confirmStudyAnswer);
+      $('btnSwitchExamMode').addEventListener('click', requestExamModeSwitch);
       $('btnPrevQ').addEventListener('click', () => {
         if (!db.activeExam || db.activeExam.currentIndex <= 0) return;
         db.activeExam.currentIndex--;
