@@ -54,6 +54,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants-exposure.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-split-repro.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-mixed-ttl-repro.sql
       - name: Candidatos modulares S1 e regressões (A-04, S1-B1, S1-C, S1-B2)
         run: |
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
@@ -64,6 +65,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-version-retention.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-groups.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-mixed-ttl-repro.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-deprecate-conflict-v1.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-deprecate-conflict-v1.sql
