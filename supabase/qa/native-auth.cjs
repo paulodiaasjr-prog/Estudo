@@ -125,6 +125,49 @@ async function main(){
     const data=await fresh.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('estudo_student_cache_v1:')).map(k=>[k,JSON.parse(localStorage[k]).revision]));
     check(data.length===1&&data[0][0].endsWith(b)&&data[0][1]===1,'identidade/progresso após recuperação');
     console.log('PASS recuperação: e-mail capturado, nova senha, senha antiga recusada e progresso preservado.');
+    // P9: conta exclusiva C na stack descartável, nunca projeto ou estudante real.
+    const emailC='p9-'+randomUUID()+'@example.test', passC='QaP9!'+randomUUID();
+    const c=await register(emailC,passC), cr=await login(emailC,passC);
+    check(cr.ok,'login identidade P9 descartável');const ct=cr.body.access_token;
+    const question={enunciado:'Questão exclusiva QA P9',topico:'Tema sintético',dificuldade:'Difícil',gabarito:'A',alternativas:{A:'Correta',B:'Errada',C:'C',D:'D',E:'E'},comentario:'Explicação QA',pegadinha_fgv:'Atenção'};
+    const seeded=state();seeded.activeExam={id:'p9-'+randomUUID(),title:'Sessão QA P9',mode:'prova',timerType:'up',countdownSec:3600,hideDifficulty:true,questions:[question,{...question,enunciado:'Segunda QA P9'}],currentIndex:0,answers:{},confirmed:{},eliminated:{},flagged:{},certainty:{},notes:{},errorCauses:{},timePerQ:{},elapsedSec:0,startedAt:new Date().toISOString(),finishedAt:null};
+    check((await save(ct,seeded,0)).body?.[0]?.ok,'seed sessão P9 por RPC');
+    const cp=await browser.newPage();
+    await cp.route('**/*', route=>['127.0.0.1','cdn.jsdelivr.net'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+    await cp.goto(app);
+    await cp.locator('#authEmail').fill(emailC);await cp.locator('#authPassword').fill(passC);await cp.locator('#authSubmit').click();
+    await cp.locator('.app-shell').waitFor({state:'visible',timeout:45000});
+    await cp.locator('#syncStatus').filter({hasText:'Sincronizado'}).waitFor({timeout:45000});
+    await cp.locator('#btnResumeExam').click();
+    await cp.locator('#btnSwitchExamMode').click();await cp.locator('#btnConfirmOk').click();
+    await cp.locator('[data-alt="A"]').click();await cp.locator('#btnConfirmStudy').click();
+    await cp.locator('#studyPersonalNote').fill('Nota exclusiva QA P9');
+    await cp.locator('#btnSwitchExamMode').click();await cp.locator('#btnConfirmOk').click();
+    check(await cp.locator('#studyLivePerformance').isHidden(),'P9 desempenho exposto em prova');
+    check(await cp.locator('[data-alt="A"]').isDisabled(),'P9 resposta confirmada desbloqueada');
+    const readC=()=>req('/rest/v1/estudo_student_states?user_id=eq.'+c,'GET',undefined,ct);
+    let savedC;
+    for(let i=0;i<60;i++){
+      const result=await readC();const data=result.body?.[0]?.data?.activeExam;
+      if(result.ok && data?.mode==='prova' && data.modeTransitions?.length===2 && data.notes?.[0]==='Nota exclusiva QA P9'){savedC=result.body[0];break;}
+      await new Promise(r=>setTimeout(r,500));
+    }
+    check(savedC && savedC.data.activeExam.confirmed[0]===true && savedC.data.activeExam.answers[0]==='A','P9 histórico ou resposta não persistido na RPC');
+    const foreignC=await req('/rest/v1/estudo_student_states?user_id=eq.'+c,'GET',undefined,bt);
+    check(foreignC.ok&&foreignC.body.length===0,'P9 acesso cruzado');
+    // Segundo contexto limpo (sem cache compartilhado) deve hidratar a sessão do servidor real.
+    const cp2=await browser.newPage();
+    await cp2.route('**/*', route=>['127.0.0.1','cdn.jsdelivr.net'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+    await cp.close();await cp2.goto(app);
+    await cp2.locator('#authEmail').fill(emailC);await cp2.locator('#authPassword').fill(passC);await cp2.locator('#authSubmit').click();
+    await cp2.locator('.app-shell').waitFor({state:'visible',timeout:45000});
+    await cp2.locator('#syncStatus').filter({hasText:'Sincronizado'}).waitFor({timeout:45000});
+    await cp2.locator('#btnResumeExam').click();
+    check((await cp2.locator('#examModeLabel').innerText()).includes('Sessão mista · Modo Prova'),'P9 histórico ausente após hidratação real');
+    check(await cp2.locator('[data-alt="A"]').isDisabled(),'P9 resposta exposta após hidratação');
+    await cp2.close();
+    console.log('PASS P9 Auth/RPC reais descartáveis: troca de modo, registro integral, resposta bloqueada, isolamento e segundo contexto limpo.');
+
   } finally { await browser.close(); }
 }
 main().catch(e=>{console.error('Falha QA nativa:',e.message.split('\n')[0].replace(/https?:\/\/\S+/g,'[URL omitida]'));process.exitCode=1;});
