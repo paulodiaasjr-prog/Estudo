@@ -98,3 +98,14 @@ jobs:
       - name: Experimento revertido de transição da biblioteca (A-22)
         run: |
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-bank-transition-experiment.sql
+      - name: Candidato aditivo S2 (geração de recuperação) e reversão controlada
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-recovery-generation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-recovery-generation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-recovery-generation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
+
