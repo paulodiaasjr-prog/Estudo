@@ -298,7 +298,11 @@ async function runVerify() {
   check(crossRead.ok && crossRead.body.length === 0, 'Isolamento violado: B leu estado de A');
   const crossVers = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokB);
   check(crossVers.ok && crossVers.body.length === 0, 'Isolamento violado: B leu histórico de A');
-  check(!(await req('/rest/v1/rpc/restore_estudo_state_version', 'POST', { p_version_id: st.versionIdA, p_expected_revision: 1 }, tokB)).ok, 'Isolamento violado: B restaurou snapshot de A');
+  const crossRestore = await req('/rest/v1/rpc/restore_estudo_state_version', 'POST', {
+    p_version_id: st.versionIdA,
+    p_expected_revision: stateB.body[0].revision
+  }, tokB);
+  check(!crossRestore.ok, 'Isolamento violado: B restaurou snapshot de A (status=' + crossRestore.status + ', body=' + JSON.stringify(crossRestore.body) + ')');
 
   // A-22 compatibilidade da biblioteca (tanto pré-S1 quanto pós-S1)
   check((await req('/rest/v1/estudo_bank_questions?select=id&limit=1', 'GET', undefined, tokA)).ok, 'A-22 compatibilidade main quebrada pós-restore');
