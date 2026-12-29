@@ -410,7 +410,49 @@ Referência oficial: parecer independente do ChatGPT em `PR #23#issuecomment-818
   - Em bancos **Pré-S2** (sem `public.estudo_recovery_state`), o cliente protege contra `local > remote` e `local == remote` (via `syncedDigest`), mas colisões onde outro dispositivo ultrapassa a revisão local (`remote > local`) exigem o candidato S2 (`estudo_recovery_state`) implantado no banco.
   - Em restauração *in-place* mantendo o mesmo `JWT_SECRET`, `access_token` pré-desastre permanece aceito pelo PostgREST stateless até expirar (`exp`); recomenda-se restaurar em novo projeto Supabase ou rotacionar `JWT_SECRET`.
   - O backup real hospedado, o teste Nível 3 fora de CI e a implantação de S1/S2 permanecem condicionados à revisão independente do ChatGPT e autorização expressa de Paulo Dias.
-- **Status para governança:** *Bloco S2b implementado e homologado em ambiente descartável; **não declarado encerrado** — aguarda revisão independente final do ChatGPT no PR #23 (mantido em draft).*
+- **Status para governança:** *Bloco S2b implementado e homologado em ambiente descartável; revisão independente registrada no PR #23 (`issuecomment-8192813006`), com pendências contratuais consolidadas diretamente no Bloco S2c abaixo (PR #27).*
+
+### Bloco S2c — Consolidação do Contrato de Recuperação, Transição de Clientes Legados, Leitura Atômica Fail-Closed e Integração P7/P9 (PR #27)
+
+Referência oficial: pareceres independentes do ChatGPT em `PR #23#issuecomment-8192813006` e `PR #27#issuecomment-8192813516`. Trabalhado exclusivamente na branch `feature/experiencia-pessoal-2-integrada` (derivada do HEAD `dd4867030ab3a302f60eac080dfe21e8c281b38d`, mantendo o PR #27 em draft contra `fix/bloco-s2-backup-restore`).
+
+- **Defeitos reproduzidos em vermelho antes das correções (`tests/server-rollback-recovery.test.cjs`, `S2c-C13`..`S2c-C19` — `7/7` falhas pré-correção):**
+  1. **`restoreStudentVersion()` fora do contrato de geração (`S2c-C13`):** chamava `restore_estudo_state_version` sem `recovery_generation`, permitindo restauração contra servidor em geração restaurada (`G2`).
+  2. **Leitura cindida e downgrade silencioso para Pré-S2 (`S2c-C14`, `S2c-C15`, `S2c-C18`):** estado e `recovery_generation` eram lidos em duas requisições separadas, permitindo inconsistência sob restauração concorrente e queda silenciosa para modo Pré-S2 diante de falha/resposta vazia ou incoerente após suporte S2 já conhecido.
+  3. **Caches pré-S2 e ausência de estado remoto pós-restore (`S2c-C16`, `S2c-C17`):** caches legados sem `recoveryGeneration` divergentes ou contas sem linha remota (`has_state=false`) em servidor S2 podiam sofrer sobrescrita/push cego em vez de confirmação explícita.
+  4. **Bypass por clientes antigos via RPCs legadas (`S2c-C19` + SQL):** `save_estudo_state`, `resolve_estudo_sync_conflict_v2` e `restore_estudo_state_version` continuavam executáveis por `authenticated`, sem mecanismo modular de enforcement nem tratamento UX específico para `42501`.
+  5. **Hardening operacional de staging e credenciais (`backup-*.sh`, `MANUAL-BACKUP-RESTORE-S2.md`):** scripts permitiam fallback silencioso para disco não-volátil quando `/dev/shm` estava ausente e o manual recomendava `export ESTUDO_BACKUP_DB_URL='...:SUA_SENHA@...'`.
+- **Intervenções mínimas e rastreáveis (commits `5792b84`, `457e2d5`, `7fecea8`, `c906a3c`):**
+  1. **SQL S2c aditivo + Fase B modular de enforcement (`supabase/qa/candidate-recovery-generation.sql`, `candidate-enforce-recovery-generation.sql`, `rollback-enforce-recovery-generation.sql`, `assert-enforce-recovery-generation.sql`, `rollback-recovery-generation.sql`, `assert-recovery-generation.sql`):**
+     - `public.get_estudo_state_snapshot()` devolve `(has_state, data, revision, updated_at, recovery_generation)` em 1 consulta MVCC única (falha fechada `P0002` se singleton ausente).
+     - `public.restore_estudo_state_version_v2(uuid, bigint, uuid)` valida `recovery_generation`, preserva retenção por grupo S1-C, snapshot `before_restore` e lock transacional (`pg_advisory_xact_lock`).
+     - `public.resolve_estudo_sync_conflict_v3(...)` passa a suportar recuperação pós-restore sem linha remota (`p_expected_remote_revision = 0`, inserindo rev 1 com lock).
+     - Fase B (`candidate-enforce-recovery-generation.sql`) revoga `EXECUTE` de `authenticated` nas 3 RPCs legadas mantendo corpos intactos, com reversão instantânea em `rollback-enforce-recovery-generation.sql`.
+  2. **Cliente atômico fail-closed e UX de transição (`public/index.html`):**
+     - `fetchRemoteStateWithGeneration()` substitui leituras cindidas em `loadFromCloudOnce()`, `retryPendingSyncConflict()` e pós-`stale` em `pushStudentState()`; trava `knownS2Support` impede downgrade silencioso em falhas/respostas incoerentes.
+     - `restoreStudentVersion()` chama `restore_estudo_state_version_v2` com `stateRecoveryGeneration`; `resolveSyncConflict()`, `pushStudentState()` e `restoreStudentVersion()` tratam `42501` de enforcement pausando retentativas, preservando cache pendente e orientando recarregar a página.
+     - Caches pré-S2 divergentes e contas sem linha remota pós-restore exigem escolha explícita (caches pré-S2 idênticos limpos adotam `recoveryGeneration` sem falso conflito).
+  3. **Scripts de backup fail-closed e manual endurecido (`supabase/qa/backup/backup-export.sh`, `backup-verify.sh`, `backup-restore-disposable.sh`, `test-backup-scripts.sh`, `MANUAL-BACKUP-RESTORE-S2.md`):**
+     - Exigência fail-closed de `tmpfs`/`ramfs` (`/dev/shm`) salvo opt-in consciente `ESTUDO_BACKUP_ALLOW_DISK_TMP=YES_ENCRYPTED_DISK_ONLY` (teste `0e`, `0` chamadas DB).
+     - Suporte a `ESTUDO_BACKUP_DB_URL_FILE`/`ESTUDO_RESTORE_DB_URL_FILE` exigindo `0600`/`0400` antes de qualquer conexão (teste `0f`, `0` chamadas DB) e `read -rs` em `/dev/shm` no manual (zero senha em histórico).
+  4. **Cobertura ampliada de QA nativo S2c + P7/P9 (`.github/workflows/supabase-qa.yml`, `supabase-native-qa.yml`, `supabase-backup-restore-qa.yml`, `supabase/qa/native-auth.cjs`, `supabase/qa/backup/run-backup-restore-e2e.cjs`, `tests/e2e/sync-conflict.spec.cjs`):**
+     - `supabase-native-qa.yml` agora homologa **ambos** os ambientes: `Nativo S1 (Pré-S2)` (`25/25` Playwright) e `Nativo S1+S2c+Enforcement` (`26/26` Playwright, incluindo Cenário 26 com `restore_v2` stale, falha fechada de snapshot, cache pré-S2, enforcement `42501` e metadados P7/P9 `banca`/`modeTransitions`/`notes`/`confirmed` + `native-auth.cjs` com rotação real `G1->G2`).
+     - Rastreabilidade e regressões de R-08, R-12, R-13, P7/P9 e S1/S2b integralmente preservadas.
+- **Evidências CI verificadas sobre o SHA exato de código `c906a3c311d8819b180bb58b920994ebd3a7cac1`:**
+  - **Suíte Node (`npm test`):** `236/236` aprovados (`229` baseline PR #27 + `7` regressões S2c), `0` falhas, `0` ignorados.
+  - **`ESTUDO — Supabase descartável` (`supabase-qa.yml`):** Run [`52574826442`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826442) (Job [`162676117594`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826442/job/162676117594), **`success`** — S1 + S2c + Enforcement Fase B + rollbacks + diff `0` na baseline).
+  - **`ESTUDO — UX sessão (fixture isolada)` (`ux-sessao-pessoal.yml`):** Run [`52574826422`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826422) (Job [`162676118522`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826422/job/162676118522), **`success`**).
+  - **`ESTUDO — Supabase nativo QA` (`supabase-native-qa.yml`):** Run [`52574826530`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826530) (**`success`**):
+    - *Nativo S1 (Pré-S2):* Job [`162676117608`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826530/job/162676117608) (**`success`**, `236/236` Node + `25/25` Playwright seriais).
+    - *Nativo S1+S2c+Enforcement:* Job [`162676118210`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826530/job/162676118210) (**`success`**, `236/236` Node + `26/26` Playwright seriais + `native-auth.cjs` S2c/Enforcement + P7/P9).
+  - **`ESTUDO — Backup e Restauração QA (S2)` (`supabase-backup-restore-qa.yml`):** Run [`52574826426`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826426) (**`success`**):
+    - *Pré-S1:* Job [`162676119032`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826426/job/162676119032) (**`success`**, recuperação descartável `38.076 ms` / `38,1 s`, backup `7845 B`).
+    - *Pós-S1+S2c+Enforcement:* Job [`162676118435`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52574826426/job/162676118435) (**`success`**, recuperação descartável `44.577 ms` / `44,6 s`, restore SQL+FKs+checks `521 ms`, backup `10154 B` via `0600 DB_URL_FILE`, `6` escritas concorrentes, `16` cenários negativos/fail-closed, enforcement `42501` nas 3 RPCs legadas e rejeição atômica `save_v2` + `restore_v2`).
+- **Limitações e riscos residuais:**
+  - Durante a janela operacional entre a Fase A (`candidate-recovery-generation.sql`) e a Fase B (`candidate-enforce-recovery-generation.sql`), abas antigas ainda podem chamar RPCs legadas até a ativação da Fase B (transição planejada em 2 fases para evitar quebra antes do deploy do frontend S2c).
+  - Em restauração *in-place* preservando o mesmo `JWT_SECRET`, `access_token` pré-desastre permanece aceito pelo PostgREST stateless até expirar (`exp`); recomenda-se restaurar em novo projeto Supabase ou rotacionar `JWT_SECRET`.
+  - Inspeção real do catálogo hospedado (`qsusiipczbtpgyzzlegl`), execução privada do 1º backup real criptografado, prova privada de restauração Nível 3, validação do destino externo (Drive + chave offline) e decisão de rollout continuam fora do escopo desta rodada e condicionados à revisão independente do ChatGPT e autorização expressa de Paulo Dias. **RPO (`24 h`) e RTO (`≤ 4 h`) permanecem metas até comprovação operacional hospedada.**
+- **Status para governança:** *Bloco S2c implementado e homologado em ambiente descartável; **não declarado encerrado** — aguarda revisão independente do ChatGPT no PR #27 (mantido em draft).*
 
 
 
