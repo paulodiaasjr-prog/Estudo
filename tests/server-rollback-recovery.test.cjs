@@ -144,7 +144,7 @@ function setup({
         })
       }),
       rpc: async (name, args) => {
-        log.rpcs.push({ name, args: JSON.parse(JSON.stringify(args)) });
+        log.rpcs.push({ name, args: args === undefined ? null : JSON.parse(JSON.stringify(args)) });
         if (rpcHandler) return rpcHandler(name, args);
         return { data: [{ ok: true, stale: false, revision: (args.p_expected_revision ?? 0) + 1 }], error: null };
       }
@@ -576,3 +576,303 @@ test('P9/S2b: pending and clean mixed sessions survive equal and greater restore
     assert.equal(t.log.rpcs.filter(r=>/save_estudo_state|resolveSyncConflict/.test(r.name)).length,0);
   }
 });
+
+// ==================== Bloco S2c — Contrato Integral de Recuperação e Compatibilidade ====================
+const G1 = '11111111-1111-4111-8111-111111111111';
+const G2 = '22222222-2222-4222-8222-222222222222';
+const G3 = '33333333-3333-4333-8333-333333333333';
+
+function setupFullS2c({
+  cached = null,
+  db = null,
+  stateRevision = 0,
+  stateRecoveryGeneration = null,
+  knownS2Support = false,
+  hasPending = false,
+  hydratedUserId = undefined,
+  confirmedBase = null,
+  online = true,
+  rpcHandler = null,
+  fromHandler = null
+} = {}) {
+  const t = setup({ cached, db, stateRevision, hasPending, hydratedUserId, confirmedBase, online, rpcHandler });
+  t.c.stateRecoveryGeneration = stateRecoveryGeneration;
+  t.c.knownS2Support = knownS2Support;
+  t.c.syncedSnapshotDigest = cached?.syncedDigest || null;
+  t.c.currentView = 'home';
+  t.c.loadVersionHistory = async () => {};
+  t.c.canRestoreStudentVersion = () => true;
+  t.c.showConfirmModal = async () => true;
+  t.c.setTimeout = (fn, ms) => {
+    (t.log.timers ||= []).push({ ms });
+    return t.log.timers.length;
+  };
+  if (fromHandler) {
+    t.c.supabaseClient.from = (table) => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => fromHandler(table)
+        })
+      })
+    });
+  }
+  // Carrega também retryPendingSyncConflict, restoreStudentVersion e o helper de leitura atômica (se existir)
+  const extra =
+    (html.includes('async function fetchRemoteStateWithGeneration(')
+      ? slice('    async function fetchRemoteStateWithGeneration(', '    function rememberConfirmedMergeBase(')
+      : slice('    async function fetchServerRecoveryGeneration(', '    function rememberConfirmedMergeBase(')) +
+    slice('    async function retryPendingSyncConflict(', '    async function attemptAutomaticSyncMerge(') +
+    slice('    async function restoreStudentVersion(', '    async function loadFromCloud(');
+  vm.runInContext(extra, t.c);
+  // Estende writeLocalNow do harness para preservar recoveryGeneration e syncedDigest como no index.html
+  const origWrite = t.c.writeLocalNow;
+  t.c.writeLocalNow = () => {
+    origWrite();
+    const cur = t.getCache();
+    if (cur) {
+      if (t.c.stateRecoveryGeneration) cur.recoveryGeneration = t.c.stateRecoveryGeneration;
+      if (t.c.syncedSnapshotDigest) cur.syncedDigest = t.c.syncedSnapshotDigest;
+      if (cur.syncConflict && t.c.pendingSyncConflict?.remoteRecoveryGeneration) {
+        cur.syncConflict.remoteRecoveryGeneration = t.c.pendingSyncConflict.remoteRecoveryGeneration;
+      }
+    }
+    return true;
+  };
+  return t;
+}
+
+test('S2c-C13: restoreStudentVersion com S2 ativo chama restore_estudo_state_version_v2 com geração e trata stale G1->G2 preservando P7/P9', async () => {
+  const localP9 = p9MixedState();
+  const remotePostRestore = makeState(['ev-restored-g2'], 550);
+  const t = setupFullS2c({
+    db: localP9,
+    stateRevision: 5,
+    stateRecoveryGeneration: G1,
+    knownS2Support: true,
+    hydratedUserId: 'student-a',
+    rpcHandler: async (name, args) => {
+      if (name === 'restore_estudo_state_version_v2') {
+        assert.equal(args.p_expected_revision, 5);
+        assert.equal(args.p_expected_recovery_generation, G1);
+        return { data: [{ ok: false, stale: true, revision: 5, state_data: remotePostRestore, recovery_generation: G2 }], error: null };
+      }
+      throw new Error('RPC incorreta (não deveria usar RPC legada sem geração): ' + name);
+    }
+  });
+
+  await t.c.restoreStudentVersion('ver-1');
+  await flushMicrotasks();
+
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'restore_estudo_state_version_v2').length, 1, 'Deve chamar restore_estudo_state_version_v2');
+  assert.ok(t.c.pendingSyncConflict, 'Stale por geração na restauração deve abrir conflito explícito');
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict.remoteRecoveryGeneration, G2);
+  assert.deepEqual(t.c.db.activeExam, localP9.activeExam, 'Sessão mista P7/P9 deve permanecer intacta em memória');
+});
+
+test('S2c-C14: leitura atômica via get_estudo_state_snapshot bloqueia fallback silencioso para pré-S2 após suporte S2 conhecido', async () => {
+  const localP9 = p9MixedState();
+  let legacySelectCalls = 0;
+  const t = setupFullS2c({
+    cached: {
+      __estudoCache: true,
+      pending: true,
+      revision: 5,
+      recoveryGeneration: G1,
+      syncedDigest: syncCore.computeStudentSnapshotDigest(localP9),
+      data: localP9
+    },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: null, error: { code: 'PGRST202', status: 404, message: 'Could not find the function public.get_estudo_state_snapshot' } };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    },
+    fromHandler: async () => {
+      legacySelectCalls++;
+      return { data: { data: makeState(['ev-wrong-fallback'], 600), revision: 5, updated_at: '2026-12-29T12:00:00Z' }, error: null };
+    }
+  });
+
+  const ok = await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(ok, false, 'Erro de snapshot após S2 conhecido (cached.recoveryGeneration) deve falhar fechado (offline/erro)');
+  assert.equal(legacySelectCalls, 0, 'Jamais pode fazer fallback silencioso para SELECT pré-S2 quando S2 já era conhecido');
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'get_estudo_state_snapshot').length, 1, 'Deve consultar get_estudo_state_snapshot');
+  assert.deepEqual(t.c.db.activeExam, localP9.activeExam, 'Progresso local P7/P9 preservado em falha fechada');
+});
+
+test('S2c-C15: resposta incoerente/vazia (HTTP 200 sem linha) de get_estudo_state_snapshot falha fechado mesmo sem suporte S2 prévio', async () => {
+  let legacySelectCalls = 0;
+  const t = setupFullS2c({
+    cached: { __estudoCache: true, pending: true, revision: 2, data: makeState(['ev-local'], 200) },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: [], error: null }; // Linha de estudo_recovery_state ausente / contrato incoerente
+      }
+      throw new Error('RPC inesperada: ' + name);
+    },
+    fromHandler: async () => {
+      legacySelectCalls++;
+      return { data: { data: makeState(['ev-remote'], 200), revision: 2, updated_at: '2026-12-29T12:00:00Z' }, error: null };
+    }
+  });
+
+  const ok = await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(ok, false, 'Resposta vazia/incoerente de get_estudo_state_snapshot não pode ser interpretada como pré-S2');
+  assert.equal(legacySelectCalls, 0, 'Contrato incoerente não pode fazer downgrade para SELECT pré-S2');
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-local']);
+});
+
+test('S2c-C16: cache pré-S2 (sem recoveryGeneration) divergente exige escolha manual (sem auto-merge/push), e idêntico adota geração sem conflito', async () => {
+  const localP9 = p9MixedState();
+  const remoteNewer = makeState(['ev-remote-rev4'], 600);
+
+  // (a) Cache limpo pré-S2 com rev 2 < rev 4 (conteúdo divergente com dados P7/P9) -> conflito manual obrigatório
+  const tDivergedClean = setupFullS2c({
+    cached: { __estudoCache: true, pending: false, revision: 2, data: localP9 },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: [{ has_state: true, data: remoteNewer, revision: 4, updated_at: '2026-12-29T12:00:00Z', recovery_generation: G2 }], error: null };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    }
+  });
+  await tDivergedClean.c.loadFromCloud();
+  await flushMicrotasks();
+  assert.ok(tDivergedClean.c.pendingSyncConflict, 'Cache pré-S2 divergente (rev 2 < rev 4) deve abrir conflito explícito em vez de sobrescrever silenciosamente');
+  assert.equal(tDivergedClean.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(tDivergedClean.c.pendingSyncConflict.remoteRecoveryGeneration, G2);
+  assert.deepEqual(tDivergedClean.c.db.activeExam, localP9.activeExam);
+
+  // (b) Cache pendente pré-S2 sem syncedDigest com rev 4 == rev 4 -> NÃO pode dar push automático!
+  const tDivergedPending = setupFullS2c({
+    cached: { __estudoCache: true, pending: true, revision: 4, data: localP9 },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: [{ has_state: true, data: remoteNewer, revision: 4, updated_at: '2026-12-29T12:00:00Z', recovery_generation: G2 }], error: null };
+      }
+      throw new Error('Jamais pode disparar push cego para cache pré-S2 pendente: ' + name);
+    }
+  });
+  await tDivergedPending.c.loadFromCloud();
+  await flushMicrotasks();
+  assert.ok(tDivergedPending.c.pendingSyncConflict);
+  assert.equal(tDivergedPending.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(tDivergedPending.log.rpcs.filter((r) => /save_estudo_state/.test(r.name)).length, 0);
+
+  // (c) Cache limpo pré-S2 com conteúdo idêntico ao remoto -> adota geração G2 sem falso conflito
+  const tIdentical = setupFullS2c({
+    cached: { __estudoCache: true, pending: false, revision: 4, data: localP9 },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: [{ has_state: true, data: localP9, revision: 4, updated_at: '2026-12-29T12:00:00Z', recovery_generation: G2 }], error: null };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    }
+  });
+  await tIdentical.c.loadFromCloud();
+  await flushMicrotasks();
+  assert.equal(tIdentical.c.pendingSyncConflict, null, 'Cache pré-S2 idêntico ao servidor deve adotar geração sem falso conflito');
+  assert.equal(tIdentical.c.stateRecoveryGeneration, G2);
+});
+
+test('S2c-C17: conta sem estado remoto (has_state=false) após restore em servidor S2 exige confirmação explícita sem push cego', async () => {
+  const localP9 = p9MixedState();
+  const t = setupFullS2c({
+    cached: {
+      __estudoCache: true,
+      pending: false,
+      revision: 3,
+      recoveryGeneration: G1,
+      syncedDigest: syncCore.computeStudentSnapshotDigest(localP9),
+      data: localP9
+    },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: [{ has_state: false, data: null, revision: 0, updated_at: null, recovery_generation: G2 }], error: null };
+      }
+      throw new Error('Não pode enviar save automático sobre servidor restaurado sem estado remoto: ' + name);
+    }
+  });
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(t.log.rpcs.filter((r) => /save_estudo_state/.test(r.name)).length, 0, 'Zero push automático');
+  assert.ok(t.c.pendingSyncConflict, 'Deve abrir conflito manual quando servidor S2 restaurado está sem estado remoto para conta já sincronizada');
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict.canResolve, true);
+  assert.equal(t.c.pendingSyncConflict.remoteRevision, 0);
+  assert.equal(t.c.pendingSyncConflict.remoteRecoveryGeneration, G2);
+  assert.deepEqual(t.c.db.activeExam, localP9.activeExam);
+});
+
+test('S2c-C18: mudança de geração entre stale (G2) e reconsulta atômica (G3), e em retryPendingSyncConflict, vincula conflito à geração mais recente (G3)', async () => {
+  const localP9 = p9MixedState();
+  const remoteG3 = makeState(['ev-g3-restored'], 700);
+  const t = setupFullS2c({
+    db: localP9,
+    stateRevision: 5,
+    stateRecoveryGeneration: G1,
+    knownS2Support: true,
+    hasPending: true,
+    hydratedUserId: 'student-a',
+    confirmedBase: localP9,
+    rpcHandler: async (name) => {
+      if (name === 'save_estudo_state_v2') {
+        return { data: [{ ok: false, stale: true, revision: 5, recovery_generation: G2 }], error: null };
+      }
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: [{ has_state: true, data: remoteG3, revision: 6, updated_at: '2026-12-29T12:15:00Z', recovery_generation: G3 }], error: null };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    }
+  });
+
+  await t.c.pushStudentState();
+  await flushMicrotasks();
+
+  assert.ok(t.c.pendingSyncConflict);
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict.remoteRevision, 6, 'Reconsulta atômica deve trazer revisão 6 casada com G3');
+  assert.equal(t.c.pendingSyncConflict.remoteRecoveryGeneration, G3, 'Conflito deve se vincular à geração G3 devolvida junto com os dados');
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'get_estudo_state_snapshot').length, 1);
+
+  // Agora retryPendingSyncConflict recebe G3 novamente via get_estudo_state_snapshot
+  const refreshed = await t.c.retryPendingSyncConflict();
+  assert.equal(refreshed, true);
+  assert.equal(t.c.pendingSyncConflict.remoteRecoveryGeneration, G3);
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'get_estudo_state_snapshot').length, 2);
+});
+
+test('S2c-C19: rejeição 42501 em RPC legada (enforcement S2) pausa retentativas, preserva cache pendente e orienta recarregar aplicativo', async () => {
+  const localP9 = p9MixedState();
+  const t = setupFullS2c({
+    db: localP9,
+    stateRevision: 5,
+    stateRecoveryGeneration: null,
+    hasPending: true,
+    hydratedUserId: 'student-a',
+    rpcHandler: async (name) => {
+      if (name === 'save_estudo_state') {
+        return { data: null, error: { code: '42501', status: 403, message: 'permission denied for function save_estudo_state' } };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    }
+  });
+
+  await t.c.pushStudentState();
+  await flushMicrotasks();
+
+  assert.equal(t.c.hasPendingCloudSync, true, 'Pendência preservada');
+  assert.equal((t.log.timers || []).length, 0, 'Enforcement em RPC legada não pode agendar retryTimer infinito');
+  assert.ok(t.getCache()?.pending === true && t.getCache().data.activeExam.id === 'mix-1', 'Cache local P7/P9 preservado');
+  const lastPill = t.log.pills[t.log.pills.length - 1]?.txt || '';
+  assert.match(lastPill, /atualiz|recarreg/i, 'Pill deve orientar atualização da página em vez de apenas Sessão expirada (recebeu: ' + lastPill + ')');
+  assert.ok(t.log.toasts.some((m) => /atualiz|recarreg/i.test(m)), 'Toast deve orientar recarregar a página preservando progresso');
+});
+

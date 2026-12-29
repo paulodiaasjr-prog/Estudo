@@ -226,6 +226,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-version-retention.sql" supabase/migrations/20261228000003_candidate_version_retention.sql
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-deprecate-conflict-v1.sql" supabase/migrations/20261228000004_candidate_deprecate_conflict_v1.sql
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-recovery-generation.sql" supabase/migrations/20261229000001_candidate_recovery_generation.sql
+          cp "$GITHUB_WORKSPACE/supabase/qa/candidate-enforce-recovery-generation.sql" supabase/migrations/20261229000002_candidate_enforce_recovery_generation.sql
           supabase start > "$RUNNER_TEMP/s2-src-start.log" 2>&1 || { echo "::error::Falha em supabase start (origem)"; tail -n 40 "$RUNNER_TEMP/s2-src-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
           supabase status -o env > "$RUNNER_TEMP/s2-src.env"
           chmod 600 "$RUNNER_TEMP/s2-src.env"
@@ -251,12 +252,16 @@ jobs:
           WRITER_PID=$!
           sleep 0.3
 
-          ESTUDO_BACKUP_DB_URL="$DB_URL" \
+          DB_URL_CRED_FILE="/dev/shm/estudo-qa-db-url-$$.cred"
+          (umask 077 && printf '%s\n' "$DB_URL" > "$DB_URL_CRED_FILE")
+          chmod 600 "$DB_URL_CRED_FILE"
+          ESTUDO_BACKUP_DB_URL_FILE="$DB_URL_CRED_FILE" \
           ESTUDO_BACKUP_AGE_RECIPIENT_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.pub" \
           ESTUDO_BACKUP_OUT_DIR="$RUNNER_TEMP/estudo-s2-backups" \
           ESTUDO_BACKUP_LABEL="qa-synthetic" \
           ESTUDO_BACKUP_ENV="disposable-ci" \
             bash supabase/qa/backup/backup-export.sh
+          rm -f "$DB_URL_CRED_FILE"
 
           touch "$STOP_FILE"
           wait "$WRITER_PID"

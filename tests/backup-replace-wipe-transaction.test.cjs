@@ -117,6 +117,7 @@ function createHarness(opts = {}) {
   const supabaseClient = {
     rpc: async (name, args) => {
       rpcCalls.push({ name, args: JSON.parse(JSON.stringify(args || {})) });
+      if (name === 'get_estudo_state_snapshot') return { data: null, error: { code: 'PGRST202', status: 404, message: 'Could not find the function public.get_estudo_state_snapshot' } };
       if (name === 'save_estudo_state') return await saveHandler(args);
       if (name === 'resolve_estudo_sync_conflict_v2') return await resolveHandler(args);
       return { data: [], error: null };
@@ -761,6 +762,7 @@ test('R-05/R-07: edição local durante loadFromCloudOnce com manualSyncIntent p
   });
 
   const loading = t.ctx.loadFromCloud({ authGeneration: 1 });
+  await t.flushMicrotasks();
   // Edição local durante o GET inicial
   t.ctx.db.studyEvents.push(makeEvent('ev-edited-during-get'));
   t.ctx.db.updatedAt += 10;

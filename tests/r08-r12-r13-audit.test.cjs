@@ -448,6 +448,9 @@ test('R-13: rejeição 22023 em resolveSyncConflict (inclusive ao escolher nuvem
         })
       }),
       rpc: async (name, params) => {
+        if (name === 'get_estudo_state_snapshot') {
+          return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.get_estudo_state_snapshot in the schema cache' } };
+        }
         rpcCalls++;
         if (name === 'resolve_estudo_sync_conflict_v2') {
           if ((params.p_local_data.activeExams || []).some((x) => x.id === 'int-big')) {
@@ -646,6 +649,9 @@ test('R-12 integrada A: Wipe deliberado (manualSyncIntent) preservado através d
         })
       }),
       rpc: async (name) => {
+        if (name === 'get_estudo_state_snapshot') {
+          return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.get_estudo_state_snapshot in the schema cache' } };
+        }
         if (name === 'resolve_estudo_sync_conflict_v2') autoMergeCalls++;
         if (name === 'get_estudo_questions') return { data: [], error: null };
         if (name === 'is_estudo_admin') return { data: false, error: null };

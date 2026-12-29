@@ -165,7 +165,15 @@ async function runSeed() {
   const loginB = await login(emailB, passB);
   check(loginB.ok, 'Login Estudante B na Instância #1 falhou');
   const tokB = loginB.body.access_token;
-  check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-b1'], 150), p_expected_revision: 0 }, tokB)).body?.[0]?.ok, 'save B rev 1');
+  if (!isPreS1) {
+    check((await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(['ev-b1'], 150),
+      p_expected_revision: 0,
+      p_expected_recovery_generation: initialRecoveryGen
+    }, tokB)).body?.[0]?.ok, 'save_v2 B rev 1');
+  } else {
+    check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-b1'], 150), p_expected_revision: 0 }, tokB)).body?.[0]?.ok, 'save B rev 1');
+  }
 
   fs.writeFileSync(stateFile, JSON.stringify({
     schemaMode,
@@ -199,10 +207,16 @@ async function runConcurrentWrite() {
     writes++;
     const events = ['ev-b1'];
     for (let i = 1; i <= writes; i++) events.push('ev-b-conc-' + i);
-    const saveB = await req('/rest/v1/rpc/save_estudo_state', 'POST', {
-      p_data: makeState(events, 150 + writes * 10),
-      p_expected_revision: revB
-    }, tokB);
+    const saveB = st.initialRecoveryGen
+      ? await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+        p_data: makeState(events, 150 + writes * 10),
+        p_expected_revision: revB,
+        p_expected_recovery_generation: st.initialRecoveryGen
+      }, tokB)
+      : await req('/rest/v1/rpc/save_estudo_state', 'POST', {
+        p_data: makeState(events, 150 + writes * 10),
+        p_expected_revision: revB
+      }, tokB);
     if (saveB.ok && saveB.body?.[0]?.ok) revB = saveB.body[0].revision;
     if (writes === 2) {
       await req('/rest/v1/rpc/publish_estudo_questions', 'POST', {
@@ -225,14 +239,18 @@ async function runAdvance() {
   const loginA = await login(st.emailA, st.passA);
   check(loginA.ok, 'Login A para advance falhou');
   const tokA = loginA.body.access_token;
-  check((await req('/rest/v1/rpc/save_estudo_state', 'POST', {
-    p_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4'], 400),
-    p_expected_revision: 3
-  }, tokA)).body?.[0]?.ok, 'advance A rev 4');
-  check((await req('/rest/v1/rpc/save_estudo_state', 'POST', {
-    p_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5'], 500),
-    p_expected_revision: 4
-  }, tokA)).body?.[0]?.ok, 'advance A rev 5');
+  const saveFn = (events, ts, rev) => (st.initialRecoveryGen
+    ? req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(events, ts),
+      p_expected_revision: rev,
+      p_expected_recovery_generation: st.initialRecoveryGen
+    }, tokA)
+    : req('/rest/v1/rpc/save_estudo_state', 'POST', {
+      p_data: makeState(events, ts),
+      p_expected_revision: rev
+    }, tokA));
+  check((await saveFn(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4'], 400, 3)).body?.[0]?.ok, 'advance A rev 4');
+  check((await saveFn(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5'], 500, 4)).body?.[0]?.ok, 'advance A rev 5');
   console.log('PASS [s2-advance]: Instância #1 avançada para rev 5 após o backup (simulação RPO > 0).');
 }
 
@@ -298,10 +316,16 @@ async function runVerify() {
   check(crossRead.ok && crossRead.body.length === 0, 'Isolamento violado: B leu estado de A');
   const crossVers = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokB);
   check(crossVers.ok && crossVers.body.length === 0, 'Isolamento violado: B leu histórico de A');
-  const crossRestore = await req('/rest/v1/rpc/restore_estudo_state_version', 'POST', {
-    p_version_id: st.versionIdA,
-    p_expected_revision: stateB.body[0].revision
-  }, tokB);
+  const crossRestore = isPreS1
+    ? await req('/rest/v1/rpc/restore_estudo_state_version', 'POST', {
+      p_version_id: st.versionIdA,
+      p_expected_revision: stateB.body[0].revision
+    }, tokB)
+    : await req('/rest/v1/rpc/restore_estudo_state_version_v2', 'POST', {
+      p_version_id: st.versionIdA,
+      p_expected_revision: stateB.body[0].revision,
+      p_expected_recovery_generation: await getRecoveryGen(tokB)
+    }, tokB);
   check(!crossRestore.ok, 'Isolamento violado: B restaurou snapshot de A (status=' + crossRestore.status + ', body=' + JSON.stringify(crossRestore.body) + ')');
 
   // A-22 compatibilidade da biblioteca (tanto pré-S1 quanto pós-S1)
@@ -317,15 +341,20 @@ async function runVerify() {
     check(versA.ok && versA.body.length === 2, 'Histórico de versões A pré-S1 deveria ter 2 linhas');
     console.log('PASS [s2-postgrest/pre-s1]: Auth, isolamento A/B, admin, biblioteca e 2 snapshots íntegros no esquema pré-S1.');
   } else {
-    // Modo pós-S1 + S2: valida todas as travas S1 + rotação G1 -> G2 + ACLs de estudo_recovery_state/v2/v3
-    restoredGen = await getRecoveryGen(tokA);
+    // Modo pós-S1 + S2c + Enforcement: valida travas S1 + rotação G1->G2 + snapshot atômico + ACLs + bloqueio de RPCs legadas
+    const snapA = await req('/rest/v1/rpc/get_estudo_state_snapshot', 'POST', {}, tokA);
+    check(snapA.ok && snapA.body?.[0]?.has_state === true && snapA.body[0].revision === 3 && snapA.body[0].recovery_generation,
+      'get_estudo_state_snapshot falhou pós-restore: ' + JSON.stringify(snapA.body));
+    restoredGen = snapA.body[0].recovery_generation;
     check(Boolean(restoredGen) && restoredGen !== st.initialRecoveryGen,
       'Geração de recuperação não foi rotacionada na restauração! old=' + st.initialRecoveryGen + ' new=' + restoredGen);
 
     check(!(await req('/rest/v1/estudo_recovery_state?id=eq.1', 'GET')).ok, 'anon leu estudo_recovery_state pós-restore');
     check(!(await req('/rest/v1/estudo_recovery_state?id=eq.1', 'PATCH', { recovery_generation: randomUUID() }, tokA)).ok, 'authenticated alterou estudo_recovery_state');
+    check(!(await req('/rest/v1/rpc/get_estudo_state_snapshot', 'POST', {})).ok, 'anon executou get_estudo_state_snapshot');
     check(!(await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', { p_data: {}, p_expected_revision: 0, p_expected_recovery_generation: restoredGen })).ok, 'anon executou save_estudo_state_v2');
     check(!(await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v3', 'POST', { p_choice: 'device', p_local_data: {}, p_final_data: null, p_expected_remote_revision: 0, p_local_revision: 0, p_expected_recovery_generation: restoredGen })).ok, 'anon executou resolve_estudo_sync_conflict_v3');
+    check(!(await req('/rest/v1/rpc/restore_estudo_state_version_v2', 'POST', { p_version_id: randomUUID(), p_expected_revision: 0, p_expected_recovery_generation: restoredGen })).ok, 'anon executou restore_estudo_state_version_v2');
 
     check(!(await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'PATCH', { data: { tamper: true } }, tokA)).ok, 'A-04 violado pós-restore: PATCH direto permitido');
     check(!(await req('/rest/v1/estudo_student_states', 'POST', { user_id: st.idA, data: {} }, tokA)).ok, 'A-04 violado pós-restore: INSERT direto permitido');
@@ -357,7 +386,7 @@ async function runVerify() {
       p_expected_recovery_generation: restoredGen
     }, tokA)).body?.[0]?.ok, 'Dispositivo 2 falhou ao avançar rev 4 -> 5 em G2');
 
-    // Prova atômica de aba aberta: Dispositivo 1 (G1, rev 5) tenta gravar sobre servidor (G2, rev 5) -> REJEITADO!
+    // Prova atômica de aba aberta: Dispositivo 1 (G1, rev 5) tenta gravar OU restaurar versão sobre servidor (G2, rev 5) -> REJEITADO!
     const openTabCollision = await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
       p_data: makeState(['ev-rev1', 'ev-dev1-open-tab-overwrite-attempt'], 600),
       p_expected_revision: 5,
@@ -367,12 +396,32 @@ async function runVerify() {
       openTabCollision.body[0].revision === 5 && openTabCollision.body[0].recovery_generation === restoredGen,
       'Aba aberta em G1 rev 5 deveria ser rejeitada atomicamente contra G2 rev 5: ' + JSON.stringify(openTabCollision.body));
 
+    const openTabRestoreCollision = await req('/rest/v1/rpc/restore_estudo_state_version_v2', 'POST', {
+      p_version_id: st.versionIdA,
+      p_expected_revision: 5,
+      p_expected_recovery_generation: st.initialRecoveryGen
+    }, tokA);
+    check(openTabRestoreCollision.ok && openTabRestoreCollision.body?.[0]?.ok === false && openTabRestoreCollision.body[0].stale === true &&
+      openTabRestoreCollision.body[0].revision === 5 && openTabRestoreCollision.body[0].recovery_generation === restoredGen,
+      'restore_estudo_state_version_v2 em G1 rev 5 deveria ser rejeitada atomicamente contra G2 rev 5: ' + JSON.stringify(openTabRestoreCollision.body));
+
+    // Prova de enforcement pós-restore: aba antiga chamando RPCs legadas sem geração (mesma rev 5!) recebe HTTP 403 / SQLSTATE 42501
+    for (const [legRpc, legArgs] of [
+      ['save_estudo_state', { p_data: makeState(['ev-legacy-bypass'], 650), p_expected_revision: 5 }],
+      ['resolve_estudo_sync_conflict_v2', { p_choice: 'device', p_local_data: makeState(['ev-legacy-bypass'], 650), p_final_data: null, p_expected_remote_revision: 5, p_local_revision: 5 }],
+      ['restore_estudo_state_version', { p_version_id: st.versionIdA, p_expected_revision: 5 }]
+    ]) {
+      const legRes = await req('/rest/v1/rpc/' + legRpc, 'POST', legArgs, tokA);
+      check(!legRes.ok && legRes.status === 403 && legRes.body?.code === '42501',
+        'Enforcement S2c pós-restore falhou em ' + legRpc + ': status=' + legRes.status + ', code=' + legRes.body?.code);
+    }
+
     const checkUnchanged = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
     assert.deepEqual(checkUnchanged.body[0].data.studyEvents.map((e) => e.id), [
       'ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-restore-dev2-rev4', 'ev-post-restore-dev2-rev5'
     ]);
 
-    console.log('PASS [s2-postgrest/post-s1-s2]: Auth, isolamento A/B, admin, S1 (A-04/A-09/A-16/A-22), rotação G1->G2 e rejeição atômica de aba aberta em colisão rev 5 == rev 5 100% íntegros.');
+    console.log('PASS [s2-postgrest/post-s1-s2]: Auth, isolamento A/B, admin, S1, rotação G1->G2, snapshot atômico, enforcement 42501 nas 3 RPCs legadas e rejeição atômica (save_v2 + restore_v2) 100% íntegros.');
   }
 
   // 4) Playwright real em Chromium contra a Instância #2 restaurada
@@ -504,10 +553,12 @@ async function runVerify() {
       }, { uid: st.idA, payload: dev1OfflineRev6G1, gen: st.initialRecoveryGen, digest: syncCore.computeStudentSnapshotDigest(dev1OfflineRev6G1) });
 
       let blockStateGet = true;
-      await pageA.route('**/rest/v1/estudo_student_states*', (route) => {
+      const offlineStateHandler = (route) => {
         if (blockStateGet) return route.abort('internetdisconnected');
         return route.continue();
-      });
+      };
+      await pageA.route('**/rest/v1/estudo_student_states*', offlineStateHandler);
+      await pageA.route('**/rest/v1/rpc/get_estudo_state_snapshot*', offlineStateHandler);
 
       await pageA.reload();
       await pageA.locator('.app-shell').waitFor({ state: 'visible', timeout: 45000 });

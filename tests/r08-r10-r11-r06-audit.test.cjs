@@ -674,7 +674,12 @@ test('R-06 (complementar): abertura por URL #access_token=...&type=recovery com 
         })
       })
     }),
-    rpc: async () => ({ data: [], error: null })
+    rpc: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.get_estudo_state_snapshot in the schema cache' } };
+      }
+      return { data: [], error: null };
+    }
   };
 
   const ctx = vm.createContext({
