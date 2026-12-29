@@ -27,3 +27,6 @@ jobs:
 
       - name: Testar revisão paginada, filtros, exportações e cache sintético sem login
         run: node tests/result-review.browser.cjs
+
+      - name: Testar banca e materiais recentes com dados e RPCs sintéticos
+        run: node tests/banca-recent.browser.cjs
