@@ -21,3 +21,6 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Testar layout e interações sem autenticação nem rede externa
         run: node tests/ux-session-layout.browser.cjs
+
+      - name: Testar desempenho por material, tópicos e legado sem login
+        run: node tests/result-materials.browser.cjs
