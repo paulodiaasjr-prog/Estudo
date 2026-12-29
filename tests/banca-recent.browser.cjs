@@ -89,8 +89,17 @@ const fixture=html.replace(init,`
     await page.locator('[data-explorer-toggle="a1"]').click();
     await page.locator('[data-edit-bank="a1"]').click();
     assert.equal(await page.locator('#editQBanca').inputValue(),'FGV');await page.locator('#editQBanca').fill('FCC');
-    await page.locator('#editQuestionForm button[type="submit"]').click();
-    await page.waitForFunction(()=>window.p78State().bank.find(q=>q.bankId==='a1')?.banca==='FCC'&&document.getElementById('editQuestionModal').classList.contains('hidden'));
+    // Move focus out of the native datalist popup before activating the form submit button.
+    const submit=page.locator('#editQuestionForm button[type="submit"]');
+    await submit.focus();assert.equal(await page.locator('#editQBanca').inputValue(),'FCC');
+    assert.equal(await page.locator('#editQuestionForm').evaluate(form=>form.checkValidity()),true);
+    await submit.press('Enter');
+    try {
+      await page.waitForFunction(()=>window.p78State().bank.find(q=>q.bankId==='a1')?.banca==='FCC'&&document.getElementById('editQuestionModal').classList.contains('hidden'),null,{timeout:8000});
+    } catch(err) {
+      console.error('P7 synthetic edit diagnostics',await page.evaluate(()=>({value:document.getElementById('editQBanca').value,modalClosed:document.getElementById('editQuestionModal').classList.contains('hidden'),toast:document.getElementById('toast').textContent,published:window.p78State().published.map(q=>({id:q.bankId,banca:q.banca})),bankBanca:window.p78State().bank.find(q=>q.bankId==='a1')?.banca})),errors);
+      throw err;
+    }
     state=await page.evaluate(()=>window.p78State());assert.equal(state.bank.find(q=>q.bankId==='a1').addedAt,initial.bank.find(q=>q.bankId==='a1').addedAt);assert.deepEqual(state.history,initial.history);
     await page.evaluate(()=>window.p78Result());await page.locator('#resSubtabs [data-tab="review"]').click();
     assert((await page.locator('#revList .rev-card').first().innerText()).includes('Banca: FGV'));
