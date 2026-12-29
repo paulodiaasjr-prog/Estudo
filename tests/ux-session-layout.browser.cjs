@@ -18,6 +18,14 @@ const fixture=html.replace(init,`
       for(let i=0;i<7;i++)db.activeExam.answers[i]='B';
       renderExamQuestion();
     };
+    window.p9Prepare=()=>{
+      activeUser={id:'p9-fixture-only'};userStorageKey=STORAGE_KEY+':'+activeUser.id;hydratedUserId=activeUser.id;
+      window.print=()=>{};
+    };
+    window.p9State=()=>JSON.parse(JSON.stringify(db.activeExam));
+    window.p9Cached=()=>readUserCache()?.data?.activeExam;
+    window.p9Reload=()=>{const saved=readUserCache();if(!saved?.data)throw Error('missing synthetic cache');applyLoadedDb(saved.data);showView('exam');startTimer();};
+    window.p9History=()=>JSON.parse(JSON.stringify(db.history));
     window.testExam();
   })();`);
 (async()=>{
@@ -74,6 +82,57 @@ for(const width of [320,360,390,412,768,1280]){
  assert(await page.locator('#studyLivePerformance').isHidden());
  assert.equal(await page.locator('#studyLiveStats').textContent(),'');
  console.log('P6',width,'confirmed only, resume, prova isolation PASS');
+ // P9 actual modal/handlers with exclusive synthetic identity and no external transport.
+ await page.evaluate(()=>window.p9Prepare());
+ const before=await page.evaluate(()=>window.p9State());
+ await page.locator('#btnSwitchExamMode').click();
+ assert((await page.locator('#confirmMessage').innerText()).includes('mista'));
+ await page.locator('#btnConfirmCancel').click();
+ assert.equal(await page.locator('#btnSwitchExamMode').evaluate(e=>document.activeElement===e),true);
+ const cancelled=await page.evaluate(()=>window.p9State());
+ assert.equal(cancelled.mode,'prova');assert(!Object.hasOwn(cancelled,'modeTransitions'));assert.deepEqual(cancelled.answers,before.answers);
+ await page.locator('#btnSwitchExamMode').click();await page.locator('#btnConfirmOk').click();
+ assert((await page.locator('#examModeLabel').innerText()).includes('Sessão mista · Modo Estudo'));
+ assert((await page.locator('#studyLiveStats').innerText()).includes('0/123 confirmadas'));
+ assert(await page.locator('#btnPauseTimer').isVisible());assert.equal(await page.locator('#studyResultBanner').textContent(),'');
+ await page.locator('[data-alt="B"]').click();await page.locator('#btnConfirmStudy').click();
+ await page.locator('#studyPersonalNote').fill('Nota sintética de alternância');
+ assert((await page.locator('#studyLiveStats').innerText()).includes('1/123 confirmadas'));
+ const confirmed=await page.evaluate(()=>window.p9State());
+ await page.locator('#btnPauseTimer').click();assert.equal(await page.locator('#btnPauseTimer').getAttribute('aria-pressed'),'true');
+ await page.locator('#btnSwitchExamMode').click();await page.locator('#btnConfirmOk').click();
+ assert((await page.locator('#examModeLabel').innerText()).includes('Sessão mista · Modo Prova'));
+ assert(await page.locator('#studyLivePerformance').isHidden());assert.equal(await page.locator('#studyLiveStats').textContent(),'');
+ assert.equal(await page.locator('#studyResultBanner').textContent(),'');assert.equal(await page.locator('#studyComment').textContent(),'');
+ assert(await page.locator('#studyLockedNotice').isVisible());assert(await page.locator('[data-alt="B"]').isDisabled());
+ assert.equal(await page.locator('#qAlts .correct,#qAlts .wrong').count(),0);
+ await page.keyboard.press('A');await page.keyboard.press('V');
+ const mixed=await page.evaluate(()=>window.p9State());assert.equal(mixed.modeTransitions.length,2);
+ assert.deepEqual(mixed.answers,confirmed.answers);assert.deepEqual(mixed.notes,confirmed.notes);assert.deepEqual(mixed.certainty,confirmed.certainty);
+ assert(mixed.elapsedSec>=confirmed.elapsedSec);
+ assert(await page.locator('#mapFilter option[value="wrong"]').isDisabled());assert(await page.locator('#mapFilter option[value="Difícil"]').isDisabled());
+ const cached=await page.evaluate(()=>window.p9Cached());assert.deepEqual(cached.modeTransitions,mixed.modeTransitions);
+ await page.evaluate(()=>window.p9Reload());assert((await page.locator('#examModeLabel').innerText()).includes('Sessão mista · Modo Prova'));
+ await page.locator('#btnInterruptExam').click();await page.locator('[data-resume-saved-exam]').first().click();
+ assert((await page.locator('#examModeLabel').innerText()).includes('Sessão mista · Modo Prova'));
+ assert(await page.locator('[data-alt="B"]').isDisabled());
+ await page.locator('#btnSwitchExamMode').click();await page.locator('#btnConfirmOk').click();
+ assert.equal(await page.locator('#studyPersonalNote').inputValue(),'Nota sintética de alternância');
+ assert((await page.locator('#studyLiveStats').innerText()).includes('1/123 confirmadas'));
+ for(const theme of ['light','dark']){
+   if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#btnTheme').click();
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   assert((await page.locator('#btnSwitchExamMode').boundingBox()).height>=44);
+ }
+ if(width===1280){
+   await page.locator('#btnFinishExam').click();await page.locator('#btnConfirmOk').click();
+   assert((await page.locator('#resMeta').innerText()).includes('Sessão mista'));
+   await page.locator('#resModeHistory summary').click();assert.equal(await page.locator('#resModeHistoryDetail li').count(),3);
+   await page.locator('#resSubtabs [data-tab="export"]').click();await page.locator('#btnPrintPdf').click();
+   assert((await page.locator('#printArea').textContent()).includes('Sessão mista'));
+   const history=await page.evaluate(()=>window.p9History());assert.equal(history.at(-1).modeTransitions.length,3);
+ }
+ console.log('P9',width,'cancel, bidirectional switch, locked response, cache, resume, layout and mixed label PASS');
  assert.equal(await page.locator('#btnPauseTimer').isVisible(),false);
  assert.equal(await page.locator('#qDiffBadge').isVisible(),false);
  assert.equal(await page.locator('#btnConfirmStudy').isVisible(),false);
