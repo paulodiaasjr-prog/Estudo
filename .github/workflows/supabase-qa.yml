@@ -47,20 +47,52 @@ jobs:
           if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
           diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-columns.sql)"
           if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
-      - name: Isolamento e reprodução da lacuna
+      - name: Isolamento e reprodução pré-correção (A-04, A-09, A-16)
         run: |
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-direct-write.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants-exposure.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
-      - name: Correção candidata e regressões
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-split-repro.sql
+      - name: Candidatos modulares S1 e regressões (A-04, S1-B1, S1-C, S1-B2)
         run: |
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-only.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
-      - name: Reversão controlada e reaplicação descartável
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-rpc-grants.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-version-retention.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-groups.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-deprecate-conflict-v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-deprecate-conflict-v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
+      - name: Reversão controlada até baseline exata e reaplicação S1
         run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-deprecate-conflict-v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-version-retention.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-rpc-grants.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/rollback-state-rpc-only.sql
+          diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-functions.sql)"
+          if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
+          diff="$(psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-columns.sql)"
+          if [ -n "$diff" ]; then printf '%s\n' "$diff"; exit 1; fi
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-direct-write.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants-exposure.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-split-repro.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-state-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-rpc-grants.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-version-retention.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/candidate-deprecate-conflict-v1.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-only.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-isolation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-rpc-grants.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-deprecate-conflict-v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-retention-groups.sql
+      - name: Experimento revertido de transição da biblioteca (A-22)
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/qa/assert-bank-transition-experiment.sql

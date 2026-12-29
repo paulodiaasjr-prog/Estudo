@@ -65,7 +65,7 @@ async function main(){
   const resolved=await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v2','POST',{p_choice:'device',p_local_data:state(),p_final_data:null,p_expected_remote_revision:1,p_local_revision:1},at);
   check(resolved.body?.[0]?.ok,'conflito nativo A');
   const own=await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60},at);
-  check(own.ok && own.body.length===2,'snapshots nativos A');
+  check(own.ok && own.body.length===2 && own.body[0].conflict_id===own.body[1].conflict_id && own.body[0].source==='cloud' && own.body[1].source==='device','snapshots nativos A (A-16 ordenação cloud->device e par íntegro)');
   const foreign=await req('/rest/v1/estudo_student_states?user_id=eq.'+a,'GET',undefined,bt);
   check(foreign.ok && foreign.body.length===0,'leitura cruzada permitida');
   const foreignHistory=await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60},bt);
@@ -73,11 +73,32 @@ async function main(){
   const restore=await req('/rest/v1/rpc/restore_estudo_state_version','POST',{p_version_id:own.body[0].id,p_expected_revision:1},bt);
   check(!restore.ok,'restauração cruzada permitida');
   check(!(await req('/rest/v1/estudo_student_state_versions','GET',undefined,at)).ok,'acesso direto a snapshots');
-  check(!(await req('/rest/v1/rpc/get_estudo_state_versions','POST',{p_limit:60})).ok,'histórico anônimo permitido');
+  // A-09 (S1-B1): nenhuma das 8 RPCs pode ser executada por anon via PostgREST
+  for (const [rpcName, payload] of [
+    ['is_estudo_admin', {}],
+    ['get_estudo_questions', {p_limit:10,p_offset:0}],
+    ['get_estudo_state_versions', {p_limit:60}],
+    ['save_estudo_state', {p_data:{},p_expected_revision:0}],
+    ['publish_estudo_questions', {p_questions:[]}],
+    ['resolve_estudo_sync_conflict', {p_choice:'device',p_local_data:{},p_expected_remote_revision:0,p_local_revision:0}],
+    ['resolve_estudo_sync_conflict_v2', {p_choice:'device',p_local_data:{},p_final_data:null,p_expected_remote_revision:0,p_local_revision:0}],
+    ['restore_estudo_state_version', {p_version_id:randomUUID(),p_expected_revision:0}]
+  ]) {
+    const r=await req('/rest/v1/rpc/'+rpcName,'POST',payload);
+    check(!r.ok, 'A-09 falhou: anon executou RPC '+rpcName+' (status='+r.status+')');
+  }
+  // A-09 (S1-B2): RPC legada v1 revogada para authenticated enquanto v2 permanece ativa
+  const legacyV1=await req('/rest/v1/rpc/resolve_estudo_sync_conflict','POST',{p_choice:'device',p_local_data:state(),p_expected_remote_revision:2,p_local_revision:2},at);
+  check(!legacyV1.ok, 'A-09 (S1-B2) falhou: RPC legada v1 ainda executável por authenticated (status='+legacyV1.status+')');
   check(!(await req('/rest/v1/rpc/publish_estudo_questions','POST',{p_questions:[]},bt)).ok,'publicação não-admin permitida');
+  // A-22: SELECT direto em estudo_bank_questions preservado para authenticated (compatibilidade com main) e bloqueado para anon
+  const bankAuth=await req('/rest/v1/estudo_bank_questions?select=id&limit=1','GET',undefined,at);
+  check(bankAuth.ok && Array.isArray(bankAuth.body),'A-22 falhou: SELECT autenticado em estudo_bank_questions foi quebrado');
+  const bankAnon=await req('/rest/v1/estudo_bank_questions?select=id&limit=1','GET');
+  check(!bankAnon.ok,'A-22 falhou: anon leu estudo_bank_questions');
   const aFinal=await req('/rest/v1/estudo_student_states?user_id=eq.'+a,'GET',undefined,at);
   check(aFinal.body[0].revision===2,'revisão A inesperada');
-  console.log('PASS PostgREST e Auth reais: duas identidades, isolamento, RPC, revisão, payload, histórico e grants.');
+  console.log('PASS PostgREST e Auth reais: duas identidades, isolamento, RPC, revisão, payload, histórico, A-09 (8 RPCs + v1), A-16 (pares) e A-22 (compatibilidade main).');
   const browser=await chromium.launch();
   try {
     const p=await browser.newPage();
