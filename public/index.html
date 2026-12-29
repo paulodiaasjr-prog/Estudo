@@ -3927,7 +3927,8 @@
       if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
       $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
       const deliberateIntent = typeof pendingManualSyncIntent !== 'undefined' ? pendingManualSyncIntent : null;
-      const effectiveManualOnly = Boolean(manualOnly || deliberateIntent);
+      const serverRolledBack = (Number(localRevision) || 0) > (Number(remoteRevision) || 0);
+      const effectiveManualOnly = Boolean(manualOnly || deliberateIntent || serverRolledBack);
       if (effectiveManualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
       pendingSyncConflict = {
         remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
@@ -3953,6 +3954,10 @@
           $('syncConflictDescription').textContent = cacheSaved
             ? 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto na nuvem. Nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
             : 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+        } else if (serverRolledBack) {
+          $('syncConflictDescription').textContent = cacheSaved
+            ? 'Este dispositivo possui uma versão mais recente do que a nuvem (possível restauração de backup no servidor). Seu progresso local foi preservado e nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
+            : 'Este dispositivo possui uma versão mais recente do que a nuvem e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
         } else {
           $('syncConflictDescription').textContent = cacheSaved
             ? 'A restauração não pôde ser concluída sem uma nova comparação. Seu progresso local foi preservado. Confira as duas versões antes de escolher.'
@@ -4045,6 +4050,10 @@
       const resolving = typeof conflictResolutionOperation !== 'undefined' && Boolean(conflictResolutionOperation);
       const hasManualIntent = typeof pendingManualSyncIntent !== 'undefined' && Boolean(pendingManualSyncIntent);
       if (syncConflictMergeInFlight || resolving || hasManualIntent || (!pendingSyncConflict?.canResolve || pendingSyncConflict.manualOnly) || !activeUser || !navigator.onLine || !cloudStale) return;
+      if ((Number(pendingSyncConflict.localRevision) || 0) > (Number(pendingSyncConflict.remoteRevision) || 0)) {
+        showSyncConflictModal(true);
+        return;
+      }
       const ownerId = activeUser.id;
       const generation = authGeneration;
       const requestEpoch = Number(globalThis.__estudoSyncEpoch) || 0;
@@ -4664,13 +4673,14 @@
         }
         if (remote) {
           const remoteRevision = Number(remote.revision) || 0;
-          if (cached && (uncertainNow || (cached.pending && (conflictNow || Number(cached.revision) !== remoteRevision)))) {
+          const cachedRevision = Number(cached?.revision) || 0;
+          const cachedAheadOfRemote = Boolean(cached && cached.data && cachedRevision > remoteRevision);
+          if (cached && (uncertainNow || cachedAheadOfRemote || (cached.pending && (conflictNow || cachedRevision !== remoteRevision)))) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
-            if (deliberateIntentNow && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            if ((deliberateIntentNow || cachedAheadOfRemote) && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             applyLoadedDb(cached.data);
-            const cachedRevision = Number(cached.revision) || 0;
-            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow || deliberateIntentNow));
-          } else if (cached && cached.pending && Number(cached.revision) === remoteRevision) {
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow || deliberateIntentNow || cachedAheadOfRemote));
+          } else if (cached && cached.pending && cachedRevision === remoteRevision) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
             if (deliberateIntentNow) {
               if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
