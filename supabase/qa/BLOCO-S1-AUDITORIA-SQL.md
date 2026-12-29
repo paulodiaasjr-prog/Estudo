@@ -51,36 +51,37 @@ Verificada a ausência total (**0 chamadores**) em todas as branches relevantes:
 
 ---
 
-## 3. A-16 — Retenção determinística por grupo `conflict_id` (`S1-C`)
+## 3. A-16 — Retenção, listagem e restauração coerentes por grupo `conflict_id` (`S1-C`)
 
-### 3.1 Causa raiz reproduzida (`supabase/qa/assert-retention-split-repro.sql`)
+### 3.1 Causas raiz reproduzidas (`assert-retention-split-repro.sql` e `assert-retention-mixed-ttl-repro.sql`)
 
-Na baseline (`20261227010549` e `20261227100336`), a limpeza removia linhas individuais via:
-```sql
-order by created_at desc, id desc offset 60
-```
-Dois defeitos combinavam-se:
-1. **Divisão de pares ao atingir 61 linhas:** com 30 pares de conflito (60 linhas `cloud`/`device`), uma única `restore_estudo_state_version` insere 1 linha `before_restore` (total = 61). `offset 60` remove exatamente **1 linha** do par mais antigo, deixando sua contraparte órfã (`count(*) = 1` para o `conflict_id`).
-2. **Não determinismo sob timestamps coincidentes:** linhas de pares distintos com `created_at` idêntico desempatavam por `id` (UUID v4 aleatório), podendo misturar e fatiar pares diferentes.
+1. **Divisão no teto de 60 linhas (`assert-retention-split-repro.sql`):** na baseline (`20261227010549` e `20261227100336`), `order by created_at desc, id desc offset 60` removia 1 linha individual ao atingir 61 linhas (30 pares + 1 `before_restore`), deixando órfã a outra metade do par mais antigo; sob timestamps coincidentes, `id desc` (UUID v4 aleatório) tornava o corte não determinístico.
+2. **Divisão sob TTL misto de 30 dias (`assert-retention-mixed-ttl-repro.sql`, reproduzido em PostgreSQL 17 no run `52430608688` sobre `c9c4b06`):** tanto na baseline quanto no primeiro rascunho de S1-C (`11c0d47`), um grupo com o mesmo `conflict_id` tendo `cloud` com 31 dias e `device` com 29 dias tinha apenas `cloud` apagado (por filtro linha-a-linha `v.created_at < now() - interval '30 days'`), era devolvido pela metade em `get_estudo_state_versions` e rejeitado com `P0002` ao restaurar `cloud`.
 
-### 3.2 Solução implementada (`candidate-version-retention.sql` / `rollback-version-retention.sql`)
+### 3.2 Solução coerente por grupo (`candidate-version-retention.sql` / `rollback-version-retention.sql`)
 
-- **Precondição estrita:** valida os 4 hashes MD5 exatos da baseline antes de substituir `get_estudo_state_versions`, `resolve_estudo_sync_conflict`, `resolve_estudo_sync_conflict_v2` e `restore_estudo_state_version`.
-- **Retenção atômica por grupo `conflict_id`:**
-  1. `expired_groups`: qualquer `conflict_id` do usuário que contenha linha com `created_at < now() - interval '30 days'` é expirado por inteiro.
-  2. `active_groups`: agrupa as linhas ativas do usuário por `conflict_id` calculando `group_created_at = max(created_at)`, `group_max_revision = max(revision)` e `group_size = count(*)`.
-  3. `ranked_groups`: ordena grupos de forma determinística por `(group_created_at desc, group_max_revision desc, conflict_id desc)` e acumula `cum_rows = sum(group_size) over (...)`.
-  4. `retained_groups`: mantém `cum_rows <= 60 or group_rank = 1`, excluindo qualquer grupo que não caiba por inteiro.
-- **Ordenação de leitura (`get_estudo_state_versions`):** `order by v.created_at desc, v.conflict_id desc, case v.source when 'cloud' then 1 when 'device' then 2 else 3 end, v.id desc`, garantindo que pares `cloud` e `device` sempre sejam entregues adjacentes e em ordem estável.
+- **Precondição estrita:** valida os 4 hashes MD5 normalizados da baseline antes de substituir `get_estudo_state_versions`, `resolve_estudo_sync_conflict`, `resolve_estudo_sync_conflict_v2` e `restore_estudo_state_version`.
+- **Regra única de TTL por grupo (`30 dias`) compartilhada por retenção, listagem e restauração:**
+  - Um grupo `conflict_id` (escopado por `user_id`) é considerado **ativo** enquanto `max(created_at) >= now() - interval '30 days'` (conservador: nunca apaga nem oculta uma metade recuperável antes de o grupo inteiro exceder 30 dias) e **expirado** somente quando todas as linhas do grupo excedem 30 dias.
+  - **Retenção (nas 3 RPCs gravadoras):** `active_groups` agrupa todas as linhas do usuário por `conflict_id` com `having max(created_at) >= now() - interval '30 days'`, contabilizando `group_size = count(*)` (todas as linhas do grupo, inclusive uma metade > 30 dias pareada com uma metade < 30 dias); ordena por `(group_created_at desc, group_max_revision desc, conflict_id desc)` e retém `cum_rows <= 60 or group_rank = 1`, excluindo via `not exists (select 1 from retained_groups ...)` — **sem** filtro destrutivo linha-a-linha por `created_at`.
+  - **Listagem (`get_estudo_state_versions(p_limit)`):** aplica o mesmo `active_groups` e ordenação determinística de grupo, selecionando apenas grupos inteiros com `cum_rows <= v_limit`, devolvendo linhas ordenadas por `(group_created_at desc, group_max_revision desc, conflict_id desc, case source when 'cloud' then 1 when 'device' then 2 else 3 end, id desc)` (pares sempre adjacentes `cloud -> device`, mesmo com timestamps distintos).
+  - **Restauração (`restore_estudo_state_version`):** verifica `exists (select 1 from estudo_student_state_versions vg where vg.user_id = v_user_id and vg.conflict_id = v.conflict_id and vg.created_at >= now() - interval '30 days')`, mantendo coerência exata com retenção e listagem.
+- **Política explícita para limites ímpares (`p_limit`):**
+  - Invariantes simultâneos para todo `p_limit ∈ [1, 60]`: `0 <= linhas retornadas <= p_limit` **e** `0` pares divididos na resposta.
+  - Exemplos: sobre pares de 2 linhas, `p_limit = 3` devolve `2` linhas (1 par completo) e `p_limit = 59` devolve `58` linhas (29 pares completos). Com 1 `before_restore` no topo, `p_limit = 1` devolve `1` linha e `p_limit = 3` devolve `3` linhas (`before_restore` + 1 par). Quando `p_limit = 1` e o grupo mais recente tem 2 linhas, devolve `0` linhas em vez de dividir o par ou exceder `p_limit` (o cliente oficial do ESTUDO consulta sempre `p_limit = 60`).
+- **Política explícita para snapshots legados já órfãos:**
+  - Snapshots já órfãos provenientes da baseline (1 linha de `cloud` ou `device` sem contraparte) são tratados naturalmente como grupos de tamanho `1`: **não há limpeza retroativa destrutiva**. Permanecem listáveis e restauráveis até expirarem (> 30 dias) ou saírem naturalmente pelo teto de 60 linhas, sem jamais provocar a divisão de pares íntegros.
 - **Preservação de privilégios:** reaplica `revoke all ... from public, anon;` sem reabrir `authenticated` na v1 caso `S1-B2` já esteja aplicado.
-- **Reversão exata:** `rollback-version-retention.sql` restaura os 4 corpos literais da baseline e valida os 4 hashes MD5 originais (`compare-functions.sql` = saída vazia).
+- **Limitações explícitas da reversão e da comparação de hashes:**
+  - `rollback-version-retention.sql` restaura apenas as **definições SQL normalizadas** das 4 funções (corpos, `SECURITY DEFINER`, `owner`, `search_path`); **ele não recupera snapshots já excluídos** por execuções anteriores de retenção — a recuperação de dados apagados depende exclusivamente de backup externo validado no Bloco S2.
+  - A comparação de hashes MD5 em `compare-functions.sql` comprova equivalência do corpo normalizado (`prosrc`), **não** prova completa de ACL/grants; privilégios efetivos são auditados e validados separadamente por `assert-rpc-grants-exposure.sql`, `assert-rpc-grants.sql`, `assert-deprecate-conflict-v1.sql` e `assert-rpc-only.sql`.
 
 ### 3.3 Análise de impacto de armazenamento (sem operações pagas)
 
-- **Relação de volume vs baseline:** a nova retenção **nunca** armazena mais linhas do que o teto atual de 60 linhas (quando há número ímpar de `before_restore` e o próximo grupo é um par de 2 linhas, mantém 59 linhas em vez de 60 para evitar órfão — redução marginal de 1 linha nesses cenários).
+- **Relação de volume vs baseline:** a retenção por grupo **nunca** excede o teto de 60 linhas (quando há número ímpar de grupos de 1 linha e o próximo grupo é um par de 2 linhas, mantém 59 linhas em vez de 60).
 - **Teto teórico sem compressão:** `60 linhas × 8 MiB = 480 MiB` por conta (próximo ao teto de `500 MiB` do plano Supabase Free).
-- **Mitigação real pelo PostgreSQL TOAST:** payloads JSONB textuais repetitivos em português alcançam compressão típica de `3×` a `5×` no TOAST; o diagnóstico já registrado em `supabase/qa/BACKUP-RESTORE-5.3.md` apontou tamanho físico total do banco de `1.400.832 B` (~`1,34 MiB`).
-- **Risco residual documentado:** para múltiplas contas muito ativas próximas de 8 MiB/snapshot, o teto de `60` versões por conta permanece um fator de atenção de capacidade (a ser reavaliado junto à redução de duplicação de questões em `history` — `A-25`, Etapa 5.5 — sem alteração arbitrária de limites neste bloco).
+- **Evidência física medida e ressalva sobre TOAST:** o inventário físico já registrado em `supabase/qa/BACKUP-RESTORE-5.3.md` apontou `1.400.832 B` (~`1,34 MiB`) na tabela `estudo_student_state_versions`. Embora o PostgreSQL aplique compressão TOAST a valores `jsonb` extensos, **a taxa efetiva de compressão não foi medida empiricamente em cargas reais** e não deve ser tomada como garantia de capacidade.
+- **Risco residual documentado:** para múltiplas contas ativas com snapshots próximos de 8 MiB, o teto de `60` versões por conta permanece um risco real de capacidade (endereçamento estrutural previsto na redução de duplicação de questões em `history` — `A-25`, Etapa 5.5 — sem alteração arbitrária de limites neste bloco).
 
 ---
 

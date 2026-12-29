@@ -227,4 +227,259 @@ begin
   exception when no_data_found then null; end;
 end $$;
 
+-- Caso 7: TTL misto no mesmo conflict_id (cloud=31d, device=29d) — retenção, listagem adjacente, restauração da metade 31d e contagem no teto de 60
+reset role;
+delete from public.estudo_student_state_versions where user_id = '00000000-0000-4000-8000-000000000201';
+update public.estudo_student_states set revision = 10, data = '{"owner":"A","rev":10}' where user_id = '00000000-0000-4000-8000-000000000201';
+insert into public.estudo_student_state_versions(id, conflict_id, user_id, source, revision, data, created_at) values
+  -- Par totalmente expirado (ambos 31d -> deve expirar atomicamente)
+  ('00000000-0000-4000-8000-dddd00000001', '00000000-0000-4000-8000-dddddddd0000', '00000000-0000-4000-8000-000000000201', 'cloud', 8, '{"expired":true}', now() - interval '31 days'),
+  ('00000000-0000-4000-8000-dddd00000002', '00000000-0000-4000-8000-dddddddd0000', '00000000-0000-4000-8000-000000000201', 'device', 8, '{"expired":true}', now() - interval '31 days'),
+  -- Par intermediário (29d 12h) para testar adjacência do par misto acima dele
+  ('00000000-0000-4000-8000-dddd00000003', '00000000-0000-4000-8000-dddddddd0002', '00000000-0000-4000-8000-000000000201', 'cloud', 9, '{"mid":"cloud"}', now() - interval '29 days 12 hours'),
+  ('00000000-0000-4000-8000-dddd00000004', '00000000-0000-4000-8000-dddddddd0002', '00000000-0000-4000-8000-000000000201', 'device', 9, '{"mid":"device"}', now() - interval '29 days 12 hours'),
+  -- Par em TTL misto: cloud=31d, device=29d (grupo ativo com group_created_at = 29d)
+  ('00000000-0000-4000-8000-dddd00000005', '00000000-0000-4000-8000-dddddddd0001', '00000000-0000-4000-8000-000000000201', 'cloud', 10, '{"mixed":"cloud_31d"}', now() - interval '31 days'),
+  ('00000000-0000-4000-8000-dddd00000006', '00000000-0000-4000-8000-dddddddd0001', '00000000-0000-4000-8000-000000000201', 'device', 10, '{"mixed":"device_29d"}', now() - interval '29 days');
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000201', true);
+do $$
+declare
+  listed_ok boolean;
+  v_rev bigint;
+  v_data jsonb;
+begin
+  -- Listagem devolve 4 linhas (par misto adjacente cloud->device seguido do par 29d12h; par 31d/31d oculto)
+  with rows as (
+    select row_number() over () as rn, conflict_id, source
+    from public.get_estudo_state_versions(60)
+  )
+  select count(*) = 4
+     and bool_and(case
+       when rn = 1 then conflict_id = '00000000-0000-4000-8000-dddddddd0001' and source = 'cloud'
+       when rn = 2 then conflict_id = '00000000-0000-4000-8000-dddddddd0001' and source = 'device'
+       when rn = 3 then conflict_id = '00000000-0000-4000-8000-dddddddd0002' and source = 'cloud'
+       when rn = 4 then conflict_id = '00000000-0000-4000-8000-dddddddd0002' and source = 'device'
+       else false end)
+  into listed_ok
+  from rows;
+  if not listed_ok then
+    raise exception 'Caso 7 falhou: listagem não preservou par misto (31d/29d) adjacente cloud->device';
+  end if;
+
+  -- Restauração da metade cloud (31d) do par misto deve funcionar e preservar o par inteiro após a limpeza
+  select revision, state_data into strict v_rev, v_data
+  from public.restore_estudo_state_version('00000000-0000-4000-8000-dddd00000005', 10)
+  where ok;
+  if v_rev <> 11 or v_data <> '{"mixed":"cloud_31d"}'::jsonb then
+    raise exception 'Caso 7 falhou: restauração de cloud (31d) do par misto devolveu rev=% data=%', v_rev, v_data;
+  end if;
+
+  -- Escrita via resolve_estudo_sync_conflict_v2 também preserva o par misto inteiro
+  if not (select ok from public.resolve_estudo_sync_conflict_v2('device', '{"owner":"A","rev":12}', null, 11, 11)) then
+    raise exception 'Caso 7 falhou: resolve_estudo_sync_conflict_v2 falhou';
+  end if;
+end $$;
+
+reset role;
+do $$
+declare
+  mixed_left integer;
+  expired_left integer;
+begin
+  select count(*) into mixed_left from public.estudo_student_state_versions
+  where user_id = '00000000-0000-4000-8000-000000000201'
+    and conflict_id = '00000000-0000-4000-8000-dddddddd0001';
+  select count(*) into expired_left from public.estudo_student_state_versions
+  where user_id = '00000000-0000-4000-8000-000000000201'
+    and conflict_id = '00000000-0000-4000-8000-dddddddd0000';
+  if mixed_left <> 2 then
+    raise exception 'Caso 7 falhou: par misto (31d/29d) deveria permanecer com 2 linhas, restaram %', mixed_left;
+  end if;
+  if expired_left <> 0 then
+    raise exception 'Caso 7 falhou: par totalmente expirado (31d/31d) deveria sair inteiro, restaram %', expired_left;
+  end if;
+end $$;
+
+-- Conta B não pode restaurar nem ler a metade 31d do par misto de Conta A
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000202', true);
+do $$
+begin
+  begin
+    perform * from public.restore_estudo_state_version('00000000-0000-4000-8000-dddd00000005', 1);
+    raise exception 'Caso 7 isolamento falhou: Conta B restaurou par misto da Conta A';
+  exception when no_data_found then null; end;
+end $$;
+
+-- Caso 7b: Par em TTL misto conta como group_size=2 no teto de 60 e sai por inteiro ao ser deslocado (61 -> 59)
+reset role;
+delete from public.estudo_student_state_versions where user_id = '00000000-0000-4000-8000-000000000201';
+update public.estudo_student_states set revision = 15, data = '{"owner":"A","rev":15}' where user_id = '00000000-0000-4000-8000-000000000201';
+insert into public.estudo_student_state_versions(id, conflict_id, user_id, source, revision, data, created_at) values
+  ('00000000-0000-4000-8000-dddd00000015', '00000000-0000-4000-8000-dddddddd0011', '00000000-0000-4000-8000-000000000201', 'cloud', 1, '{"mixed_cap":"cloud"}', now() - interval '31 days'),
+  ('00000000-0000-4000-8000-dddd00000016', '00000000-0000-4000-8000-dddddddd0011', '00000000-0000-4000-8000-000000000201', 'device', 1, '{"mixed_cap":"device"}', now() - interval '29 days');
+do $$
+declare
+  i integer;
+  cid uuid;
+begin
+  for i in 1..29 loop
+    cid := ('00000000-0000-4000-8000-33333333' || lpad(to_hex(i), 4, '0'))::uuid;
+    insert into public.estudo_student_state_versions(conflict_id, user_id, source, revision, data, created_at) values
+      (cid, '00000000-0000-4000-8000-000000000201', 'cloud', 10 + i, '{}', now() - ((30 - i) * interval '1 minute')),
+      (cid, '00000000-0000-4000-8000-000000000201', 'device', 10 + i, '{}', now() - ((30 - i) * interval '1 minute'));
+  end loop;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000201', true);
+do $$
+declare
+  v_target uuid;
+begin
+  select id into strict v_target from public.get_estudo_state_versions(60) where source = 'cloud' limit 1;
+  if not (select ok from public.restore_estudo_state_version(v_target, 15)) then
+    raise exception 'Caso 7b falhou em restore_estudo_state_version';
+  end if;
+end $$;
+
+reset role;
+do $$
+declare
+  total_a integer;
+  mixed_left integer;
+  split_a integer;
+begin
+  select count(*) into total_a from public.estudo_student_state_versions where user_id = '00000000-0000-4000-8000-000000000201';
+  select count(*) into mixed_left from public.estudo_student_state_versions
+  where user_id = '00000000-0000-4000-8000-000000000201'
+    and conflict_id = '00000000-0000-4000-8000-dddddddd0011';
+  select count(*) into split_a from (
+    select conflict_id from public.estudo_student_state_versions
+    where user_id = '00000000-0000-4000-8000-000000000201' and source in ('cloud', 'device')
+    group by conflict_id having count(*) <> 2
+  ) s;
+  if total_a <> 59 or mixed_left <> 0 or split_a <> 0 then
+    raise exception 'Caso 7b falhou: total=%, mixed_left=%, split=%', total_a, mixed_left, split_a;
+  end if;
+end $$;
+
+-- Caso 8: Limites ímpares em get_estudo_state_versions(p_limit) (0 pares divididos e respeito estrito a <= p_limit)
+reset role;
+delete from public.estudo_student_state_versions where user_id = '00000000-0000-4000-8000-000000000201';
+insert into public.estudo_student_state_versions(conflict_id, user_id, source, revision, data, created_at) values
+  ('00000000-0000-4000-8000-eeee00000001', '00000000-0000-4000-8000-000000000201', 'cloud', 1, '{}', now() - interval '3 minutes'),
+  ('00000000-0000-4000-8000-eeee00000001', '00000000-0000-4000-8000-000000000201', 'device', 1, '{}', now() - interval '3 minutes'),
+  ('00000000-0000-4000-8000-eeee00000002', '00000000-0000-4000-8000-000000000201', 'cloud', 2, '{}', now() - interval '2 minutes'),
+  ('00000000-0000-4000-8000-eeee00000002', '00000000-0000-4000-8000-000000000201', 'device', 2, '{}', now() - interval '2 minutes'),
+  ('00000000-0000-4000-8000-eeee00000003', '00000000-0000-4000-8000-000000000201', 'cloud', 3, '{}', now() - interval '1 minute'),
+  ('00000000-0000-4000-8000-eeee00000003', '00000000-0000-4000-8000-000000000201', 'device', 3, '{}', now() - interval '1 minute');
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000201', true);
+do $$
+declare
+  c1 integer;
+  c3 integer;
+  c5 integer;
+  split3 integer;
+begin
+  select count(*) into c1 from public.get_estudo_state_versions(1);
+  select count(*) into c3 from public.get_estudo_state_versions(3);
+  select count(*) into c5 from public.get_estudo_state_versions(5);
+  select count(*) into split3 from (
+    select conflict_id from public.get_estudo_state_versions(3) group by conflict_id having count(*) <> 2
+  ) s;
+  if c1 <> 0 or c3 <> 2 or c5 <> 4 or split3 <> 0 then
+    raise exception 'Caso 8 (pares no topo) falhou: c1=%, c3=%, c5=%, split3=%', c1, c3, c5, split3;
+  end if;
+end $$;
+
+-- Com um before_restore (1 linha) no topo: p_limit=1 devolve 1 linha; p_limit=3 devolve 3 linhas (1 restore + 1 par completo)
+reset role;
+insert into public.estudo_student_state_versions(conflict_id, user_id, source, revision, data, created_at)
+values ('00000000-0000-4000-8000-eeee00000004', '00000000-0000-4000-8000-000000000201', 'before_restore', 4, '{}', now());
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000201', true);
+do $$
+declare
+  c1 integer;
+  c3 integer;
+begin
+  select count(*) into c1 from public.get_estudo_state_versions(1);
+  select count(*) into c3 from public.get_estudo_state_versions(3);
+  if c1 <> 1 or c3 <> 3 then
+    raise exception 'Caso 8 (restore no topo) falhou: c1=%, c3=%', c1, c3;
+  end if;
+end $$;
+
+-- Caso 9: Snapshots legados já órfãos são preservados (listáveis e restauráveis), sem limpeza retroativa destrutiva
+reset role;
+delete from public.estudo_student_state_versions where user_id = '00000000-0000-4000-8000-000000000201';
+update public.estudo_student_states set revision = 20, data = '{"owner":"A","rev":20}' where user_id = '00000000-0000-4000-8000-000000000201';
+insert into public.estudo_student_state_versions(id, conflict_id, user_id, source, revision, data, created_at) values
+  -- Snapshot legado órfão (apenas cloud, 5 dias atrás)
+  ('00000000-0000-4000-8000-ffff00000001', '00000000-0000-4000-8000-ffffffff0001', '00000000-0000-4000-8000-000000000201', 'cloud', 5, '{"legacy_orphan":true}', now() - interval '5 days');
+
+-- + 29 pares íntegros recentes (total = 1 órfão + 58 = 59 linhas)
+do $$
+declare
+  i integer;
+  cid uuid;
+begin
+  for i in 1..29 loop
+    cid := ('00000000-0000-4000-8000-22222222' || lpad(to_hex(i), 4, '0'))::uuid;
+    insert into public.estudo_student_state_versions(conflict_id, user_id, source, revision, data, created_at) values
+      (cid, '00000000-0000-4000-8000-000000000201', 'cloud', 20 + i, '{}', now() - ((30 - i) * interval '1 hour')),
+      (cid, '00000000-0000-4000-8000-000000000201', 'device', 20 + i, '{}', now() - ((30 - i) * interval '1 hour'));
+  end loop;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000201', true);
+do $$
+declare
+  orphan_listed integer;
+  v_rev bigint;
+  v_data jsonb;
+begin
+  select count(*) into orphan_listed from public.get_estudo_state_versions(60)
+  where id = '00000000-0000-4000-8000-ffff00000001';
+  if orphan_listed <> 1 then
+    raise exception 'Caso 9 falhou: snapshot legado órfão não apareceu na listagem (%)', orphan_listed;
+  end if;
+
+  -- Restauração do snapshot legado órfão deve funcionar (adiciona 1 before_restore -> 60 linhas exatas; órfão preservado!)
+  select revision, state_data into strict v_rev, v_data
+  from public.restore_estudo_state_version('00000000-0000-4000-8000-ffff00000001', 20)
+  where ok;
+  if v_rev <> 21 or v_data <> '{"legacy_orphan":true}'::jsonb then
+    raise exception 'Caso 9 falhou: restauração do legado órfão devolveu rev=% data=%', v_rev, v_data;
+  end if;
+end $$;
+
+reset role;
+do $$
+declare
+  total_a integer;
+  orphan_left integer;
+  intact_split integer;
+begin
+  select count(*) into total_a from public.estudo_student_state_versions where user_id = '00000000-0000-4000-8000-000000000201';
+  select count(*) into orphan_left from public.estudo_student_state_versions where id = '00000000-0000-4000-8000-ffff00000001';
+  select count(*) into intact_split from (
+    select conflict_id from public.estudo_student_state_versions
+    where user_id = '00000000-0000-4000-8000-000000000201'
+      and source in ('cloud', 'device')
+      and conflict_id <> '00000000-0000-4000-8000-ffffffff0001'
+    group by conflict_id having count(*) <> 2
+  ) s;
+  if total_a <> 60 or orphan_left <> 1 or intact_split <> 0 then
+    raise exception 'Caso 9 falhou pós-restore: total=%, orphan_left=%, intact_split=%', total_a, orphan_left, intact_split;
+  end if;
+end $$;
+
 rollback;

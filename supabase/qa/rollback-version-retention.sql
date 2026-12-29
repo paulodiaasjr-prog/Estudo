@@ -1,6 +1,7 @@
 -- Rollback de contingência exclusivamente para S1-C (A-16).
--- Restaura os corpos exatos das 4 funções de histórico de versões da baseline 20261227010549 / 20261227100336.
--- Não altera dados já gravados em estudo_student_state_versions nem os grants de S1-B1/S1-B2.
+-- Restaura apenas as definições SQL normalizadas das 4 funções de histórico da baseline 20261227010549 / 20261227100336.
+-- ATENÇÃO: esta reversão NÃO recupera snapshots já excluídos por execuções anteriores de retenção (depende de backup externo do Bloco S2).
+-- Não altera dados gravados em estudo_student_state_versions nem os grants de S1-B1/S1-B2; a verificação de MD5 não substitui auditoria de ACL.
 begin;
 set local lock_timeout = '5s';
 set local statement_timeout = '30s';

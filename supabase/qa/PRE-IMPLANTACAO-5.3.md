@@ -19,7 +19,10 @@ Os SQLs candidatos do Bloco S1 permanecem exclusivamente em `supabase/qa/` — *
 - Monitorar erros agregados de gravação, pendências e autenticação sem payloads pessoais.
 
 ## Reversão independente
-Em incompatibilidade, registrar sintomas e interromper novas tentativas. Cada unidade possui rollback independente (ordem reversa completa: `rollback-deprecate-conflict-v1.sql` → `rollback-version-retention.sql` → `rollback-rpc-grants.sql` → `rollback-state-rpc-only.sql`). Atenção: os rollbacks de A-04 e S1-B1 reabrem intencionalmente as lacunas originais e exigem decisão explícita; usar apenas como contingência, sem restaurar banco nem excluir snapshots por causa dessas alterações.
+Em incompatibilidade, registrar sintomas e interromper novas tentativas. Cada unidade possui rollback independente (ordem reversa completa: `rollback-deprecate-conflict-v1.sql` → `rollback-version-retention.sql` → `rollback-rpc-grants.sql` → `rollback-state-rpc-only.sql`). Atenção:
+- Os rollbacks de A-04 e S1-B1 reabrem intencionalmente as lacunas originais e exigem decisão explícita; usar apenas como contingência, sem restaurar banco nem excluir snapshots por causa dessas alterações.
+- **`rollback-version-retention.sql` restaura apenas as definições SQL normalizadas das 4 funções; ele NÃO recupera snapshots anteriormente excluídos pela política de retenção.** A recuperação de dados apagados exige backup externo validado no Bloco S2.
+- A comparação de hashes MD5 em `compare-functions.sql` valida apenas os corpos normalizados (`prosrc`) e **não substitui** a verificação completa de ACLs/grants (`has_function_privilege`, `has_table_privilege`, RLS e Security Advisors).
 
 ## Auth hospedado
 O assessor indicou proteção de senhas comprometidas desativada. Revisar no dashboard autenticado os provedores habilitados, confirmação de e-mail, política de senha, duração de sessão/JWT, URLs Site URL/redirect, SMTP e disponibilidade/custo da proteção. Não mudar configuração ou plano sem autorização. Fluxo local de recuperação já aprovado com Mailpit. O fluxo hospedado exige caixa de QA autorizada e sem uso de conta real de estudante.

@@ -55,16 +55,45 @@ begin
   if v_user_id is null then
     raise exception 'Autenticação obrigatória.' using errcode = '42501';
   end if;
+  -- Política coerente por grupo conflict_id:
+  -- 1) Um grupo é ativo enquanto max(created_at) >= now() - 30 dias (conservador; não divide pares em TTL misto).
+  -- 2) Limite p_limit (1..60) seleciona apenas grupos inteiros com cum_rows <= v_limit (0 <= linhas <= v_limit, 0 pares divididos).
+  --    Para p_limit = 1 quando o grupo mais recente é um par (2 linhas), retorna 0 linhas em vez de devolver metade do par.
+  -- 3) Snapshots legados já órfãos (1 linha) permanecem visíveis como grupo de tamanho 1 até expirar ou sair pelo teto de 60.
   return query
+    with active_groups as (
+      select
+        vg.conflict_id,
+        max(vg.created_at) as group_created_at,
+        max(vg.revision) as group_max_revision,
+        count(*)::integer as group_size
+      from public.estudo_student_state_versions vg
+      where vg.user_id = v_user_id
+      group by vg.conflict_id
+      having max(vg.created_at) >= now() - interval '30 days'
+    ),
+    ranked_groups as (
+      select
+        ag.conflict_id,
+        ag.group_created_at,
+        ag.group_max_revision,
+        sum(ag.group_size) over (order by ag.group_created_at desc, ag.group_max_revision desc, ag.conflict_id desc) as cum_rows
+      from active_groups ag
+    ),
+    selected_groups as (
+      select rg.conflict_id, rg.group_created_at, rg.group_max_revision
+      from ranked_groups rg
+      where rg.cum_rows <= v_limit
+    )
     select v.id, v.conflict_id, v.source, v.revision, v.data, v.created_at
     from public.estudo_student_state_versions v
+    join selected_groups sg on sg.conflict_id = v.conflict_id
     where v.user_id = v_user_id
-      and v.created_at >= now() - interval '30 days'
-    order by v.created_at desc,
+    order by sg.group_created_at desc,
+             sg.group_max_revision desc,
              v.conflict_id desc,
              case v.source when 'cloud' then 1 when 'device' then 2 else 3 end,
-             v.id desc
-    limit v_limit;
+             v.id desc;
 end;
 $$;
 
@@ -125,14 +154,7 @@ begin
     v_new_revision := v_current_revision;
   end if;
 
-  with expired_groups as (
-    select vg.conflict_id
-    from public.estudo_student_state_versions vg
-    where vg.user_id = v_user_id
-    group by vg.conflict_id
-    having max(vg.created_at) < now() - interval '30 days'
-  ),
-  active_groups as (
+  with active_groups as (
     select
       vg.conflict_id,
       max(vg.created_at) as group_created_at,
@@ -140,9 +162,8 @@ begin
       count(*)::integer as group_size
     from public.estudo_student_state_versions vg
     where vg.user_id = v_user_id
-      and vg.created_at >= now() - interval '30 days'
-      and vg.conflict_id not in (select eg.conflict_id from expired_groups eg)
     group by vg.conflict_id
+    having max(vg.created_at) >= now() - interval '30 days'
   ),
   ranked_groups as (
     select
@@ -158,9 +179,10 @@ begin
   )
   delete from public.estudo_student_state_versions v
   where v.user_id = v_user_id
-    and (
-      v.created_at < now() - interval '30 days'
-      or v.conflict_id not in (select ret.conflict_id from retained_groups ret)
+    and not exists (
+      select 1
+      from retained_groups ret
+      where ret.conflict_id = v.conflict_id
     );
 
   return query select true, false, v_new_revision, v_current_data, v_conflict_id;
@@ -240,14 +262,7 @@ begin
     returning s.revision into v_new_revision;
   end if;
 
-  with expired_groups as (
-    select vg.conflict_id
-    from public.estudo_student_state_versions vg
-    where vg.user_id = v_user_id
-    group by vg.conflict_id
-    having max(vg.created_at) < now() - interval '30 days'
-  ),
-  active_groups as (
+  with active_groups as (
     select
       vg.conflict_id,
       max(vg.created_at) as group_created_at,
@@ -255,9 +270,8 @@ begin
       count(*)::integer as group_size
     from public.estudo_student_state_versions vg
     where vg.user_id = v_user_id
-      and vg.created_at >= now() - interval '30 days'
-      and vg.conflict_id not in (select eg.conflict_id from expired_groups eg)
     group by vg.conflict_id
+    having max(vg.created_at) >= now() - interval '30 days'
   ),
   ranked_groups as (
     select
@@ -273,9 +287,10 @@ begin
   )
   delete from public.estudo_student_state_versions v
   where v.user_id = v_user_id
-    and (
-      v.created_at < now() - interval '30 days'
-      or v.conflict_id not in (select ret.conflict_id from retained_groups ret)
+    and not exists (
+      select 1
+      from retained_groups ret
+      where ret.conflict_id = v.conflict_id
     );
 
   return query select true, false, v_new_revision, v_final_data, v_conflict_id;
@@ -311,10 +326,19 @@ begin
     return;
   end if;
 
+  -- Coerência de TTL por grupo: aceita restauração enquanto qualquer snapshot do mesmo conflict_id
+  -- estiver dentro da janela de 30 dias (equivalente a max(created_at) >= now() - 30 days).
   select v.data into v_version_data
   from public.estudo_student_state_versions v
-  where v.id = p_version_id and v.user_id = v_user_id
-    and v.created_at >= now() - interval '30 days';
+  where v.id = p_version_id
+    and v.user_id = v_user_id
+    and exists (
+      select 1
+      from public.estudo_student_state_versions vg
+      where vg.user_id = v_user_id
+        and vg.conflict_id = v.conflict_id
+        and vg.created_at >= now() - interval '30 days'
+    );
   if not found then
     raise exception 'A versão selecionada não existe ou expirou.' using errcode = 'P0002';
   end if;
@@ -326,14 +350,7 @@ begin
   where s.user_id = v_user_id
   returning s.revision, s.data into v_new_revision, v_current_data;
 
-  with expired_groups as (
-    select vg.conflict_id
-    from public.estudo_student_state_versions vg
-    where vg.user_id = v_user_id
-    group by vg.conflict_id
-    having max(vg.created_at) < now() - interval '30 days'
-  ),
-  active_groups as (
+  with active_groups as (
     select
       vg.conflict_id,
       max(vg.created_at) as group_created_at,
@@ -341,9 +358,8 @@ begin
       count(*)::integer as group_size
     from public.estudo_student_state_versions vg
     where vg.user_id = v_user_id
-      and vg.created_at >= now() - interval '30 days'
-      and vg.conflict_id not in (select eg.conflict_id from expired_groups eg)
     group by vg.conflict_id
+    having max(vg.created_at) >= now() - interval '30 days'
   ),
   ranked_groups as (
     select
@@ -359,9 +375,10 @@ begin
   )
   delete from public.estudo_student_state_versions v
   where v.user_id = v_user_id
-    and (
-      v.created_at < now() - interval '30 days'
-      or v.conflict_id not in (select ret.conflict_id from retained_groups ret)
+    and not exists (
+      select 1
+      from retained_groups ret
+      where ret.conflict_id = v.conflict_id
     );
 
   return query select true, false, v_new_revision, v_current_data;
