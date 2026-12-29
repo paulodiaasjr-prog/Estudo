@@ -23,6 +23,7 @@ WORK_DIR="$(mktemp -d)"
 chmod 700 "$WORK_DIR"
 trap 'rm -rf "$WORK_DIR" 2>/dev/null || true' EXIT INT TERM
 
+CHECK_COUNT=0
 expect_fail() {
   local label="$1"
   shift
@@ -30,7 +31,8 @@ expect_fail() {
     echo "FALHA [negative-test]: deveria ter falhado -> $label" >&2
     exit 1
   fi
-  echo "PASS [negative-test]: falhou de forma segura -> $label"
+  CHECK_COUNT=$((CHECK_COUNT + 1))
+  echo "PASS [negative-test #$CHECK_COUNT]: falhou de forma segura -> $label"
 }
 
 # 0) Stubs psql/pg_dump garantindo ZERO chamadas ao banco sob URI inválida/remota/PGHOSTADDR contaminado
@@ -74,7 +76,7 @@ expect_fail "stub export recusa URI inválida com PGHOSTADDR contaminado" env \
 mkdir -p "$WORK_DIR/disk-tmp"
 if [[ "$(stat -f -c %T "$WORK_DIR/disk-tmp" 2>/dev/null || echo unknown)" != "tmpfs" ]]; then
   expect_fail "exportação bloqueia staging em disco não-tmpfs sem opt-in" env \
-    PATH="$WORK_DIR/stubs:$PATH" \
+    PATH="$WORK_DIR/stubbin:$PATH" \
     ESTUDO_BACKUP_DB_URL="$POPULATED_LOCAL_DB_URL" \
     ESTUDO_BACKUP_AGE_RECIPIENT="$VALID_RECIPIENT" \
     ESTUDO_BACKUP_OUT_DIR="$WORK_DIR/out-stub" \
@@ -82,22 +84,31 @@ if [[ "$(stat -f -c %T "$WORK_DIR/disk-tmp" 2>/dev/null || echo unknown)" != "tm
     "$SCRIPT_DIR/backup-export.sh"
 fi
 
-# 0f) Arquivo de credencial com permissão permissiva (0644) falha fechado (0 chamadas ao banco!)
+# 0f) Arquivo de credencial de exportação com permissão permissiva (0644) falha fechado (0 chamadas ao banco!)
 printf '%s\n' "$POPULATED_LOCAL_DB_URL" > "$WORK_DIR/loose-url.txt"
 chmod 644 "$WORK_DIR/loose-url.txt"
 expect_fail "exportação bloqueia DB_URL_FILE com permissão 0644" env \
-  PATH="$WORK_DIR/stubs:$PATH" \
+  PATH="$WORK_DIR/stubbin:$PATH" \
   ESTUDO_BACKUP_DB_URL_FILE="$WORK_DIR/loose-url.txt" \
   ESTUDO_BACKUP_AGE_RECIPIENT="$VALID_RECIPIENT" \
   ESTUDO_BACKUP_OUT_DIR="$WORK_DIR/out-stub" \
   "$SCRIPT_DIR/backup-export.sh"
+
+# 0g) Arquivo de credencial de restauração com permissão permissiva (0644) falha fechado (0 chamadas ao banco!)
+expect_fail "restauração bloqueia RESTORE_DB_URL_FILE com permissão 0644" env \
+  PATH="$WORK_DIR/stubbin:$PATH" \
+  ESTUDO_RESTORE_DB_URL_FILE="$WORK_DIR/loose-url.txt" \
+  ESTUDO_BACKUP_AGE_IDENTITY_FILE="$VALID_KEY" \
+  ESTUDO_RESTORE_CONFIRM_DISPOSABLE="YES_DISPOSABLE_ONLY" \
+  ESTUDO_RESTORE_EXPECTED_SENTINEL="sentinel-12345678" \
+  "$SCRIPT_DIR/backup-restore-disposable.sh" "$BACKUP_FILE"
 
 [[ ! -f "$WORK_DIR/stub-db-calls.log" ]] || {
   echo "FALHA [negative-test]: psql/pg_dump foi chamado indevidamente com destino inválido:" >&2
   cat "$WORK_DIR/stub-db-calls.log" >&2
   exit 1
 }
-echo "PASS [negative-test]: ZERO chamadas ao banco com stubs para URI remota, hostaddr=, PGHOSTADDR, disco não-tmpfs e DB_URL_FILE 0644."
+echo "PASS [negative-test]: ZERO chamadas ao banco com stubs para URI remota, hostaddr=, PGHOSTADDR, disco não-tmpfs e DB_URL_FILE/RESTORE_DB_URL_FILE 0644."
 
 # 1) Corrupção de 1 byte no ciphertext
 cp "$BACKUP_FILE" "$WORK_DIR/corrupt.tar.gz.age"
@@ -170,7 +181,8 @@ wait "$EXP_PID" 2>/dev/null || true
 [[ "$(sha256sum "$BACKUP_FILE" | awk '{print $1}')" == "$BEFORE_SHA" ]] || exit 1
 [[ "$(cat "$OUT_DIR/LATEST.txt")" == "$BEFORE_LATEST" ]] || exit 1
 [[ "$(find "$OUT_DIR" -maxdepth 1 -name '.tmp-*' | wc -l | tr -d '[:space:]')" == "0" ]] || exit 1
-echo "PASS [negative-test]: interrupção SIGTERM limpa staging e preserva último backup válido."
+CHECK_COUNT=$((CHECK_COUNT + 1))
+echo "PASS [negative-test #$CHECK_COUNT]: interrupção SIGTERM limpa staging e preserva último backup válido."
 
 # 5c) Duas exportações rápidas consecutivas (mesmo label) geram nomes distintos sem colisão
 mkdir -p "$WORK_DIR/col-out"
@@ -180,7 +192,8 @@ ESTUDO_BACKUP_DB_URL="$POPULATED_LOCAL_DB_URL" ESTUDO_BACKUP_AGE_RECIPIENT="$VAL
   ESTUDO_BACKUP_OUT_DIR="$WORK_DIR/col-out" ESTUDO_BACKUP_LABEL="same" "$SCRIPT_DIR/backup-export.sh" >/dev/null
 COL_COUNT="$(find "$WORK_DIR/col-out" -maxdepth 1 -name '*.tar.gz.age' | wc -l | tr -d '[:space:]')"
 [[ "$COL_COUNT" == "2" ]] || { echo "FALHA: colisão de nome entre exportações consecutivas ($COL_COUNT)" >&2; exit 1; }
-echo "PASS [negative-test]: duas exportações consecutivas geraram arquivos distintos sem colisão."
+CHECK_COUNT=$((CHECK_COUNT + 1))
+echo "PASS [negative-test #$CHECK_COUNT]: duas exportações consecutivas geraram arquivos distintos sem colisão."
 
 # 6-9) Travas de destino na restauração (sem confirmação, sem sentinela, instância povoada mesmo com sentinela)
 expect_fail "restauração bloqueia ausência de confirmação explícita" env \
@@ -214,4 +227,4 @@ expect_fail "restauração bloqueia instância local já povoada mesmo com senti
   "$SCRIPT_DIR/backup-restore-disposable.sh" "$BACKUP_FILE"
 psql -X -q -v ON_ERROR_STOP=1 -c "drop schema if exists _estudo_disposable_restore_target cascade;" >/dev/null
 
-echo "PASS [test-backup-scripts]: todos os 14 cenários negativos, stubs PGHOSTADDR, colisões e travas aprovados."
+echo "PASS [test-backup-scripts]: todos os ${CHECK_COUNT} cenários negativos/resiliência (stubs 0-chamadas PGHOSTADDR/tmpfs/0644, corrupção, interrupção, colisões e travas) aprovados."

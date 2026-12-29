@@ -876,3 +876,219 @@ test('S2c-C19: rejeição 42501 em RPC legada (enforcement S2) pausa retentativa
   assert.ok(t.log.toasts.some((m) => /atualiz|recarreg/i.test(m)), 'Toast deve orientar recarregar a página preservando progresso');
 });
 
+test('S2c-C20: fetchRemoteStateWithGeneration falha fechado para cardinalidade, data/revisão inválidos e combinações incoerentes de has_state/data/revision/updated_at', async () => {
+  const validTs = '2026-12-29T12:00:00.000Z';
+  const validRow = { has_state: true, data: { history: [] }, revision: 7, updated_at: validTs, recovery_generation: G1 };
+  const invalidPayloads = [
+    ['has_state:true com data:null e rev 7 (defeito 1)', [{ has_state: true, data: null, revision: 7, updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:true com revision string lixo (defeito 2)', [{ has_state: true, data: { history: [] }, revision: 'garbage', updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:false com data/revision preenchidos (defeito 3)', [{ has_state: false, data: { history: [1] }, revision: 7, updated_at: null, recovery_generation: G1 }]],
+    ['cardinalidade vazia []', []],
+    ['cardinalidade múltipla (2 linhas)', [validRow, validRow]],
+    ['payload escalar inválido', 'unexpected-string'],
+    ['has_state:true com data array', [{ has_state: true, data: [], revision: 7, updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:true com revision 0', [{ has_state: true, data: {}, revision: 0, updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:true com revision negativa', [{ has_state: true, data: {}, revision: -1, updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:true com revision decimal', [{ has_state: true, data: {}, revision: 2.5, updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:true com revision fora de safe integer', [{ has_state: true, data: {}, revision: '9007199254740993', updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:true com updated_at null', [{ has_state: true, data: {}, revision: 7, updated_at: null, recovery_generation: G1 }]],
+    ['has_state:true com updated_at inválido', [{ has_state: true, data: {}, revision: 7, updated_at: 'not-a-timestamp', recovery_generation: G1 }]],
+    ['has_state:false com revision > 0 e data null', [{ has_state: false, data: null, revision: 7, updated_at: null, recovery_generation: G1 }]],
+    ['has_state:false com updated_at preenchido', [{ has_state: false, data: null, revision: 0, updated_at: validTs, recovery_generation: G1 }]],
+    ['has_state:false com data objeto vazio', [{ has_state: false, data: {}, revision: 0, updated_at: null, recovery_generation: G1 }]],
+    ['has_state:false com revision lixo', [{ has_state: false, data: null, revision: 'garbage', updated_at: null, recovery_generation: G1 }]]
+  ];
+
+  for (const [label, rpcData] of invalidPayloads) {
+    let legacyCalls = 0;
+    const t = setupFullS2c({
+      knownS2Support: true,
+      stateRecoveryGeneration: G1,
+      fromHandler: async () => { legacyCalls++; return { data: null, error: null }; },
+      rpcHandler: async (name) => {
+        if (name === 'get_estudo_state_snapshot') return { data: rpcData, error: null };
+        throw new Error('RPC inesperada: ' + name);
+      }
+    });
+    await assert.rejects(
+      () => t.c.fetchRemoteStateWithGeneration('student-a', 1, { knownRecoveryGeneration: G1 }),
+      /incoerente|inválid/i,
+      'Deveria rejeitar fail-closed: ' + label
+    );
+    assert.equal(legacyCalls, 0, 'Não pode cair para SELECT pré-S2 em: ' + label);
+    assert.equal(t.c.knownS2Support, true, 'knownS2Support não pode sofrer downgrade em: ' + label);
+  }
+
+  // Controle positivo: estados históricos válidos (incl. {} mínimo, bigint em string e has_state:false coerente) continuam aceitos
+  const validPayloads = [
+    [{ has_state: true, data: {}, revision: 1, updated_at: validTs, recovery_generation: G1 }, 1, {}],
+    [{ has_state: true, data: { history: [] }, revision: '7', updated_at: '2026-12-29T12:00:00+00:00', recovery_generation: G1 }, 7, { history: [] }],
+    [{ has_state: false, data: null, revision: 0, updated_at: null, recovery_generation: G1 }, null, null]
+  ];
+  for (const [row, expectedRev, expectedData] of validPayloads) {
+    const t = setupFullS2c({
+      rpcHandler: async (name) => {
+        if (name === 'get_estudo_state_snapshot') return { data: [row], error: null };
+        throw new Error('RPC inesperada: ' + name);
+      }
+    });
+    const res = await t.c.fetchRemoteStateWithGeneration('student-a', 1);
+    assert.equal(res.s2Supported, true);
+    assert.equal(res.recoveryGeneration, G1);
+    assert.equal(t.c.knownS2Support, true);
+    if (expectedRev === null) {
+      assert.equal(res.remote, null);
+    } else {
+      assert.equal(res.remote.revision, expectedRev);
+      assert.deepEqual(res.remote.data, expectedData);
+    }
+  }
+});
+
+test('S2c-C21: cache limpo P7/P9 não é sobrescrito por resposta inválida mesmo com revisão remota maior (rev 7 > rev 5, mesma G1) e recupera após resposta válida', async () => {
+  const localP9 = p9MixedState();
+  const validRev7 = {
+    ...p9MixedState(),
+    updatedAt: 999,
+    studyEvents: [...localP9.studyEvents, { id: 'ev-valid-rev7', title: 'Valido Rev 7', date: '2026-12-29', type: 'goal', completed: false, notes: '' }]
+  };
+  let callIndex = 0;
+  let legacyCalls = 0;
+  const responses = [
+    // 1) Defeito crítico: revisão remota MAIOR (7 > 5) na mesma geração G1, mas data: null -> jamais pode aplicar {} sobre cache limpo!
+    [{ has_state: true, data: null, revision: 7, updated_at: '2026-12-29T12:05:00Z', recovery_generation: G1 }],
+    // 2) has_state:false incoerente com dados e revisão 7 -> jamais pode interpretar como remote:null!
+    [{ has_state: false, data: { history: [1] }, revision: 7, updated_at: null, recovery_generation: G1 }],
+    // 3) Resposta válida na rev 7 -> recupera normalmente
+    [{ has_state: true, data: validRev7, revision: 7, updated_at: '2026-12-29T12:06:00Z', recovery_generation: G1 }]
+  ];
+
+  const t = setupFullS2c({
+    cached: {
+      __estudoCache: true,
+      pending: false,
+      revision: 5,
+      recoveryGeneration: G1,
+      syncedDigest: syncCore.computeStudentSnapshotDigest(localP9),
+      data: localP9
+    },
+    knownS2Support: true,
+    stateRecoveryGeneration: G1,
+    fromHandler: async () => { legacyCalls++; return { data: null, error: null }; },
+    rpcHandler: async (name) => {
+      if (name === 'get_estudo_state_snapshot') {
+        const next = responses[callIndex++];
+        return { data: next, error: null };
+      }
+      throw new Error('RPC de escrita/merge proibida sob resposta inválida: ' + name);
+    }
+  });
+
+  // Tentativa 1 (has_state:true, data:null, rev 7)
+  const ok1 = await t.c.loadFromCloud();
+  await flushMicrotasks();
+  assert.equal(ok1, false, 'Resposta inválida com rev 7 > rev 5 deve falhar fechado');
+  assert.equal(legacyCalls, 0, 'Sem downgrade para SELECT pré-S2');
+  assert.equal(t.c.knownS2Support, true, 'Suporte S2 conhecido preservado');
+  assert.equal(t.c.stateRevision, 5, 'Revisão local preservada');
+  assert.deepEqual(t.c.db.activeExam, localP9.activeExam, 'Sessão mista P7/P9 (banca, notas, transições) preservada em memória');
+  assert.deepEqual(t.getCache().data.activeExam, localP9.activeExam, 'Cache limpo P7/P9 intacto no armazenamento');
+  assert.equal(t.log.rpcs.filter((r) => /save_estudo_state|resolve_estudo_sync_conflict/.test(r.name)).length, 0);
+
+  // Tentativa 2 (has_state:false, data:{history:[1]}, rev 7)
+  const ok2 = await t.c.loadFromCloud();
+  await flushMicrotasks();
+  assert.equal(ok2, false, 'Resposta incoerente has_state:false deve falhar fechado');
+  assert.equal(legacyCalls, 0);
+  assert.equal(t.c.knownS2Support, true);
+  assert.deepEqual(t.c.db.activeExam, localP9.activeExam, 'Metadados P7/P9 continuam preservados');
+  assert.equal(t.log.rpcs.filter((r) => /save_estudo_state|resolve_estudo_sync_conflict/.test(r.name)).length, 0);
+
+  // Tentativa 3 (resposta válida na rev 7) -> recupera e sincroniza
+  const ok3 = await t.c.loadFromCloud();
+  await flushMicrotasks();
+  assert.equal(ok3, true, 'Deve recuperar assim que o servidor responder com snapshot válido');
+  assert.equal(t.c.cloudReady, true);
+  assert.equal(t.c.stateRevision, 7);
+  assert.equal(t.c.stateRecoveryGeneration, G1);
+  assert.ok(t.c.db.studyEvents.some((e) => e.id === 'ev-valid-rev7'));
+  assert.equal(t.c.db.activeExam.questions[0].banca, 'FGV');
+  assert.equal(legacyCalls, 0);
+});
+
+test('S2c-C22: cache pendente P7/P9 é preservado sem push/auto-merge/downgrade sob respostas inválidas e retoma push seguro após resposta válida', async () => {
+  const baseP9 = p9MixedState();
+  const pendingP9 = {
+    ...p9MixedState(),
+    updatedAt: 850,
+    studyEvents: [...baseP9.studyEvents, { id: 'ev-pending-local', title: 'Pendente P9', date: '2026-12-29', type: 'goal', completed: false, notes: '' }]
+  };
+  let snapshotCall = 0;
+  let legacyCalls = 0;
+  const snapshots = [
+    // 1) revision lixo -> falha fechada
+    [{ has_state: true, data: { history: [] }, revision: 'garbage', updated_at: '2026-12-29T12:00:00Z', recovery_generation: G1 }],
+    // 2) cardinalidade 2 -> falha fechada
+    [
+      { has_state: true, data: baseP9, revision: 5, updated_at: '2026-12-29T12:00:00Z', recovery_generation: G1 },
+      { has_state: true, data: baseP9, revision: 6, updated_at: '2026-12-29T12:01:00Z', recovery_generation: G1 }
+    ],
+    // 3) resposta válida na rev 5 (mesma base/geração G1) -> permite push controlado para rev 6
+    [{ has_state: true, data: baseP9, revision: 5, updated_at: '2026-12-29T12:02:00Z', recovery_generation: G1 }]
+  ];
+
+  const t = setupFullS2c({
+    cached: {
+      __estudoCache: true,
+      pending: true,
+      revision: 5,
+      recoveryGeneration: G1,
+      syncedDigest: null,
+      data: pendingP9
+    },
+    knownS2Support: true,
+    stateRecoveryGeneration: G1,
+    fromHandler: async () => { legacyCalls++; return { data: null, error: null }; },
+    rpcHandler: async (name, args) => {
+      if (name === 'get_estudo_state_snapshot') {
+        return { data: snapshots[snapshotCall++], error: null };
+      }
+      if (name === 'save_estudo_state_v2') {
+        assert.equal(args.p_expected_revision, 5);
+        assert.equal(args.p_expected_recovery_generation, G1);
+        return { data: [{ ok: true, stale: false, revision: 6, recovery_generation: G1 }], error: null };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    }
+  });
+  const canonicalBaseDigest = t.c.computeStateDigest(baseP9);
+  t.getCache().syncedDigest = canonicalBaseDigest;
+  t.c.syncedSnapshotDigest = canonicalBaseDigest;
+
+  // Tentativas 1 e 2: respostas inválidas preservam pendência e bloqueiam push/merge/downgrade
+  assert.equal(await t.c.loadFromCloud(), false);
+  await flushMicrotasks();
+  assert.equal(await t.c.loadFromCloud(), false);
+  await flushMicrotasks();
+
+  assert.equal(legacyCalls, 0, 'Sem fallback para SELECT pré-S2');
+  assert.equal(t.c.knownS2Support, true, 'Suporte S2 conhecido mantido');
+  assert.equal(t.c.hasPendingCloudSync, true, 'Pendência preservada');
+  assert.equal(t.getCache().pending, true, 'Cache pendente preservado');
+  assert.deepEqual(t.c.db.activeExam, pendingP9.activeExam, 'Sessão mista P7/P9 preservada');
+  assert.ok(t.c.db.studyEvents.some((e) => e.id === 'ev-pending-local'), 'Edição pendente preservada');
+  assert.equal(t.log.rpcs.filter((r) => /save_estudo_state|resolve_estudo_sync_conflict/.test(r.name)).length, 0,
+    'Nenhum push ou auto-merge disparado sob respostas inválidas');
+
+  // Tentativa 3: resposta válida na rev 5 -> retoma sincronização segura para rev 6
+  assert.equal(await t.c.loadFromCloud(), true);
+  await flushMicrotasks();
+  assert.equal(t.c.stateRevision, 6);
+  assert.equal(t.c.hasPendingCloudSync, false);
+  assert.equal(t.c.cloudReady, true);
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'save_estudo_state_v2').length, 1);
+  assert.equal(t.c.db.activeExam.questions[0].banca, 'FGV');
+  assert.equal(t.c.db.activeExam.notes[0], baseP9.activeExam.notes[0]);
+  assert.equal(legacyCalls, 0);
+});
+

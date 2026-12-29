@@ -4054,19 +4054,47 @@
           }
           throw rpcErr;
         }
-        const row = Array.isArray(data) ? data[0] : data;
-        const gen = row && typeof row.recovery_generation === 'string' ? row.recovery_generation.trim() : '';
-        if (!row || typeof row.has_state !== 'boolean' || !UUID_RE.test(gen)) {
+        let row = null;
+        if (Array.isArray(data)) {
+          if (data.length !== 1) {
+            throw new Error('Resposta incoerente da consulta atômica de estado e geração de recuperação (cardinalidade inesperada).');
+          }
+          row = data[0];
+        } else if (data !== null && typeof data === 'object') {
+          row = data;
+        }
+        const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+        const parseStrictNonNegInt = (v) => {
+          if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? v : null;
+          if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+            const n = Number(v.trim());
+            return Number.isSafeInteger(n) && n >= 0 ? n : null;
+          }
+          return null;
+        };
+        const isValidTimestamp = (v) => typeof v === 'string' && v.trim().length > 0 && Number.isFinite(Date.parse(v));
+        const gen = isPlainObj(row) && typeof row.recovery_generation === 'string' ? row.recovery_generation.trim() : '';
+        if (!isPlainObj(row) || typeof row.has_state !== 'boolean' || !UUID_RE.test(gen)) {
           throw new Error('Resposta incoerente da consulta atômica de estado e geração de recuperação.');
         }
-        if (typeof knownS2Support !== 'undefined') knownS2Support = true;
-        const remote = row.has_state
-          ? {
-            data: row.data && typeof row.data === 'object' && !Array.isArray(row.data) ? row.data : {},
-            revision: Number(row.revision) || 0,
-            updated_at: row.updated_at || null
+        const parsedRevision = parseStrictNonNegInt(row.revision);
+        let remote = null;
+        if (row.has_state) {
+          if (!isPlainObj(row.data) || parsedRevision === null || parsedRevision < 1 || !isValidTimestamp(row.updated_at)) {
+            throw new Error('Resposta incoerente da consulta atômica de estado e geração de recuperação (estado/revisão/data inválidos).');
           }
-          : null;
+          remote = {
+            data: row.data,
+            revision: parsedRevision,
+            updated_at: row.updated_at
+          };
+        } else {
+          if (row.data != null || parsedRevision !== 0 || row.updated_at != null) {
+            throw new Error('Resposta incoerente da consulta atômica de estado e geração de recuperação (has_state=false incompatível).');
+          }
+          remote = null;
+        }
+        if (typeof knownS2Support !== 'undefined') knownS2Support = true;
         return { s2Supported: true, recoveryGeneration: gen, remote };
       }
       if (requireS2) {

@@ -199,7 +199,7 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Executar suíte Node (incluindo regressões S2/S2b)
         run: npm test
-      - name: "Instância 1 (Pós-S1+S2) — semear, exportar sob escritas concorrentes e testar 14 cenários negativos"
+      - name: "Instância 1 (Pós-S1+S2c) — semear, exportar sob escritas concorrentes e testar 16 cenários negativos/resiliência"
         shell: bash
         run: |
           set -euo pipefail
@@ -275,11 +275,13 @@ jobs:
           # Avança Estudante A na Instância 1 para rev 5 (simula progresso pós-backup / RPO > 0)
           node supabase/qa/backup/run-backup-restore-e2e.cjs advance
 
-          # 14 testes negativos: fail-closed stubs (0 chamadas ao banco), PGHOSTADDR, ?hostaddr=, colisões de nome, corrupção, chave errada
-          ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
+          # 16 testes negativos/resiliência: fail-closed stubs (0 chamadas ao banco), PGHOSTADDR, ?hostaddr=, disco não-tmpfs, DB_URL_FILE/RESTORE_DB_URL_FILE 0644, colisões de nome, corrupção, chave errada e travas
+          NEG_OUT="$(ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
           ESTUDO_BACKUP_AGE_RECIPIENT="$PUB_KEY" \
           ESTUDO_POPULATED_LOCAL_DB_URL="$DB_URL" \
-            bash supabase/qa/backup/test-backup-scripts.sh "$BACKUP_PATH"
+            bash supabase/qa/backup/test-backup-scripts.sh "$BACKUP_PATH")"
+          echo "$NEG_OUT"
+          echo "::notice::$(printf '%s\n' "$NEG_OUT" | tail -n 1)"
 
           cd "$RUNNER_TEMP/estudo-s2-src"
           supabase stop --no-backup

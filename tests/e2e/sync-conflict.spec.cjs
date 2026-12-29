@@ -3278,21 +3278,28 @@ if (s2Active) {
       await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
       await synced(a);
 
-      // Fase B: falha/resposta vazia de get_estudo_state_snapshot após S2 conhecido -> falha fechada (ZERO fallback GET estudo_student_states!)
+      // Fase B: resposta inválida (has_state:true, data:null, rev 99 > rev 3 na mesma geração serverGen) -> falha fechada sem sobrescrever cache limpo P7/P9 e ZERO fallback GET estudo_student_states!
       let legacyFallbackCalls = 0;
       const trackLegacy = (req) => {
         if (new URL(req.url()).pathname === '/rest/v1/estudo_student_states') legacyFallbackCalls++;
       };
       a.on('request', trackLegacy);
       await a.route(STATE_ROUTE_GLOB, async (route) => {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([{ has_state: true, data: null, revision: 99, updated_at: '2026-12-29T12:00:00.000Z', recovery_generation: serverGen }])
+        });
       });
       await a.reload();
       await expect(a.locator('.app-shell')).toBeVisible({ timeout: 45000 });
       await expect(a.locator('#syncStatus')).toContainText(/Offline/i, { timeout: 20000 });
       check(legacyFallbackCalls === 0, 'Resposta incoerente de get_estudo_state_snapshot fez fallback indevido para estudo_student_states!');
       const afterFailClosed = await cacheFor(a, userCase.id);
-      check(afterFailClosed.data.activeExam?.notes?.[0] === 'Nota P9 S2c preservada', 'Falha fechada perdeu dados P7/P9');
+      check(afterFailClosed.revision === 3 &&
+        afterFailClosed.data.activeExam?.questions?.[0]?.banca === 'FGV' &&
+        afterFailClosed.data.activeExam?.notes?.[0] === 'Nota P9 S2c preservada',
+        'Falha fechada sob data:null rev 99 sobrescreveu ou perdeu dados P7/P9');
       await a.unroute(STATE_ROUTE_GLOB);
       a.off('request', trackLegacy);
       await a.evaluate(() => window.dispatchEvent(new Event('online')));
