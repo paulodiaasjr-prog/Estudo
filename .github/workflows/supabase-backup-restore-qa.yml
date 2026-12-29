@@ -167,7 +167,7 @@ jobs:
           sleep 2
 
           # Sobe frontend local apontado para a Instância 2 restaurada e executa verificação integral + Playwright
-          node -e 'require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.ANON_KEY})+";\n")'
+          ANON_KEY="$ANON_KEY" node -e 'if(!process.env.ANON_KEY) process.exit(1); require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.ANON_KEY})+";\n")'
           python3 -m http.server 4173 --bind 127.0.0.1 --directory public >/dev/null 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT

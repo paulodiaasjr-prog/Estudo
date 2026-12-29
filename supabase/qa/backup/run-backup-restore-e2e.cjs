@@ -280,7 +280,7 @@ async function runVerify() {
     await pageA.locator('#authSubmit').click();
 
     // Deve abrir modal de conflito manual (NÃO sobrescrever silenciosamente rev 5 com rev 3)
-    await pageA.locator('#syncConflictModal.show').waitFor({ timeout: 45000 });
+    await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 45000 });
     const descA = await pageA.locator('#syncConflictDescription').textContent();
     check(/mais recente|backup|restaura/i.test(descA || ''), 'Descrição de rollback ausente no modal: ' + descA);
     const cacheBeforeChoiceA = await pageA.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
@@ -288,7 +288,7 @@ async function runVerify() {
 
     // Estudante escolhe manter a versão deste dispositivo -> servidor converge na rev 4 com todos os 5 eventos
     await pageA.locator('#btnKeepLocalVersion').click();
-    await pageA.locator('#syncConflictModal.show').waitFor({ state: 'hidden', timeout: 30000 });
+    await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
     await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
 
     const afterA = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
@@ -323,9 +323,9 @@ async function runVerify() {
     // Reconexão online: consulta rev 4 restaurada vs rev 6 pendente -> exige escolha manual, sem auto-merge destrutivo
     blockStateGet = false;
     await pageA.evaluate(() => window.dispatchEvent(new Event('online')));
-    await pageA.locator('#syncConflictModal.show').waitFor({ timeout: 30000 });
+    await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 30000 });
     await pageA.locator('#btnKeepLocalVersion').click();
-    await pageA.locator('#syncConflictModal.show').waitFor({ state: 'hidden', timeout: 30000 });
+    await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
     await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
 
     const afterB = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
