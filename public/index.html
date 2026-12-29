@@ -2323,6 +2323,37 @@
   #view-results .res-difficulty-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
   @media(max-width:600px) {#view-results .res-difficulty-grid {grid-template-columns:1fr;gap:5px;} #view-results .res-material-card > summary {padding:12px;} #view-results .res-topic-row {grid-template-columns:minmax(0,1fr);} #view-results .res-topic-meta {grid-column:1;}}
 
+  /* P3: compact, native expandable review; scoped to results only. */
+  #res-tab-review .rev-toolbar {display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:12px;}
+  #res-tab-review .rev-filter-group {flex:1 1 260px;max-width:400px;min-width:0;}
+  #res-tab-review .rev-filter-group .select {width:100%;max-width:100%;}
+  #res-tab-review .rev-status {font-size:.82rem;color:var(--text-muted);margin:0 0 10px;overflow-wrap:anywhere;}
+  #res-tab-review .rev-status:focus-visible {outline:2px solid var(--primary);outline-offset:3px;}
+  #res-tab-review .rev-card {border:1px solid var(--border);border-radius:11px;background:var(--surface-2);margin-bottom:10px;min-width:0;overflow-wrap:anywhere;}
+  #res-tab-review .rev-card > summary {display:block;list-style:none;padding:13px 14px;cursor:pointer;border-radius:10px;}
+  #res-tab-review .rev-card > summary::-webkit-details-marker {display:none;}
+  #res-tab-review .rev-card > summary:focus-visible {outline:2px solid var(--primary);outline-offset:2px;}
+  #res-tab-review .rev-head {display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;min-width:0;}
+  #res-tab-review .rev-head .badge {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+  #res-tab-review .rev-source {display:block;margin-top:5px;font-size:.78rem;color:var(--text-muted);line-height:1.5;overflow-wrap:anywhere;}
+  #res-tab-review .rev-preview {display:block;margin:7px 0 4px;font-size:.9rem;line-height:1.55;overflow-wrap:anywhere;}
+  #res-tab-review .rev-card[open] .rev-preview {display:none;}
+  #res-tab-review .rev-foot {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 12px;color:var(--text-muted);font-size:.78rem;}
+  #res-tab-review .rev-toggle {display:inline-flex;align-items:center;gap:7px;color:var(--text);font-weight:650;}
+  #res-tab-review .rev-toggle::before {content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin-top:-4px;}
+  #res-tab-review .rev-card[open] .rev-toggle::before {transform:rotate(225deg);margin-top:3px;}
+  #res-tab-review .rev-card:not([open]) .rev-hide-open,#res-tab-review .rev-card[open] .rev-show-closed {display:none;}
+  #res-tab-review .rev-detail {padding:0 14px 14px;min-width:0;}
+  #res-tab-review .rev-detail .question-text,#res-tab-review .rev-detail .comment-box,#res-tab-review .rev-detail .pegadinha-box {overflow-wrap:anywhere;}
+  #res-tab-review .rev-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:.75rem;}
+  #res-tab-review .rev-fields > div,#res-tab-review .rev-fields .select,#res-tab-review .rev-fields .textarea {min-width:0;max-width:100%;width:100%;}
+  #res-tab-review .rev-fields .rev-note {min-height:84px;font-family:inherit;}
+  #res-tab-review .rev-answer-label {font-size:.82rem;color:var(--text-muted);margin:.45rem 0;}
+  #res-tab-review .rev-pagination {display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;margin-top:14px;}
+  #res-tab-review .rev-pagination .btn {min-height:44px;}
+  #res-tab-review .rev-pagination .btn:disabled {opacity:.55;cursor:default;}
+  @media(max-width:600px) {#res-tab-review .rev-fields {grid-template-columns:minmax(0,1fr);} #res-tab-review .rev-card > summary {padding:12px;} #res-tab-review .rev-detail {padding:0 12px 12px;}}
+
 </style>
 </head>
 <body>
@@ -2678,7 +2709,7 @@
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
           <button class="btn btn-sm" id="btnBackHomeFromRes">← Início</button>
-          <button class="btn btn-soft-primary btn-sm" id="btnOpenRedoModal">Refazer erradas e questões incertas</button>
+          <button class="btn btn-soft-primary btn-sm" id="btnOpenRedoModal">Refazer erradas, incertas e em branco</button>
         </div>
       </div>
 
@@ -2909,10 +2940,10 @@
       <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Escolha quais questões deste simulado entrarão no novo mini-simulado de revisão:</p>
       <div style="display:flex;flex-direction:column;gap:0.55rem;margin-bottom:1rem;">
         <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;">
-          <input type="checkbox" id="redoWrong" checked /> Apenas erradas / não respondidas
+          <input type="checkbox" id="redoWrong" checked /> Erradas / em branco
         </label>
         <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;">
-          <input type="checkbox" id="redoGuess" checked /> Respondidas com Chute ou Dúvida
+          <input type="checkbox" id="redoGuess" checked /> Marcadas com Chute ou Dúvida
         </label>
         <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;">
           <input type="checkbox" id="redoFlagged" /> Marcadas para revisão
@@ -7688,7 +7719,7 @@
         recs.push('Questões em branco: <strong>' + m.unanswered + '</strong>. Considere incluí-las na revisão.');
       }
       if (m.guessCorrect > 0) {
-        recs.push(`Você teve <strong>${m.guessCorrect} acerto(s) por Chute</strong>. Use o botão "Refazer Erradas / Chutes" para validar se realmente domina esses pontos.`);
+        recs.push(`Você teve <strong>${m.guessCorrect} acerto(s) por Chute</strong>. Use o botão de refazer erradas, incertas e em branco para validar se realmente domina esses pontos.`);
       }
       if (m.cirPct !== null && m.byDiff['Cirúrgica'].total >= 3 && m.cirPct < 60) {
         recs.push(`Seu desempenho em questões <strong>Cirúrgicas (${m.cirPct}%)</strong> indica necessidade de leitura atenta aos pares mínimos e exceções literais da norma.`);
@@ -7712,114 +7743,173 @@
       `;
     }
 
-    function renderResReview(rec) {
-      const container = $('res-tab-review');
-      container.innerHTML = `
-        <div style="display:flex;gap:0.6rem;flex-wrap:wrap;margin-bottom:1rem;">
-          <select id="revFilter" class="select" style="max-width:260px;">
-            <option value="all">Todas as questões (${rec.questions.length})</option>
-            <option value="wrong">Apenas Erradas / Em branco</option>
-            <option value="wrong_guess">Erradas + Chutes/Dúvidas</option>
-            <option value="flagged">Marcadas para revisão</option>
-            <option value="Cirúrgica">Apenas Cirúrgicas</option>
-            <option value="Difícil">Apenas Difíceis</option>
-            <option value="Intermediária">Apenas Intermediárias</option>
-          </select>
-        </div>
-        <div id="revList"></div>
-      `;
+    // One selection contract for review, exports and the redo modal. Keep original indexes.
+    function resultQuestionStatus(rec, q, idx) {
+      const answer = rec.answers?.[idx];
+      const answered = LETTERS.includes(answer);
+      const correct = answered && answer === q.gabarito;
+      const certainty = rec.certainty?.[idx];
+      return { answer, answered, correct, uncertain: certainty === 'Chute' || certainty === 'Dúvida',
+        flagged: Boolean(rec.flagged?.[idx]) };
+    }
 
-      const renderList = () => {
-        const f = $('revFilter').value;
-        const items = rec.questions.map((q, idx) => ({ q, idx })).filter(({ q, idx }) => {
-          const ans = rec.answers[idx];
-          const ok = ans === q.gabarito;
-          const cert = rec.certainty[idx];
-          if (f === 'wrong') return !ok;
-          if (f === 'wrong_guess') return !ok || cert === 'Chute' || cert === 'Dúvida';
-          if (f === 'flagged') return Boolean(rec.flagged[idx]);
-          if (['Intermediária', 'Difícil', 'Cirúrgica'].includes(f)) return q.dificuldade === f;
-          return true;
-        });
-
-        $('revList').innerHTML = items.map(({ q, idx }) => {
-          const ans = rec.answers[idx];
-          const ok = ans === q.gabarito;
-          const cert = rec.certainty[idx] || '—';
-          const cause = rec.errorCauses[idx] || '';
-          const note = rec.notes[idx] || '';
-          return `
-            <div class="card" style="background:var(--surface-2);margin-bottom:0.9rem;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.5rem;">
-                <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
-                  <strong>Q${idx + 1}</strong>
-                  <span class="badge ${ok ? 'badge-success' : 'badge-danger'}">${ok ? ' Correta' : ' Errada'}</span>
-                  <span class="badge diff-${q.dificuldade}">${q.dificuldade}</span>
-                  <span class="badge badge-topic">${escapeHtml(q.topico)}</span>
-                  <span class="badge badge-topic">Certeza: ${escapeHtml(cert)}</span>
-                </div>
-                <span style="font-size:0.78rem;color:var(--text-muted);">Tempo: ${formatTime(rec.timePerQ[idx] || 0)}</span>
-              </div>
-              <div class="question-text" style="font-size:0.95rem;margin:0.5rem 0;">${renderParagraphs(q.enunciado)}</div>
-              <div style="display:flex;flex-direction:column;gap:0.35rem;margin-bottom:0.7rem;">
-                ${LETTERS.map((L) => {
-                  let style = 'padding:0.45rem 0.7rem;border-radius:7px;border:1px solid var(--border);background:var(--surface);font-size:0.88rem;';
-                  if (L === q.gabarito) style += 'border-color:var(--success);background:var(--success-soft);font-weight:600;';
-                  else if (L === ans && !ok) style += 'border-color:var(--danger);background:var(--danger-soft);';
-                  return `<div style="${style}"><strong>${L})</strong> ${escapeHtml(q.alternativas[L])} ${L === q.gabarito ? ' ' : ''}${L === ans && !ok ? ' (Sua resposta)' : ''}</div>`;
-                }).join('')}
-              </div>
-              <div class="pegadinha-box" style="margin-top:0.5rem;"><strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv || '—')}</div>
-              <div class="comment-box" style="margin-top:0.5rem;"><strong>Comentário:</strong>${renderParagraphs(q.comentario)}</div>
-              <div class="grid-2" style="margin-top:0.75rem;">
-                ${!ok ? `
-                  <div>
-                    <label class="form-label">Causa do Erro:</label>
-                    <select class="select rev-cause" data-idx="${idx}">
-                      <option value="">-- Selecionar --</option>
-                      ${['Falta de conhecimento', 'Pegadinha FGV', 'Leitura/Atenção', 'Troca de conceito', 'Tempo/Chute'].map((c) => `<option value="${c}" ${cause === c ? 'selected' : ''}>${c}</option>`).join('')}
-                    </select>
-                  </div>
-                ` : '<div></div>'}
-                <div>
-                  <label class="form-label">Anotação Pessoal:</label>
-                  <textarea class="textarea rev-note" data-idx="${idx}" style="min-height:60px;font-family:inherit;" placeholder="Suas anotações...">${escapeHtml(note)}</textarea>
-                </div>
-              </div>
-            </div>
-          `;
-        }).join('') || `<p style="color:var(--text-muted);">Nenhuma questão corresponde ao filtro.</p>`;
-
-        document.querySelectorAll('.rev-cause').forEach((sel) => {
-          sel.addEventListener('change', () => {
-            rec.errorCauses[Number(sel.dataset.idx)] = sel.value;
-            persistDb();
-            renderResCalibration(rec, computeMetrics(rec));
-          });
-        });
-        document.querySelectorAll('.rev-note').forEach((ta) => {
-          ta.addEventListener('input', () => {
-            rec.notes[Number(ta.dataset.idx)] = ta.value;
-            persistDb();
-          });
-        });
-      };
-
-      $('revFilter').addEventListener('change', renderList);
-      renderList();
+    function resultQuestionMatches(rec, q, idx, filter) {
+      const st = resultQuestionStatus(rec, q, idx);
+      if (filter === 'wrong') return !st.correct;
+      if (filter === 'wrong_guess') return !st.correct || st.uncertain;
+      if (filter === 'uncertain') return st.uncertain;
+      if (filter === 'flagged') return st.flagged;
+      if (filter === 'hard_cir') return q.dificuldade === 'Difícil' || q.dificuldade === 'Cirúrgica';
+      if (['Intermediária', 'Difícil', 'Cirúrgica'].includes(filter)) return q.dificuldade === filter;
+      return true;
     }
 
     function filterQuestionsForExport(rec, filterVal) {
-      return rec.questions.map((q, idx) => ({ q, idx })).filter(({ q, idx }) => {
-        const ans = rec.answers[idx];
-        const ok = ans === q.gabarito;
-        const cert = rec.certainty[idx];
-        if (filterVal === 'wrong') return !ok;
-        if (filterVal === 'wrong_guess') return !ok || cert === 'Chute' || cert === 'Dúvida';
-        if (filterVal === 'flagged') return Boolean(rec.flagged[idx]);
-        if (filterVal === 'hard_cir') return q.dificuldade === 'Difícil' || q.dificuldade === 'Cirúrgica';
-        return true;
-      });
+      return rec.questions.map((q, idx) => ({ q, idx })).filter(({ q, idx }) => resultQuestionMatches(rec, q, idx, filterVal));
+    }
+
+    function resultReviewPage(items, requestedPage, pageSize = 10) {
+      const pages = Math.max(1, Math.ceil(items.length / pageSize));
+      const page = Math.min(pages, Math.max(1, Math.floor(requestedPage) || 1));
+      const start = (page - 1) * pageSize;
+      return { page, pages, start, end: Math.min(start + pageSize, items.length), items: items.slice(start, start + pageSize) };
+    }
+
+    function resultReviewPreview(text) {
+      const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
+      return chars.length > 220 ? chars.slice(0, 220).join('') + '…' : chars.join('');
+    }
+
+    function renderResultReviewCard(rec, q, idx, lookup) {
+      const st = resultQuestionStatus(rec, q, idx);
+      const source = resolveResultMaterial(q, lookup);
+      const material = source.name || 'Material sem origem';
+      const status = !st.answered ? 'Em branco' : st.correct ? 'Correta' : 'Errada';
+      const statusClass = !st.answered ? 'badge-topic' : st.correct ? 'badge-success' : 'badge-danger';
+      const time = rec.timePerQ?.[idx];
+      const timeText = Number.isFinite(time) && time >= 0 && time <= Number.MAX_SAFE_INTEGER ? formatTime(time) : '—';
+      return `
+        <details class="rev-card" data-review-index="${idx}">
+          <summary>
+            <span class="rev-head">
+              <strong>Q${idx + 1}</strong>
+              <span class="badge ${statusClass}">${status}</span>
+              <span class="badge diff-${escapeHtml(q.dificuldade)}">${escapeHtml(q.dificuldade)}</span>
+              <span class="badge badge-topic">Certeza: ${escapeHtml(rec.certainty?.[idx] || '—')}</span>
+              ${st.flagged ? '<span class="badge badge-topic">Marcada para revisão</span>' : ''}
+            </span>
+            <span class="rev-source">${escapeHtml(material)}${source.inferred ? ' (origem recuperada)' : ''} · ${escapeHtml(q.topico || 'Sem tópico')}</span>
+            <span class="rev-preview">${escapeHtml(resultReviewPreview(q.enunciado))}</span>
+            <span class="rev-foot"><span>Tempo: ${timeText}</span><span class="rev-toggle"><span class="rev-show-closed">Abrir questão</span><span class="rev-hide-open">Recolher questão</span></span></span>
+          </summary>
+          <div class="rev-detail"></div>
+        </details>`;
+    }
+
+    function renderResultReviewDetail(rec, q, idx) {
+      const st = resultQuestionStatus(rec, q, idx);
+      const cause = rec.errorCauses[idx] || '';
+      const note = rec.notes[idx] || '';
+      const causes = ['Falta de conhecimento', 'Pegadinha FGV', 'Leitura/Atenção', 'Troca de conceito', 'Tempo/Chute'];
+      // Preserve the display of a historical custom cause until deliberately changed.
+      if (cause && !causes.includes(cause)) causes.push(cause);
+      return `
+        <div class="question-text" style="font-size:0.95rem;margin:0.5rem 0;">${renderParagraphs(q.enunciado)}</div>
+        <p class="rev-answer-label">Sua resposta: ${st.answered ? escapeHtml(st.answer) : 'Em branco'} · Gabarito: ${escapeHtml(q.gabarito)}</p>
+        <div style="display:flex;flex-direction:column;gap:0.35rem;margin-bottom:0.7rem;">
+          ${LETTERS.map((L) => {
+            let style = 'padding:0.45rem 0.7rem;border-radius:7px;border:1px solid var(--border);background:var(--surface);font-size:0.88rem;overflow-wrap:anywhere;';
+            if (L === q.gabarito) style += 'border-color:var(--success);background:var(--success-soft);font-weight:600;';
+            else if (L === st.answer && !st.correct) style += 'border-color:var(--danger);background:var(--danger-soft);';
+            return `<div style="${style}"><strong>${L})</strong> ${escapeHtml(q.alternativas[L])}${L === q.gabarito ? ' (Gabarito)' : ''}${L === st.answer ? ' (Sua resposta)' : ''}</div>`;
+          }).join('')}
+        </div>
+        <div class="pegadinha-box" style="margin-top:0.5rem;"><strong>Pegadinha FGV:</strong> ${escapeHtml(q.pegadinha_fgv || '—')}</div>
+        <div class="comment-box" style="margin-top:0.5rem;"><strong>Comentário:</strong>${renderParagraphs(q.comentario)}</div>
+        <div class="rev-fields">
+          ${!st.correct ? `
+            <div>
+              <label class="form-label" for="revCause-${idx}">${st.answered ? 'Causa do erro:' : 'Motivo da questão em branco:'}</label>
+              <select id="revCause-${idx}" class="select rev-cause" data-idx="${idx}">
+                <option value="">-- Selecionar --</option>
+                ${causes.map(c => `<option value="${escapeHtml(c)}" ${cause === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+              </select>
+            </div>` : ''}
+          <div>
+            <label class="form-label" for="revNote-${idx}">Anotação pessoal:</label>
+            <textarea id="revNote-${idx}" class="textarea rev-note" data-idx="${idx}" placeholder="Suas anotações...">
+${escapeHtml(note)}</textarea>
+          </div>
+        </div>`;
+    }
+
+    function renderResReview(rec) {
+      const container = $('res-tab-review');
+      container.innerHTML = `
+        <div class="rev-toolbar">
+          <div class="rev-filter-group">
+            <label class="form-label" for="revFilter">Filtro de questões</label>
+            <select id="revFilter" class="select">
+              <option value="all">Todas as questões (${rec.questions.length})</option>
+              <option value="wrong">Apenas erradas / em branco</option>
+              <option value="wrong_guess">Erradas + chutes/dúvidas + em branco</option>
+              <option value="flagged">Marcadas para revisão</option>
+              <option value="Cirúrgica">Apenas cirúrgicas</option>
+              <option value="Difícil">Apenas difíceis</option>
+              <option value="Intermediária">Apenas intermediárias</option>
+            </select>
+          </div>
+        </div>
+        <p class="rev-status" id="revStatus" role="status" aria-live="polite" tabindex="-1"></p>
+        <div id="revList"></div>
+        <nav class="rev-pagination" id="revPagination" aria-label="Paginação da revisão">
+          <button type="button" class="btn btn-sm" id="revPrev">Anterior</button>
+          <span id="revPageLabel"></span>
+          <button type="button" class="btn btn-sm" id="revNext">Próxima</button>
+        </nav>
+      `;
+      const lookup = rec.questions.some(q => resultMaterialName(q) === null) ? buildResultMaterialLookup(db.bank) : null;
+      let page = 1;
+      const renderList = (moveFocus = false) => {
+        const items = filterQuestionsForExport(rec, $('revFilter').value);
+        const result = resultReviewPage(items, page);
+        page = result.page;
+        $('revStatus').textContent = items.length ? `${items.length} de ${rec.questions.length} questões · Exibindo ${result.start + 1}–${result.end}` : `0 de ${rec.questions.length} questões · Nenhuma questão corresponde ao filtro.`;
+        $('revList').innerHTML = result.items.map(({ q, idx }) => renderResultReviewCard(rec, q, idx, lookup)).join('');
+        $('revPagination').hidden = result.pages <= 1;
+        $('revPagination').classList.toggle('hidden', result.pages <= 1);
+        $('revPageLabel').textContent = `Página ${page} de ${result.pages}`;
+        $('revPrev').disabled = page === 1;
+        $('revNext').disabled = page === result.pages;
+        for (const card of $('revList').querySelectorAll('.rev-card')) {
+          card.addEventListener('toggle', () => {
+            if (!card.open || !container.contains(card)) return;
+            const detail = card.querySelector('.rev-detail');
+            if (detail.childElementCount) return;
+            const idx = Number(card.dataset.reviewIndex);
+            detail.innerHTML = renderResultReviewDetail(rec, rec.questions[idx], idx);
+            const current = control => container.contains(control) && currentView === 'results' && getCurrentResult() === rec;
+            const sel = detail.querySelector('.rev-cause');
+            if (sel) sel.addEventListener('change', () => {
+              if (!current(sel)) return;
+              rec.errorCauses[idx] = sel.value;
+              persistDb();
+              renderResCalibration(rec, computeMetrics(rec));
+            });
+            const ta = detail.querySelector('.rev-note');
+            ta.addEventListener('input', () => {
+              if (!current(ta)) return;
+              rec.notes[idx] = ta.value;
+              persistDb();
+            });
+          });
+        }
+        if (moveFocus) $('revStatus').focus();
+      };
+      $('revFilter').addEventListener('change', () => { page = 1; renderList(); });
+      $('revPrev').addEventListener('click', () => { page--; renderList(true); });
+      $('revNext').addEventListener('click', () => { page++; renderList(true); });
+      renderList();
     }
 
     function renderResExport(rec, m) {
@@ -7832,7 +7922,7 @@
               <select id="pdfFilter" class="select">
                 <option value="all">Todas as questões (${rec.questions.length})</option>
                 <option value="wrong">Apenas Erradas / Em branco</option>
-                <option value="wrong_guess">Erradas + Chutes e Dúvidas</option>
+                <option value="wrong_guess">Erradas + chutes/dúvidas + em branco</option>
                 <option value="flagged">Apenas Marcadas para revisão</option>
                 <option value="hard_cir">Apenas Difíceis e Cirúrgicas</option>
               </select>
@@ -7855,8 +7945,8 @@
             <div class="form-group">
               <label class="form-label" for="ankiFilter">Filtro de Questões</label>
               <select id="ankiFilter" class="select">
-                <option value="wrong_guess">Erradas + Chutes e Dúvidas (Recomendado)</option>
-                <option value="wrong">Apenas Erradas</option>
+                <option value="wrong_guess">Erradas + chutes/dúvidas + em branco (recomendado)</option>
+                <option value="wrong">Apenas erradas / em branco</option>
                 <option value="flagged">Apenas Marcadas</option>
                 <option value="hard_cir">Apenas Difíceis e Cirúrgicas</option>
                 <option value="all">Todas as questões</option>
@@ -7868,7 +7958,7 @@
             <h4 style="margin-top:0;">Caderno de pegadinhas — PDF compacto</h4>
             <p style="font-size:.85rem;margin-top:0;">Reúne o enunciado, as alternativas, o gabarito e a armadilha conceitual, sem o resumo estatístico extenso.</p>
             <div class="form-group"><label class="form-label" for="pegadinhaFilter">Questões incluídas</label>
-              <select id="pegadinhaFilter" class="select"><option value="wrong_guess">Erradas + Chutes/Dúvidas</option><option value="wrong">Apenas Erradas/Em branco</option><option value="flagged">Marcadas para revisão</option><option value="hard_cir">Difíceis + Cirúrgicas</option><option value="all">Todas as questões</option></select></div>
+              <select id="pegadinhaFilter" class="select"><option value="wrong_guess">Erradas + chutes/dúvidas + em branco</option><option value="wrong">Apenas Erradas/Em branco</option><option value="flagged">Marcadas para revisão</option><option value="hard_cir">Difíceis + Cirúrgicas</option><option value="all">Todas as questões</option></select></div>
             <label style="display:block;font-size:.85rem;margin-bottom:.8rem;"><input type="checkbox" id="pegadinhaIncludeComment" /> Incluir comentário explicativo completo</label>
             <button class="btn btn-primary" id="btnPrintPegadinhas">Gerar caderno de pegadinhas</button>
           </div>
@@ -7908,7 +7998,7 @@
           const ok = ans === q.gabarito;
           const note = rec.notes[idx] || '';
           html += `<div class="print-q">`;
-          html += `<div class="print-meta">Questão ${idx + 1} | ${escapeHtml(q.dificuldade)} | ${escapeHtml(q.topico)} | Sua resposta: ${escapeHtml(ans)} | Gabarito: ${q.gabarito} (${ok ? 'ACERTO' : 'ERRO'})</div>`;
+          html += `<div class="print-meta">Questão ${idx + 1} | ${escapeHtml(q.dificuldade)} | ${escapeHtml(q.topico)} | Sua resposta: ${escapeHtml(ans)} | Gabarito: ${q.gabarito} (${ans === 'Em branco' ? 'EM BRANCO' : ok ? 'ACERTO' : 'ERRO'})</div>`;
           if (incAlts) {
             html += `<div>${renderParagraphs(q.enunciado)}</div>`;
             html += LETTERS.map((L) => {
@@ -9391,9 +9481,9 @@
         const incFlag = $('redoFlagged').checked;
 
         const qs = rec.questions.filter((q, idx) => {
-          const ok = rec.answers[idx] === q.gabarito;
-          const cert = rec.certainty[idx];
-          return (incWrong && !ok) || (incGuess && (cert === 'Chute' || cert === 'Dúvida')) || (incFlag && rec.flagged[idx]);
+          return (incWrong && resultQuestionMatches(rec, q, idx, 'wrong')) ||
+            (incGuess && resultQuestionMatches(rec, q, idx, 'uncertain')) ||
+            (incFlag && resultQuestionMatches(rec, q, idx, 'flagged'));
         });
 
         closeRedo();
