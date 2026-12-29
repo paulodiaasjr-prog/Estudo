@@ -546,3 +546,33 @@ test('S2b-C12: restoreVersion atualiza syncedSnapshotDigest para que recarregame
 });
 
 
+
+// Integração P9/S2b: geração restaurada nunca autoriza perda do histórico de alternâncias.
+const p9MixedState = () => {
+  const s = makeState(['ev-local'],500);
+  s.activeExam = {id:'mix-1',mode:'prova',questions:[{enunciado:'QA',banca:'FGV',gabarito:'A'}],answers:{0:'A'},confirmed:{0:true},notes:{0:'nota'},modeTransitions:[{from:'estudo',to:'prova',at:'2026-12-29T12:00:00Z',elapsedSec:15,questionIndex:0}]};
+  return s;
+};
+test('P9/S2b: state digest includes mode history and explicit banca (same revision)', () => {
+  const current = p9MixedState();
+  const older = JSON.parse(JSON.stringify(current));
+  delete older.activeExam.modeTransitions;
+  assert.notEqual(syncCore.computeStudentSnapshotDigest(current),syncCore.computeStudentSnapshotDigest(older));
+  older.activeExam.modeTransitions=current.activeExam.modeTransitions;
+  delete older.activeExam.questions[0].banca;
+  assert.notEqual(syncCore.computeStudentSnapshotDigest(current),syncCore.computeStudentSnapshotDigest(older));
+});
+test('P9/S2b: pending and clean mixed sessions survive equal and greater restored revisions; no automatic push or merge', async () => {
+  for (const pending of [false,true]) for (const remoteRevision of [5,6]) {
+    const local=p9MixedState(), remote=makeState(['ev-restored'],550);
+    const t=setupWithRecoveryGen({
+      cached:{__estudoCache:true,pending,revision:5,recoveryGeneration:'11111111-1111-4111-8111-111111111111',syncedDigest:syncCore.computeStudentSnapshotDigest(local),data:local},
+      remoteRow:{data:remote,revision:remoteRevision,updated_at:'2026-12-29T12:05:00Z'},
+      serverRecoveryGeneration:'22222222-2222-4222-8222-222222222222'
+    });
+    await t.c.loadFromCloud(); await flushMicrotasks();
+    assert.deepEqual(t.c.db.activeExam,local.activeExam);
+    assert.equal(t.c.pendingSyncConflict.manualOnly,true);
+    assert.equal(t.log.rpcs.filter(r=>/save_estudo_state|resolveSyncConflict/.test(r.name)).length,0);
+  }
+});

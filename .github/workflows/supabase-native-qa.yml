@@ -1,7 +1,7 @@
 name: ESTUDO — Supabase nativo QA
 on:
   push:
-    branches: ['qa/etapa-5.3-supabase']
+    branches: ['qa/etapa-5.3-supabase', 'feature/experiencia-pessoal-2', 'feature/experiencia-pessoal-2-integrada']
   workflow_dispatch:
 permissions:
   contents: read
