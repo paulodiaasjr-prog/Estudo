@@ -138,15 +138,7 @@ expect_fail "restauração bloqueia instância local sem sentinela" env \
 
 # 9) Restauração bloqueia instância local NÃO-VAZIA mesmo com sentinela correspondente
 SENTINEL_POP="qa-populated-sentinel-12345"
-eval "$(node -e '
-  const u = new URL(process.env.ESTUDO_POPULATED_LOCAL_DB_URL);
-  const q = (s) => "'"'"'" + String(s).replace(/'\''/g, "'\''\\'\'''\''") + "'"'"'";
-  console.log("export PGHOST=" + q(u.hostname));
-  console.log("export PGPORT=" + q(u.port || "5432"));
-  console.log("export PGUSER=" + q(decodeURIComponent(u.username || "postgres")));
-  console.log("export PGDATABASE=" + q(decodeURIComponent((u.pathname || "/postgres").replace(/^\/+/, "") || "postgres")));
-  console.log("export PGPASSWORD=" + q(decodeURIComponent(u.password || "")));
-')"
+eval "$(node "$SCRIPT_DIR/parse-db-url.cjs" ESTUDO_POPULATED_LOCAL_DB_URL --loopback-only)"
 psql -X -q -v ON_ERROR_STOP=1 -c "
   create schema if not exists _estudo_disposable_restore_target;
   create table if not exists _estudo_disposable_restore_target.marker(sentinel text primary key);

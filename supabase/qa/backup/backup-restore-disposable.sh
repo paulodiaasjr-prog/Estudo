@@ -28,24 +28,7 @@ EXPECTED_SENTINEL="${ESTUDO_RESTORE_EXPECTED_SENTINEL:-}"
 [[ "$EXPECTED_SENTINEL" =~ ^[a-zA-Z0-9_-]{8,128}$ ]] || die "ESTUDO_RESTORE_EXPECTED_SENTINEL ausente ou inválido"
 
 # Trava 1: host estritamente local (bloqueia Supabase hospedado e qualquer host externo)
-eval "$(node -e '
-  const raw = process.env.ESTUDO_RESTORE_DB_URL;
-  let u;
-  try { u = new URL(raw); } catch { process.exit(2); }
-  if (!["postgres:", "postgresql:"].includes(u.protocol)) process.exit(3);
-  const host = (u.hostname || "").toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost") {
-    console.error("DESTINO RECUSADO: host não-loopback (" + host + ")");
-    process.exit(4);
-  }
-  const q = (s) => "'"'"'" + String(s).replace(/'\''/g, "'\''\\'\'''\''") + "'"'"'";
-  const db = decodeURIComponent((u.pathname || "/postgres").replace(/^\/+/, "") || "postgres");
-  console.log("export PGHOST=" + q(host));
-  console.log("export PGPORT=" + q(u.port || "5432"));
-  console.log("export PGUSER=" + q(decodeURIComponent(u.username || "postgres")));
-  console.log("export PGDATABASE=" + q(db));
-  console.log("export PGPASSWORD=" + q(decodeURIComponent(u.password || "")));
-')" || die "ESTUDO_RESTORE_DB_URL recusada pela trava de segurança"
+eval "$(node "$SCRIPT_DIR/parse-db-url.cjs" ESTUDO_RESTORE_DB_URL --loopback-only)" || die "ESTUDO_RESTORE_DB_URL recusada pela trava de segurança"
 unset ESTUDO_RESTORE_DB_URL
 
 # Trava 2: verifica identidade única da instância descartável (sentinela) antes de tocar qualquer dado

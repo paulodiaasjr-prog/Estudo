@@ -51,7 +51,9 @@ node -e '
   if (m.ciphertext_sha256 !== process.argv[2]) throw new Error("SHA-256 do manifesto diverge do arquivo");
   if (Number(m.ciphertext_bytes) !== Number(process.argv[3])) throw new Error("Tamanho do manifesto diverge do arquivo");
   if (!m.aggregate_counts || typeof m.aggregate_counts.auth_users !== "number") throw new Error("aggregate_counts inválido");
-  if (/encrypted_password|refresh_token|BEGIN AGE|AGE-SECRET-KEY|@example\.test|postgres:\/\//i.test(raw)) {
+  const { excluded_auth_tables: _ex, ...rest } = m;
+  const serialized = JSON.stringify(rest);
+  if (/encrypted_password|refresh_token|BEGIN AGE|AGE-SECRET-KEY|@example\.test|postgres(ql)?:\/\/|sb_secret_|eyJ[A-Za-z0-9_-]{10,}/i.test(serialized)) {
     throw new Error("Possível PII ou segredo detectado no manifesto externo");
   }
 ' "$MANIFEST_FILE" "$ACTUAL_SHA" "$ACTUAL_BYTES" || die "Validação do manifesto falhou"

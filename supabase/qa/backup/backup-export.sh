@@ -51,22 +51,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # Extrai componentes da URI para variáveis PG* sem expor senha em argv/ps/logs
-eval "$(node -e '
-  const raw = process.env.ESTUDO_BACKUP_DB_URL;
-  let u;
-  try { u = new URL(raw); } catch { process.exit(2); }
-  if (!["postgres:", "postgresql:"].includes(u.protocol) || !u.hostname) process.exit(3);
-  const q = (s) => "'"'"'" + String(s).replace(/'\''/g, "'\''\\'\'''\''") + "'"'"'";
-  const db = decodeURIComponent((u.pathname || "/postgres").replace(/^\/+/, "") || "postgres");
-  const ssl = u.searchParams.get("sslmode") || "";
-  console.log("export PGHOST=" + q(u.hostname));
-  console.log("export PGPORT=" + q(u.port || "5432"));
-  console.log("export PGUSER=" + q(decodeURIComponent(u.username || "postgres")));
-  console.log("export PGDATABASE=" + q(db));
-  console.log("export PGPASSWORD=" + q(decodeURIComponent(u.password || "")));
-  if (ssl) console.log("export PGSSLMODE=" + q(ssl));
-')" || die "ESTUDO_BACKUP_DB_URL inválida"
+eval "$(node "$SCRIPT_DIR/parse-db-url.cjs" ESTUDO_BACKUP_DB_URL)" || die "ESTUDO_BACKUP_DB_URL inválida"
 unset ESTUDO_BACKUP_DB_URL
 
 PG_DUMP_VERSION="$(pg_dump --version | head -n 1)"
@@ -100,8 +88,15 @@ alter default privileges for role postgres in schema public
 EOF
 
 # 2) Dump do schema public (tabelas, constraints, índices, RLS, policies, RPCs e ACLs explícitas)
-pg_dump --schema=public --schema-only --no-owner --file="$WORK_DIR/schema.sql"
-[[ -s "$WORK_DIR/schema.sql" ]] || die "schema.sql gerado vazio"
+pg_dump --schema=public --schema-only --no-owner --file="$WORK_DIR/schema.raw.sql"
+[[ -s "$WORK_DIR/schema.raw.sql" ]] || die "schema.sql gerado vazio"
+# Normaliza declarações do schema padrão public para restauração limpa em instâncias Supabase
+sed -E \
+  -e 's/^CREATE SCHEMA public;/CREATE SCHEMA IF NOT EXISTS public;/' \
+  -e 's/^COMMENT ON SCHEMA public /-- &/' \
+  -e 's/^ALTER .* OWNER TO "supabase_admin";/-- &/' \
+  "$WORK_DIR/schema.raw.sql" > "$WORK_DIR/schema.sql"
+rm -f "$WORK_DIR/schema.raw.sql"
 
 # 3) Dump transacional único (REPEATABLE READ) de identidades Auth necessárias + dados públicos
 DATA_TABLES=(
