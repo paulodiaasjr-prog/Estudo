@@ -334,4 +334,33 @@ Base: branch isolada `fix/auditoria-r12-r13` criada a partir do commit homologad
   - **R-13 (limite 8 MiB `jsonb::text`, HTTP `413` na fronteira SDK e recuperação segura de conflito):** *Corrigido e homologado* em stack descartável (`32d9571`, run `52417718051`; aguarda revisão independente).
   - **Etapa 5.3 não declarada encerrada** — revisão independente final, consolidação dos PRs e reconciliação dos 30 achados `A-01..A-30` permanecem sob coordenação do ChatGPT e autorização de Paulo Dias.
 
+### Bloco S1 — Segurança e Integridade do Supabase (`A-04`, `A-09`, `A-16`, `A-22`)
+
+- **Branch isolada:** `fix/bloco-s1-supabase-hardening` (derivada de `qa/etapa-5.3-supabase` @ `455bed178c519f71ca9523a9cad843f346587b72`).
+- **Regra de governança observada:** **nenhum** arquivo em `supabase/migrations/`, `public/`, `main` ou `qa/etapa-5.3-supabase` foi modificado; todos os SQLs candidatos e de reversão permanecem exclusivamente em `supabase/qa/` até aprovação do Bloco S2 (comprovação de backup restaurável) e autorização expressa de Paulo Dias.
+- **Documentação técnica detalhada:** `supabase/qa/BLOCO-S1-AUDITORIA-SQL.md`, `supabase/qa/PRE-IMPLANTACAO-5.3.md` e `supabase/README.md` (procedimento formal de reconstrução limpa sem alterar o histórico remoto).
+- **Intervenções e evidências por achado:**
+  - **A-04 (`candidate-state-rpc-only.sql` / `rollback-state-rpc-only.sql`):** revisado e preservado sem reescrita; validado em composição com `S1-B1`, `S1-B2` e `S1-C`, incluindo precondição de hash MD5 (`5c47dd9ac47c98682a9dbd2d3d248e00`), isolamento, revisão otimista, limite de 8 MiB, compatibilidade com `main`/`qa` e reversão limpa.
+  - **A-09 (auditoria individual das 8 RPCs + `S1-B1`/`S1-B2`):**
+    - *Reprodução pré-correção:* `supabase/qa/auth-fixture.sql` passou a replicar `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated`, e `supabase/qa/assert-rpc-grants-exposure.sql` comprovou `anon` com `EXECUTE = true` em 6 RPCs da baseline (`is_estudo_admin()` retornando `false` para `anon`).
+    - *Auditoria da RPC legada v1 (`resolve_estudo_sync_conflict`):* confirmados **0 chamadores** em `origin/main` (`b8b9c6c`), `origin/integration/*`, `origin/feature/etapa2-seguranca` e `qa/etapa-5.3-supabase`.
+    - *Separação modular:* `S1-B1` (`candidate-rpc-grants.sql` / `rollback-rpc-grants.sql`) revoga `PUBLIC, anon` nas 8 assinaturas preservando `authenticated`; `S1-B2` (`candidate-deprecate-conflict-v1.sql` / `rollback-deprecate-conflict-v1.sql`) revoga `authenticated` apenas na v1, mantendo o corpo intacto para reversão instantânea.
+    - *Testes positivos/negativos:* `supabase/qa/assert-rpc-grants.sql`, `supabase/qa/assert-deprecate-conflict-v1.sql` e PostgREST real em `supabase/qa/native-auth.cjs` (todas as 8 RPCs bloqueadas para `anon`; v1 bloqueada para `authenticated`; `v2`, estudante e admin validados).
+  - **A-16 (`S1-C` — `candidate-version-retention.sql` / `rollback-version-retention.sql`):**
+    - *Reprodução pré-correção:* `supabase/qa/assert-retention-split-repro.sql` comprovou divisão de par `cloud`/`device` ao atingir 61 linhas (30 pares + 1 `before_restore`) sob `offset 60`.
+    - *Correção:* retenção atômica por grupo `conflict_id` (`expired_groups` > 30 dias + `active_groups` ordenados por `(group_created_at desc, group_max_revision desc, conflict_id desc)` com `cum_rows <= 60 or group_rank = 1`) nas 3 RPCs gravadoras e ordenação adjacente `cloud -> device` em `get_estudo_state_versions`.
+    - *Validação:* `supabase/qa/assert-retention-groups.sql` (61→59 linhas sem órfãos, 59→60 no 2º restore, 35 pares com `created_at` idêntico sob precedência determinística, TTL 30 dias + `P0002`, ordem adjacente `cloud -> device`, isolamento estrito Conta A/B incluindo tentativa de restauração cruzada), compatibilidade integral com `assert-retention.sql` e reversão exata comprovada por `compare-functions.sql` = 0 diff.
+  - **A-22 (`estudo_bank_questions` e reconstrução limpa):**
+    - *Compatibilidade preservada:* `SELECT` autenticado **não** foi revogado (dependência real de `origin/main`, `get_estudo_questions` `SECURITY INVOKER`, `publish_estudo_questions` `SECURITY INVOKER` e `DELETE ... WHERE` admin; confirmado em `supabase/qa/native-auth.cjs`).
+    - *Experimento descartável revertido (`supabase/qa/assert-bank-transition-experiment.sql`):* comprova em `BEGIN ... ROLLBACK` que revogação ingênua de `SELECT` quebra `get_estudo_questions()` e `DELETE ... WHERE` admin, e comprova a Alternativa A segura para a Fase 2 (`get_estudo_questions SECURITY DEFINER` + policy `SELECT` restrita a `public.is_estudo_admin()`), mantendo `0` linhas diretas para estudantes, RPC funcional para estudantes e `publish`/`DELETE` intactos para admins.
+    - *Reconstrução limpa formalizada:* documentada em `supabase/README.md` sem alterar o histórico remoto.
+- **Evidências de homologação em CI (SHA de código `c08ebcd1312b0a83bfbd7ec67e768640dcfed4dc`, commit subsequente apenas documental):**
+  - **Suíte Node local (`npm test`):** `175/175` aprovados, `0` falhas.
+  - **PostgreSQL 17 descartável (`supabase-qa.yml`):** Run [`52427718793`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52427718793) (Job [`162179250166`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52427718793/job/162179250166)) — **`success` (27 s)**: bootstrap, `compare-functions.sql`/`compare-columns.sql` (0 diff), reproduções pré-correção (A-04/A-09/A-16), aplicação modular S1 + asserções, rollback completo até baseline exata (0 diff) + reaplicação S1 + experimento revertido A-22.
+  - **Supabase CLI nativo + Playwright serial (`supabase-native-qa.yml`):** Run [`52427823479`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52427823479) (Job [`162179604310`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52427823479/job/162179604310)) — **`success` (3m58s)**: stack descartável com os 4 candidatos S1, `175/175` Node, `native-auth.cjs` (Auth + PostgREST + A-09 8 RPCs/v1 + A-16 pares + A-22 compatibilidade + R-13 + Mailpit) e `25/25` cenários Playwright seriais.
+- **Status para governança (ambiente descartável; implantação remota não autorizada neste bloco):**
+  - **A-04, A-09, A-16:** *Resolvidos em ambiente descartável (candidatos SQL em `supabase/qa/`), aguardando revisão independente do ChatGPT, Bloco S2 (backup restaurável) e autorização de implantação hospedada.*
+  - **A-22:** *Estratégia de transição validada em experimento descartável revertido e reconstrução limpa formalizada; revogação/restrição de `SELECT` em `estudo_bank_questions` deliberadamente postergada para a Fase 2 (pós-aposentadoria de `origin/main`).*
+
+
 
