@@ -28,11 +28,38 @@ Os prefixos numéricos dos arquivos correspondem às versões efetivamente regis
 
 Não aplique o mesmo SQL manualmente pelo SQL Editor e depois tente reaplicá-lo pela CLI. Quando uma alteração já tiver sido executada manualmente, compare primeiro a estrutura real com o arquivo e use o procedimento oficial de reparo do histórico somente depois de confirmar que o SQL já está aplicado.
 
-## Observação sobre o schema inicial
+## Reconstrução limpa do banco (sem alterar o histórico remoto)
 
-O arquivo `schema.sql` é a referência consolidada do esquema atual e foi validado sintaticamente em uma transação revertida. A estrutura inicial do ESTUDO foi criada antes da adoção do histórico formal de migrações; por isso, o histórico remoto atualmente contém as duas migrações incrementais acima, não uma migração de baseline completa.
+A estrutura inicial do ESTUDO foi criada antes da adoção do histórico formal de migrações; por isso, o histórico remoto registra as **três** migrações incrementais listadas acima (`20261227010545`, `20261227010549`, `20261227100336`), e não uma migração inicial de baseline. O arquivo `schema.sql` é mantido apenas como referência consolidada de leitura (não como fonte de execução remota).
 
-**Não use `supabase db reset` em uma base local vazia esperando que apenas os dois arquivos incrementais criem toda a estrutura inicial.** A migração de baseline ainda precisa ser organizada separadamente antes de adotar resets locais como mecanismo de bootstrap completo.
+**Não use `supabase db reset` em uma base vazia esperando que apenas `supabase/migrations/*.sql` recriem toda a estrutura inicial, nem altere ou repare o histórico remoto (`supabase_migrations.schema_migrations`) sem autorização expressa.**
+
+### Procedimento oficial de reconstrução em ambiente local/descartável
+
+1. **PostgreSQL 17 descartável (equivalente ao workflow `.github/workflows/supabase-qa.yml`):**
+   ```bash
+   psql -X -v ON_ERROR_STOP=1 -f supabase/qa/auth-fixture.sql
+   psql -X -v ON_ERROR_STOP=1 -f supabase/bootstrap/00-initial.sql
+   for f in supabase/migrations/*.sql; do
+     psql -X -v ON_ERROR_STOP=1 -f "$f"
+   done
+   ```
+   Em seguida, confirmar fidelidade estrutural com a referência remota:
+   ```bash
+   psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-functions.sql
+   psql -X -v ON_ERROR_STOP=1 -At -f supabase/qa/compare-columns.sql
+   ```
+   Ambas as consultas devem retornar saída vazia.
+
+2. **Stack Supabase CLI descartável (equivalente ao workflow `.github/workflows/supabase-native-qa.yml`):**
+   - Criar diretório temporário isolado fora do repositório (`supabase init`).
+   - Copiar `supabase/bootstrap/00-initial.sql` como primeira migração temporária (`20261226000000_bootstrap.sql`) e copiar `supabase/migrations/*.sql` em ordem cronológica.
+   - Opcionalmente (somente em ambiente descartável), copiar os candidatos do Bloco S1 de `supabase/qa/candidate-*.sql` com timestamps posteriores (`20261228000001_...`..`000004_...`).
+   - Executar `supabase start` para subir PostgreSQL, GoTrue, PostgREST e Mailpit isolados.
+
+3. **Fronteira de implantação remota:**
+   - Todos os SQLs candidatos do Bloco S1 (`candidate-state-rpc-only.sql`, `candidate-rpc-grants.sql`, `candidate-version-retention.sql`, `candidate-deprecate-conflict-v1.sql`) e seus respectivos `rollback-*.sql` permanecem exclusivamente em `supabase/qa/` — **fora de `supabase/migrations/`** — até conclusão do Bloco S2 (comprovação de backup restaurável) e autorização explícita de implantação.
+   - Consulte `supabase/qa/BLOCO-S1-AUDITORIA-SQL.md` e `supabase/qa/PRE-IMPLANTACAO-5.3.md` para detalhes de cada intervenção, matriz de rollback e estratégia de transição de `estudo_bank_questions` (A-22).
 
 ## Sincronização — etapa corretiva
 
