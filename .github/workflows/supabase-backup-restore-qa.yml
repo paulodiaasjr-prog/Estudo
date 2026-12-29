@@ -324,9 +324,9 @@ jobs:
           ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
           ESTUDO_RESTORE_CONFIRM_DISPOSABLE="YES_DISPOSABLE_ONLY" \
           ESTUDO_RESTORE_EXPECTED_SENTINEL="$SENTINEL" \
-            bash supabase/qa/backup/backup-restore-disposable.sh "$BACKUP_PATH")"
+            bash supabase/qa/backup/backup-restore-disposable.sh "$BACKUP_PATH" 2>"$RUNNER_TEMP/s2-step.err")" || { echo "::error::Falha em backup-restore-disposable.sh: $(tail -n 5 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
           echo "$RESTORE_OUT"
-          echo "::notice::$RESTORE_OUT"
+          echo "$RESTORE_OUT" | while IFS= read -r line; do echo "::notice::$line"; done
 
           psql -X -q -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema';"
           sleep 2
@@ -343,7 +343,7 @@ jobs:
           S2_STATE_FILE="$RUNNER_TEMP/s2-state.json" \
           S2_SCHEMA_MODE="post-s1-s2" \
           S2_RECOVERY_START_MS="$T_RECOVERY_START" \
-            node supabase/qa/backup/run-backup-restore-e2e.cjs verify)"
+            node supabase/qa/backup/run-backup-restore-e2e.cjs verify 2>"$RUNNER_TEMP/s2-step.err")" || { echo "::error::Falha em run-backup-restore-e2e.cjs verify: $(tail -n 8 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
           echo "$VERIFY_OUT"
           echo "$VERIFY_OUT" | while IFS= read -r line; do echo "::notice::$line"; done
       - name: Encerrar instâncias Pós-S1+S2 e limpar temporários

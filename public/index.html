@@ -4586,6 +4586,9 @@
         }
         applyLoadedDb(result.state_data);
         stateRevision = revision;
+        if (typeof syncedSnapshotDigest !== 'undefined' && typeof computeStateDigest === 'function') {
+          syncedSnapshotDigest = computeStateDigest(result.state_data);
+        }
         rememberConfirmedMergeBase(result.state_data, revision);
         pendingSyncConflict = null;
         hasPendingCloudSync = false;

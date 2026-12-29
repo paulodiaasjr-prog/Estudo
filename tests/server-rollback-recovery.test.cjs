@@ -499,3 +499,50 @@ test('S2b-C11: defesa em profundidade pré-S2 — cache pendente offline na rev 
   assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev4', 'ev-rev5', 'ev-offline']);
 });
 
+test('S2b-C12: restoreVersion atualiza syncedSnapshotDigest para que recarregamento subsequente não dispare falso conflito', async () => {
+  const beforeRestore = makeState(['ev-rev1', 'ev-device-extra'], 500);
+  const restoredCloud = makeState(['ev-rev1'], 200);
+  const t = setupWithRecoveryGen({
+    db: beforeRestore,
+    stateRevision: 5,
+    hydratedUserId: 'student-a',
+    remoteRow: { data: restoredCloud, revision: 6, updated_at: '2026-12-29T10:10:00Z' },
+    serverRecoveryGeneration: null
+  });
+  // Executa restoreStudentVersion real do index.html no mesmo contexto
+  vm.runInContext(
+    slice('    async function restoreStudentVersion(', '    async function loadFromCloud('),
+    t.c
+  );
+  t.c.canRestoreStudentVersion = () => true;
+  t.c.showConfirmModal = async () => true;
+  t.c.currentView = 'home';
+  t.c.loadVersionHistory = async () => {};
+  t.c.syncedSnapshotDigest = t.c.computeStateDigest(beforeRestore);
+  t.c.supabaseClient.rpc = async (name) => {
+    assert.equal(name, 'restore_estudo_state_version');
+    return { data: [{ ok: true, stale: false, revision: 6, state_data: restoredCloud }], error: null };
+  };
+  // Ajusta writeLocalNow do harness para gravar syncedDigest igual ao index.html
+  const origWrite = t.c.writeLocalNow;
+  t.c.writeLocalNow = () => {
+    origWrite();
+    t.getCache().syncedDigest = t.c.syncedSnapshotDigest;
+    return true;
+  };
+
+  await t.c.restoreStudentVersion('ver-cloud-1');
+  assert.equal(t.c.stateRevision, 6);
+  assert.equal(t.c.syncedSnapshotDigest, t.c.computeStateDigest(restoredCloud), 'restoreVersion deve atualizar syncedSnapshotDigest');
+
+  // Simula recarga limpa na rev 6 contra o mesmo estado restaurado
+  t.c.hydratedUserId = null;
+  t.c.hasPendingCloudSync = false;
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(t.c.pendingSyncConflict, null, 'Recarga após restoreVersion não pode disparar falso conflito por syncedDigest antigo');
+  assert.equal(t.c.stateRevision, 6);
+});
+
+
