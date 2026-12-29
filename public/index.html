@@ -2640,6 +2640,10 @@
         </div>
       </div>
 
+      <section id="studyLivePerformance" class="card hidden" aria-labelledby="studyLiveHeading" style="margin-bottom:1rem;">
+        <h3 id="studyLiveHeading" style="margin:0 0 .35rem;">Desempenho nesta sessão</h3>
+        <div id="studyLiveStats" role="status" aria-live="polite" style="display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;align-items:baseline;"></div>
+      </section>
       <div id="mapBackdrop" class="map-backdrop"></div>
 
       <div class="exam-shell" id="examShell">
@@ -7543,8 +7547,33 @@
       pauseBtn.setAttribute('aria-pressed', String(timerPaused));
     }
 
+    function computeLiveStudyPerformance(ex) {
+      if (!ex || ex.mode !== 'estudo') return null;
+      let confirmed = 0, correct = 0, uncertainCorrect = 0;
+      const questions = ex.questions || [];
+      questions.forEach((q,i) => {
+        const answer = ex.answers?.[i];
+        if (ex.confirmed?.[i] !== true || !LETTERS.includes(answer)) return;
+        confirmed++;
+        if (answer === q.gabarito) {
+          correct++;
+          if (['Chute','Dúvida'].includes(ex.certainty?.[i])) uncertainCorrect++;
+        }
+      });
+      return {confirmed, correct, wrong:confirmed-correct, remaining:questions.length-confirmed, total:questions.length, pct:confirmed ? Math.round(100*correct/confirmed) : null, uncertainCorrect};
+    }
+
+    function renderLiveStudyPerformance(ex) {
+      const panel = $('studyLivePerformance'), stats = $('studyLiveStats');
+      const m = computeLiveStudyPerformance(ex);
+      panel.classList.toggle('hidden', !m);
+      const html = !m ? '' : `<strong style="font-size:1.15rem;">${m.pct === null ? '—' : m.pct + '%'} de acerto</strong><span>${m.correct} acertos · ${m.wrong} erros</span><span>${m.confirmed}/${m.total} confirmadas · ${m.remaining} pendentes</span><span>${m.uncertainCorrect} acertos com chute/dúvida</span>`;
+      if (stats.innerHTML !== html) stats.innerHTML = html;
+    }
+
     function renderExamQuestion() {
       const ex = db.activeExam;
+      renderLiveStudyPerformance(ex);
       if (!ex) return;
       const i = ex.currentIndex;
       const q = ex.questions[i];
