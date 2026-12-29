@@ -66,3 +66,13 @@ test('P8 no fabrication of addedAt from remote edit/loading time; actual publica
  assert.match(app,/addedAt: raw\.addedAt \|\| new Date\(\)\.toISOString\(\)/);
  assert.match(app,/addedAt: old\.addedAt/);
 });
+test('P7 actual edit handler publishes banca and original alternatives, preserves addition time and prior history',async()=>{
+ const q=Q({bankId:'a1',banca:'FGV',addedAt:'2026-12-28T12:00:00Z'});
+ const fields={editBankId:'a1',editQBanca:'FCC',editQTopic:q.topico,editQDifficulty:q.dificuldade,editQStatement:q.enunciado,editQAltA:'A',editQAltB:'B',editQAltC:'C',editQAltD:'D',editQAltE:'E',editQAnswer:'A',editQTrap:'',editQComment:'Comentário'};
+ let published,closed=false;const messages=[];
+ const h=vm.createContext({db:{bank:[q],history:[{questions:[{...q}]}]},editingBankQuestionId:'a1',LETTERS:['A','B','C','D','E'],normalizeDifficulty:d=>d,$:id=>({value:fields[id]}),showToast:msg=>messages.push(msg),publishQuestionsToLibrary:async qs=>{published=plain(qs)},loadLibrary:async()=>{},closeEditQuestion:()=>{closed=true},renderBankView:()=>{},renderAdminView:()=>{}});
+ vm.runInContext(slice('    function normalizeBancaName(', '    function questionBancaLabel(')+slice('    function sanitizeQuestion(', '    const PLACEHOLDER_Q')+slice('    async function saveEditedBankQuestion(', '    async function deleteEditedBankQuestion('),h);
+ await h.saveEditedBankQuestion({preventDefault(){}});
+ assert.equal(published[0].banca,'FCC');assert.deepEqual(published[0].alternativas,q.alternativas);assert.equal(published[0].addedAt,q.addedAt);assert.equal(h.db.history[0].questions[0].banca,'FGV');assert(closed);assert(messages.some(m=>m.includes('atualizada')));
+ fields.editQBanca='';await h.saveEditedBankQuestion({preventDefault(){}});assert(!Object.hasOwn(published[0],'banca'));assert.equal(h.db.history[0].questions[0].banca,'FGV');
+});
