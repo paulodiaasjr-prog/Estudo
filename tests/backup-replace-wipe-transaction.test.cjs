@@ -121,11 +121,12 @@ function createHarness(opts = {}) {
       if (name === 'resolve_estudo_sync_conflict_v2') return await resolveHandler(args);
       return { data: [], error: null };
     },
-    from: () => ({
+    from: (table) => ({
       select: () => ({
         eq: () => ({
           abortSignal() { return this; },
           maybeSingle: async () => {
+            if (table === 'estudo_recovery_state') return { data: null, error: { code: 'PGRST205', status: 404, message: 'estudo_recovery_state not found' } };
             if (typeof remoteSelectError === 'function') return await remoteSelectError();
             if (remoteSelectError) return { data: null, error: remoteSelectError };
             const row = typeof remoteRow === 'function' ? await remoteRow() : remoteRow;

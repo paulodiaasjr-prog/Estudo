@@ -282,3 +282,220 @@ test('S2-C4: servidor restaurado antes da criação da conta em estudo_student_s
   assert.equal(t.c.stateRevision, 1);
   assert.equal(t.c.hasPendingCloudSync, false);
 });
+
+function setupWithRecoveryGen({
+  cached = null,
+  db = null,
+  stateRevision = 0,
+  stateRecoveryGeneration = null,
+  hasPending = false,
+  hydratedUserId = undefined,
+  confirmedBase = null,
+  remoteRow = null,
+  serverRecoveryGeneration = null,
+  online = true,
+  rpcHandler = null
+} = {}) {
+  const t = setup({
+    cached, db, stateRevision, hasPending, hydratedUserId, confirmedBase, remoteRow, online, rpcHandler
+  });
+  t.c.stateRecoveryGeneration = stateRecoveryGeneration;
+  t.c.syncedSnapshotDigest = cached?.syncedDigest || null;
+  t.c.fetchServerRecoveryGeneration = async () => (
+    serverRecoveryGeneration
+      ? { supported: true, generation: serverRecoveryGeneration }
+      : { supported: false, generation: null }
+  );
+  return t;
+}
+
+test('S2b-C5: colisão de mesma revisão (rev 5 == rev 5) com geração restaurada (G1 != G2) e cache limpo não sobrescreve Dispositivo 1', async () => {
+  const dev1Rev5 = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5'], 500);
+  const dev2PostRestoreRev5 = makeState(['ev-rev1', 'ev-post-restore-dev2'], 550);
+  const t = setupWithRecoveryGen({
+    cached: {
+      __estudoCache: true,
+      pending: false,
+      revision: 5,
+      recoveryGeneration: '11111111-1111-4111-8111-111111111111',
+      syncedDigest: syncCore.computeStudentSnapshotDigest(dev1Rev5),
+      data: dev1Rev5
+    },
+    remoteRow: { data: dev2PostRestoreRev5, revision: 5, updated_at: '2026-12-29T10:00:00Z' },
+    serverRecoveryGeneration: '22222222-2222-4222-8222-222222222222'
+  });
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev4', 'ev-rev5']);
+  assert.ok(t.c.pendingSyncConflict, 'Deve abrir conflito explícito em colisão rev 5 == rev 5 com geração distinta');
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(t.c.pendingSyncConflict.remoteRecoveryGeneration, '22222222-2222-4222-8222-222222222222');
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'resolveSyncConflict').length, 0);
+});
+
+test('S2b-C6: revisão remota recuperada MAIOR (rev 6 > rev 5) com geração restaurada (G1 != G2) e cache limpo não sobrescreve Dispositivo 1', async () => {
+  const dev1Rev5 = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5'], 500);
+  const dev2PostRestoreRev6 = makeState(['ev-rev1', 'ev-post-restore-a', 'ev-post-restore-b'], 650);
+  const t = setupWithRecoveryGen({
+    cached: {
+      __estudoCache: true,
+      pending: false,
+      revision: 5,
+      recoveryGeneration: '11111111-1111-4111-8111-111111111111',
+      syncedDigest: syncCore.computeStudentSnapshotDigest(dev1Rev5),
+      data: dev1Rev5
+    },
+    remoteRow: { data: dev2PostRestoreRev6, revision: 6, updated_at: '2026-12-29T10:05:00Z' },
+    serverRecoveryGeneration: '22222222-2222-4222-8222-222222222222'
+  });
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev4', 'ev-rev5']);
+  assert.ok(t.c.pendingSyncConflict, 'Deve abrir conflito explícito mesmo quando rev remota pós-restore (6) > rev local (5)');
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'resolveSyncConflict').length, 0);
+});
+
+test('S2b-C7: cache pendente offline na rev 5 (G1) NÃO faz push sobre servidor restaurado que voltou a atingir rev 5 (G2)', async () => {
+  const dev1Offline = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5', 'ev-offline'], 580);
+  const dev2PostRestoreRev5 = makeState(['ev-rev1', 'ev-post-restore-dev2'], 550);
+  const t = setupWithRecoveryGen({
+    cached: {
+      __estudoCache: true,
+      pending: true,
+      revision: 5,
+      recoveryGeneration: '11111111-1111-4111-8111-111111111111',
+      syncedDigest: syncCore.computeStudentSnapshotDigest(makeState(['ev-rev1', 'ev-rev4', 'ev-rev5'], 500)),
+      data: dev1Offline
+    },
+    remoteRow: { data: dev2PostRestoreRev5, revision: 5, updated_at: '2026-12-29T10:00:00Z' },
+    serverRecoveryGeneration: '22222222-2222-4222-8222-222222222222'
+  });
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(
+    t.log.rpcs.filter((r) => r.name === 'save_estudo_state' || r.name === 'save_estudo_state_v2').length,
+    0,
+    'Jamais pode enviar save automático sobre rev 5 de geração diferente (sobrescreveria Dispositivo 2!)'
+  );
+  assert.ok(t.c.pendingSyncConflict);
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev4', 'ev-rev5', 'ev-offline']);
+});
+
+test('S2b-C8: aba aberta na rev 5 (G1) envia save_estudo_state_v2 com G1 e trata rejeição stale de colisão (rev 5, G2) sem auto-merge', async () => {
+  const baseRev5 = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5'], 500);
+  const localEdit = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5', 'ev-open-tab'], 600);
+  const dev2PostRestoreRev5 = makeState(['ev-rev1', 'ev-post-restore-dev2'], 550);
+  const t = setupWithRecoveryGen({
+    db: localEdit,
+    stateRevision: 5,
+    stateRecoveryGeneration: '11111111-1111-4111-8111-111111111111',
+    hasPending: true,
+    hydratedUserId: 'student-a',
+    confirmedBase: baseRev5,
+    remoteRow: { data: dev2PostRestoreRev5, revision: 5, updated_at: '2026-12-29T10:00:00Z' },
+    serverRecoveryGeneration: '22222222-2222-4222-8222-222222222222',
+    rpcHandler: async (name, args) => {
+      if (name === 'save_estudo_state_v2') {
+        assert.equal(args.p_expected_revision, 5);
+        assert.equal(args.p_expected_recovery_generation, '11111111-1111-4111-8111-111111111111');
+        return { data: [{ ok: false, stale: true, revision: 5, recovery_generation: '22222222-2222-4222-8222-222222222222' }], error: null };
+      }
+      throw new Error('RPC inesperada: ' + name);
+    }
+  });
+
+  await t.c.pushStudentState();
+  await flushMicrotasks();
+
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'save_estudo_state_v2').length, 1);
+  assert.ok(t.c.pendingSyncConflict);
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true, 'Mudança de recovery_generation deve bloquear auto-merge mesmo com rev 5 == rev 5');
+  assert.equal(t.c.confirmedMergeBase, null);
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'resolveSyncConflict').length, 0);
+});
+
+test('S2b-C9: defesa em profundidade pré-S2 (sem estudo_recovery_state) detecta colisão rev 5 == rev 5 via syncedDigest divergente', async () => {
+  const dev1Rev5 = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5'], 500);
+  const dev2PostRestoreRev5 = makeState(['ev-rev1', 'ev-post-restore-dev2'], 550);
+  const t = setupWithRecoveryGen({
+    cached: {
+      __estudoCache: true,
+      pending: false,
+      revision: 5,
+      syncedDigest: syncCore.computeStudentSnapshotDigest(dev1Rev5),
+      data: dev1Rev5
+    },
+    remoteRow: { data: dev2PostRestoreRev5, revision: 5, updated_at: '2026-12-29T10:00:00Z' },
+    serverRecoveryGeneration: null
+  });
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev4', 'ev-rev5']);
+  assert.ok(t.c.pendingSyncConflict, 'Mesmo sem tabela estudo_recovery_state, digest divergente na mesma rev deve abrir conflito manual');
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+});
+
+test('S2b-C10: controle negativo — mesma revisão (rev 5 == rev 5), mesma geração (G1 == G1) e digest idêntico sincroniza sem falso conflito', async () => {
+  const sameState = makeState(['ev-rev1', 'ev-rev5'], 500);
+  const t = setupWithRecoveryGen({
+    cached: {
+      __estudoCache: true,
+      pending: false,
+      revision: 5,
+      recoveryGeneration: '11111111-1111-4111-8111-111111111111',
+      data: sameState
+    },
+    remoteRow: { data: sameState, revision: 5, updated_at: '2026-12-29T10:00:00Z' },
+    serverRecoveryGeneration: '11111111-1111-4111-8111-111111111111'
+  });
+  // Usar o mesmo canonical digest produzido pelo cliente ao sincronizar
+  const canonicalDigest = t.c.computeStateDigest(sameState);
+  t.getCache().syncedDigest = canonicalDigest;
+  t.c.syncedSnapshotDigest = canonicalDigest;
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(t.c.pendingSyncConflict, null, 'Mesma revisão, mesma geração e mesmo digest nunca devem disparar falso conflito');
+  assert.equal(t.c.stateRevision, 5);
+  assert.equal(t.c.stateRecoveryGeneration, '11111111-1111-4111-8111-111111111111');
+  assert.equal(t.c.hasPendingCloudSync, false);
+});
+
+test('S2b-C11: defesa em profundidade pré-S2 — cache pendente offline na rev 5 NÃO sobrescreve rev 5 divergente quando syncedDigest diverge', async () => {
+  const baseDev1Rev5 = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5'], 500);
+  const dev1Offline = makeState(['ev-rev1', 'ev-rev4', 'ev-rev5', 'ev-offline'], 580);
+  const dev2PostRestoreRev5 = makeState(['ev-rev1', 'ev-post-restore-dev2'], 550);
+  const t = setupWithRecoveryGen({
+    cached: {
+      __estudoCache: true,
+      pending: true,
+      revision: 5,
+      data: dev1Offline
+    },
+    remoteRow: { data: dev2PostRestoreRev5, revision: 5, updated_at: '2026-12-29T10:00:00Z' },
+    serverRecoveryGeneration: null
+  });
+  const baseDigest = t.c.computeStateDigest(baseDev1Rev5);
+  t.getCache().syncedDigest = baseDigest;
+  t.c.syncedSnapshotDigest = baseDigest;
+
+  await t.c.loadFromCloud();
+  await flushMicrotasks();
+
+  assert.equal(t.log.rpcs.filter((r) => r.name === 'save_estudo_state' || r.name === 'save_estudo_state_v2').length, 0);
+  assert.ok(t.c.pendingSyncConflict, 'Cache pendente offline pré-S2 não pode sobrescrever rev 5 de outra linhagem');
+  assert.equal(t.c.pendingSyncConflict.manualOnly, true);
+  assert.deepEqual(t.c.db.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev4', 'ev-rev5', 'ev-offline']);
+});
+

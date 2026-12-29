@@ -2869,6 +2869,8 @@
     let isAdmin = false;
     let adminStatusConfirmed = false;
     let stateRevision = 0;
+    let stateRecoveryGeneration = null;
+    let syncedSnapshotDigest = null;
     let confirmedMergeBase = null;
     let authMode = 'login';
     let authGeneration = 0;
@@ -3548,10 +3550,16 @@
       const existingIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
         ? pendingManualSyncIntent : null;
       const manualSyncIntent = requestedIntent || existingIntent || null;
+      const currentRecoveryGen = typeof stateRecoveryGeneration !== 'undefined' && stateRecoveryGeneration
+        ? stateRecoveryGeneration : null;
+      const currentSyncedDigest = typeof syncedSnapshotDigest !== 'undefined' && syncedSnapshotDigest
+        ? syncedSnapshotDigest : null;
       const serialized = JSON.stringify({
         __estudoCache: true,
         revision: stateRevision,
         pending: true,
+        ...(currentRecoveryGen ? { recoveryGeneration: currentRecoveryGen } : {}),
+        ...(currentSyncedDigest ? { syncedDigest: currentSyncedDigest } : {}),
         ...(manualSyncIntent ? { manualSyncIntent } : {}),
         data: serializeStudentState(candidate),
         syncConflict: null,
@@ -3640,11 +3648,17 @@
         conflictResolutionOperation?.phase === 'rpc' && conflictResolutionOperation.ownerId === activeUser.id;
       const manualSyncIntent = typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent
         ? pendingManualSyncIntent : null;
+      const currentRecoveryGen = typeof stateRecoveryGeneration !== 'undefined' && stateRecoveryGeneration
+        ? stateRecoveryGeneration : null;
+      const currentSyncedDigest = typeof syncedSnapshotDigest !== 'undefined' && syncedSnapshotDigest
+        ? syncedSnapshotDigest : null;
       const hasUnconfirmedState = Boolean(hasPendingCloudSync || restorePending || resolutionPending || manualSyncIntent || pendingSyncConflict);
       const snapshot = JSON.stringify({
           __estudoCache: true,
           revision: stateRevision,
           pending: Boolean(hasPendingCloudSync || restorePending || resolutionPending || manualSyncIntent),
+          ...(currentRecoveryGen ? { recoveryGeneration: currentRecoveryGen } : {}),
+          ...(currentSyncedDigest ? { syncedDigest: currentSyncedDigest } : {}),
           ...(restorePending ? { restorePending: true } : {}),
           ...(resolutionPending ? { resolutionPending: true } : {}),
           ...(manualSyncIntent ? { manualSyncIntent } : {}),
@@ -3654,6 +3668,7 @@
             remoteRevision: Number(pendingSyncConflict.remoteRevision) || 0,
             remoteUpdatedAt: pendingSyncConflict.remoteUpdatedAt || null,
             manualOnly: Boolean(pendingSyncConflict.manualOnly),
+            ...(pendingSyncConflict.remoteRecoveryGeneration ? { remoteRecoveryGeneration: pendingSyncConflict.remoteRecoveryGeneration } : {}),
             detectedAt: pendingSyncConflict.detectedAt || new Date().toISOString()
           } : null,
           savedAt: new Date().toISOString()
@@ -3739,12 +3754,53 @@
         `${eventCount} compromisso(s)`, `Alteração: ${dateSummary}`].join(' · ');
     }
 
+    async function fetchServerRecoveryGeneration(ownerId, generation) {
+      if (!supabaseClient) return { supported: false, generation: null };
+      const isMissingTableErr = (err) => {
+        const code = String(err?.code || '');
+        const msg = String(err?.message || '');
+        const status = Number(err?.status) || 0;
+        return status === 404 || code === 'PGRST205' || code === '42P01' ||
+          /estudo_recovery_state|schema cache|does not exist/i.test(msg);
+      };
+      try {
+        const { data, error } = await (typeof runIdentityScoped === 'function'
+          ? runIdentityScoped(ownerId, generation, (signal) => {
+            const q = supabaseClient.from('estudo_recovery_state')
+              .select('recovery_generation').eq('id', 1);
+            return (signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : q).maybeSingle();
+          })
+          : supabaseClient.from('estudo_recovery_state')
+            .select('recovery_generation').eq('id', 1).maybeSingle());
+        if (error) {
+          if (isMissingTableErr(error)) return { supported: false, generation: null };
+          throw error;
+        }
+        const gen = data && typeof data.recovery_generation === 'string' && data.recovery_generation.trim()
+          ? data.recovery_generation.trim()
+          : null;
+        return gen ? { supported: true, generation: gen } : { supported: false, generation: null };
+      } catch (err) {
+        if (isMissingTableErr(err)) return { supported: false, generation: null };
+        throw err;
+      }
+    }
+
     function rememberConfirmedMergeBase(state, revision) {
       if (!activeUser || !Number.isSafeInteger(revision) || revision < 0 || !state || typeof state !== 'object') {
         confirmedMergeBase = null;
         return;
       }
       confirmedMergeBase = { ownerId: activeUser.id, revision, data: canonicalizeStudentStateForMerge(state) };
+    }
+
+    function computeStateDigest(state) {
+      if (!syncCore || typeof syncCore.computeStudentSnapshotDigest !== 'function') return null;
+      if (!state || typeof state !== 'object') return null;
+      const target = typeof canonicalizeStudentStateForMerge === 'function'
+        ? canonicalizeStudentStateForMerge(state)
+        : state;
+      return syncCore.computeStudentSnapshotDigest(target);
     }
 
     function canonicalizeStudentStateForMerge(state) {
@@ -3923,12 +3979,14 @@
       return true;
     }
 
-    function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true, manualOnly = false) {
+    function registerSyncConflict(remoteData, remoteRevision, remoteUpdatedAt, localRevision = stateRevision, canResolve = true, manualOnly = false, remoteRecoveryGeneration = null) {
       if (typeof conflictReorganizeMode !== 'undefined') conflictReorganizeMode = false;
       $('syncConflictTitle').textContent = 'Conflito entre dispositivos';
       const deliberateIntent = typeof pendingManualSyncIntent !== 'undefined' ? pendingManualSyncIntent : null;
       const serverRolledBack = (Number(localRevision) || 0) > (Number(remoteRevision) || 0);
-      const effectiveManualOnly = Boolean(manualOnly || deliberateIntent || serverRolledBack);
+      const localRecoveryGen = typeof stateRecoveryGeneration !== 'undefined' ? stateRecoveryGeneration : null;
+      const recoveryGenerationChanged = Boolean(remoteRecoveryGeneration && localRecoveryGen && remoteRecoveryGeneration !== localRecoveryGen);
+      const effectiveManualOnly = Boolean(manualOnly || deliberateIntent || serverRolledBack || recoveryGenerationChanged);
       if (effectiveManualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
       pendingSyncConflict = {
         remoteData: remoteData && typeof remoteData === 'object' ? remoteData : {},
@@ -3937,7 +3995,8 @@
         localRevision: Number(localRevision) || 0,
         detectedAt: new Date().toISOString(),
         canResolve: Boolean(canResolve),
-        manualOnly: effectiveManualOnly
+        manualOnly: effectiveManualOnly,
+        ...(remoteRecoveryGeneration ? { remoteRecoveryGeneration } : {})
       };
       stateRevision = Number(localRevision) || 0;
       hasPendingCloudSync = true;
@@ -3954,10 +4013,10 @@
           $('syncConflictDescription').textContent = cacheSaved
             ? 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto na nuvem. Nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
             : 'A exclusão dos dados pessoais encontrou uma alteração concorrente ou resultado incerto e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
-        } else if (serverRolledBack) {
+        } else if (serverRolledBack || recoveryGenerationChanged) {
           $('syncConflictDescription').textContent = cacheSaved
-            ? 'Este dispositivo possui uma versão mais recente do que a nuvem (possível restauração de backup no servidor). Seu progresso local foi preservado e nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
-            : 'Este dispositivo possui uma versão mais recente do que a nuvem e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
+            ? 'Este dispositivo possui uma versão de outra geração de recuperação ou mais recente do que a nuvem (possível restauração de backup no servidor). Seu progresso local foi preservado e nenhuma mesclagem automática foi aplicada; confira as duas versões antes de escolher.'
+            : 'Este dispositivo possui uma versão de outra geração de recuperação ou mais recente do que a nuvem e o cache local não pôde ser atualizado. Mantenha esta aba aberta ou exporte um backup antes de escolher.';
         } else {
           $('syncConflictDescription').textContent = cacheSaved
             ? 'A restauração não pôde ser concluída sem uma nova comparação. Seu progresso local foi preservado. Confira as duas versões antes de escolher.'
@@ -4013,9 +4072,14 @@
         if (!isCurrentRefresh()) return false;
         if (error) throw error;
         if (!remote) throw new Error('A versão remota da conta não está disponível para comparação.');
+        const recInfo = typeof fetchServerRecoveryGeneration === 'function'
+          ? await fetchServerRecoveryGeneration(ownerId, generation)
+          : { supported: false, generation: null };
+        if (!isCurrentRefresh()) return false;
+        const remoteGen = recInfo?.supported ? recInfo.generation : (initialConflict.remoteRecoveryGeneration || null);
         const manualOnly = Boolean(initialConflict.manualOnly || pendingSyncConflict?.manualOnly ||
           (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent));
-        registerSyncConflict(remote.data || {}, Number(remote.revision) || 0, remote.updated_at || null, localRevision, true, manualOnly);
+        registerSyncConflict(remote.data || {}, Number(remote.revision) || 0, remote.updated_at || null, localRevision, true, manualOnly, remoteGen);
         return true;
       } catch (err) {
         if (isCurrentRefresh()) {
@@ -4206,16 +4270,20 @@
         invalidatePendingReads();
         setSyncPill('saving', 'Resolvendo conflito...');
 
+        const expectedRecoveryGen = conflict.remoteRecoveryGeneration ||
+          (typeof stateRecoveryGeneration !== 'undefined' ? stateRecoveryGeneration : null);
+        const rpcName = expectedRecoveryGen ? 'resolve_estudo_sync_conflict_v3' : 'resolve_estudo_sync_conflict_v2';
         const rpcParams = {
           p_choice: rpcChoice,
           p_local_data: localSnapshot,
           p_final_data: finalData,
           p_expected_remote_revision: remoteRevision,
-          p_local_revision: localRevision
+          p_local_revision: localRevision,
+          ...(expectedRecoveryGen ? { p_expected_recovery_generation: expectedRecoveryGen } : {})
         };
         const rpcRes = await (typeof runIdentityScoped === 'function'
-          ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams))
-          : supabaseClient.rpc('resolve_estudo_sync_conflict_v2', rpcParams));
+          ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc(rpcName, rpcParams))
+          : supabaseClient.rpc(rpcName, rpcParams));
         const { data, error, status: rpcStatus, statusText: rpcStatusText } = rpcRes || {};
         if (!isCurrent()) {
           operation.phase = 'done';
@@ -4244,6 +4312,9 @@
             if (!Number.isSafeInteger(staleRevision) || staleRevision < 0) {
               throw new Error('O servidor retornou uma revisão inválida ao atualizar o conflito.');
             }
+            const staleGen = typeof result.recovery_generation === 'string' && result.recovery_generation.trim()
+              ? result.recovery_generation.trim() : expectedRecoveryGen;
+            const genChanged = Boolean(staleGen && expectedRecoveryGen && staleGen !== expectedRecoveryGen);
             operation.phase = 'done';
             releaseLock();
             invalidatePendingReads();
@@ -4253,7 +4324,8 @@
               new Date().toISOString(),
               localRevision,
               true,
-              Boolean(conflict.manualOnly || localChangedDuringRpc || (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent))
+              Boolean(conflict.manualOnly || genChanged || localChangedDuringRpc || (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent)),
+              staleGen
             );
             showToast('A nuvem recebeu outra alteração. Atualizamos a comparação para você decidir novamente.');
             return false;
@@ -4268,13 +4340,15 @@
           throw new Error('Resposta inesperada ao resolver o conflito.');
         }
 
+        const resolvedGen = typeof result.recovery_generation === 'string' && result.recovery_generation.trim()
+          ? result.recovery_generation.trim() : expectedRecoveryGen;
         const finalState = result.latest_data || (rpcChoice === 'cloud' ? (conflict.remoteData || {}) : (finalData || localSnapshot));
         if (localChangedDuringRpc) {
           // R-03: alterações locais feitas durante a RPC nunca são sobrescritas por applyLoadedDb.
           operation.phase = 'done';
           releaseLock();
           invalidatePendingReads();
-          registerSyncConflict(finalState, newRevision, new Date().toISOString(), localRevision, true, true);
+          registerSyncConflict(finalState, newRevision, new Date().toISOString(), localRevision, true, true, resolvedGen);
           showToast('Seu progresso mudou durante a resolução. Compare as versões antes de escolher.');
           return false;
         }
@@ -4284,6 +4358,10 @@
         invalidatePendingReads();
         applyLoadedDb(finalState);
         stateRevision = newRevision;
+        if (typeof stateRecoveryGeneration !== 'undefined' && resolvedGen) stateRecoveryGeneration = resolvedGen;
+        if (typeof syncedSnapshotDigest !== 'undefined' && typeof computeStateDigest === 'function') {
+          syncedSnapshotDigest = computeStateDigest(finalState);
+        }
         if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
         rememberConfirmedMergeBase(finalState, stateRevision);
         pendingSyncConflict = null;
@@ -4629,34 +4707,55 @@
             .select('data, revision, updated_at').eq('user_id', requestUserId).maybeSingle());
         if (!isCurrentRequest()) return false;
         if (error) throw error;
+        const recInfo = typeof fetchServerRecoveryGeneration === 'function'
+          ? await fetchServerRecoveryGeneration(requestUserId, requestGeneration)
+          : { supported: false, generation: null };
+        if (!isCurrentRequest()) return false;
+        const remoteGen = recInfo?.supported ? recInfo.generation : null;
+        const cachedGen = typeof cached?.recoveryGeneration === 'string' && cached.recoveryGeneration.trim()
+          ? cached.recoveryGeneration.trim() : null;
+        const memGen = typeof stateRecoveryGeneration !== 'undefined' && stateRecoveryGeneration
+          ? stateRecoveryGeneration : null;
+        const effectiveMemGen = memGen || cachedGen;
+        const genMismatchMem = Boolean(remote && remoteGen && effectiveMemGen && effectiveMemGen !== remoteGen);
+        const genMismatchCached = Boolean(remote && cached && cached.data && remoteGen && cachedGen && cachedGen !== remoteGen);
+        const calcDigest = (v) => (typeof computeStateDigest === 'function' ? computeStateDigest(v) : null);
+        const remoteDigest = remote ? calcDigest(remote.data || {}) : null;
+        const memSyncedDigest = (typeof syncedSnapshotDigest !== 'undefined' && syncedSnapshotDigest) || cached?.syncedDigest || null;
+        const cachedSyncedDigest = typeof cached?.syncedDigest === 'string' && cached.syncedDigest ? cached.syncedDigest : null;
         const uncertainNow = hasUncertainNow();
         const conflictNow = hasConflictNow();
         const deliberateIntentNow = getDeliberateIntentNow();
         if (preserveMemory()) {
           const remoteRevision = remote ? Number(remote.revision) || 0 : 0;
+          const sameRevDivergedMem = Boolean(remote && remoteRevision === localRevision && memSyncedDigest && remoteDigest && remoteDigest !== memSyncedDigest);
           hasPendingCloudSync = true;
           if (typeof pendingManualSyncIntent !== 'undefined' && deliberateIntentNow) {
             pendingManualSyncIntent = deliberateIntentNow;
           }
           if (uncertainNow) {
             // A-14 / R-03: restauração ou resolução de resultado incerto nunca autoriza push nem mesclagem automática.
+            if (typeof stateRecoveryGeneration !== 'undefined' && !stateRecoveryGeneration && cachedGen) stateRecoveryGeneration = cachedGen;
             if (remote) {
-              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, true);
+              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, true, remoteGen);
             } else {
-              registerSyncConflict({}, 0, null, localRevision, false, true);
+              registerSyncConflict({}, 0, null, localRevision, false, true, remoteGen);
               return false;
             }
-          } else if (conflictNow || (remote && remoteRevision !== localRevision)) {
-            const manualOnly = Boolean(deliberateIntentNow);
+          } else if (conflictNow || genMismatchMem || sameRevDivergedMem || (remote && remoteRevision !== localRevision)) {
+            const manualOnly = Boolean(deliberateIntentNow || genMismatchMem || sameRevDivergedMem);
             if (manualOnly && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            if (typeof stateRecoveryGeneration !== 'undefined' && !stateRecoveryGeneration && cachedGen) stateRecoveryGeneration = cachedGen;
             if (remote) {
-              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, manualOnly);
+              registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, localRevision, true, manualOnly, remoteGen);
             } else {
-              registerSyncConflict({}, 0, null, localRevision, false, manualOnly);
+              registerSyncConflict({}, 0, null, localRevision, false, manualOnly, remoteGen);
               return false;
             }
           } else {
             stateRevision = remote ? remoteRevision : 0;
+            if (typeof stateRecoveryGeneration !== 'undefined' && remoteGen) stateRecoveryGeneration = remoteGen;
+            if (typeof syncedSnapshotDigest !== 'undefined' && remoteDigest) syncedSnapshotDigest = remoteDigest;
             if (deliberateIntentNow) {
               if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             } else if (remote) {
@@ -4675,13 +4774,19 @@
           const remoteRevision = Number(remote.revision) || 0;
           const cachedRevision = Number(cached?.revision) || 0;
           const cachedAheadOfRemote = Boolean(cached && cached.data && cachedRevision > remoteRevision);
-          if (cached && (uncertainNow || cachedAheadOfRemote || (cached.pending && (conflictNow || cachedRevision !== remoteRevision)))) {
+          const sameRevDivergedCached = Boolean(cached && cached.data && cachedRevision === remoteRevision && cachedSyncedDigest && remoteDigest && remoteDigest !== cachedSyncedDigest);
+          const lineageBroken = Boolean(cachedAheadOfRemote || genMismatchCached || sameRevDivergedCached);
+          if (cached && (uncertainNow || lineageBroken || (cached.pending && (conflictNow || cachedRevision !== remoteRevision)))) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
-            if ((deliberateIntentNow || cachedAheadOfRemote) && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
+            if (typeof stateRecoveryGeneration !== 'undefined' && cachedGen) stateRecoveryGeneration = cachedGen;
+            if (typeof syncedSnapshotDigest !== 'undefined' && cachedSyncedDigest) syncedSnapshotDigest = cachedSyncedDigest;
+            if ((deliberateIntentNow || lineageBroken) && typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             applyLoadedDb(cached.data);
-            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow || deliberateIntentNow || cachedAheadOfRemote));
+            registerSyncConflict(remote.data || {}, remoteRevision, remote.updated_at, cachedRevision, true, Boolean(uncertainNow || deliberateIntentNow || lineageBroken), remoteGen);
           } else if (cached && cached.pending && cachedRevision === remoteRevision) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
+            if (typeof stateRecoveryGeneration !== 'undefined' && remoteGen) stateRecoveryGeneration = remoteGen;
+            if (typeof syncedSnapshotDigest !== 'undefined' && remoteDigest) syncedSnapshotDigest = remoteDigest;
             if (deliberateIntentNow) {
               if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
             } else {
@@ -4694,6 +4799,8 @@
           } else {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
             applyLoadedDb(remote.data || {}); stateRevision = remoteRevision;
+            if (typeof stateRecoveryGeneration !== 'undefined' && remoteGen) stateRecoveryGeneration = remoteGen;
+            if (typeof syncedSnapshotDigest !== 'undefined' && remoteDigest) syncedSnapshotDigest = remoteDigest;
             rememberConfirmedMergeBase(remote.data || {}, remoteRevision);
             hasPendingCloudSync = false; cloudStale = false; cloudReady = true;
             const cacheSaved = writeLocalNow();
@@ -4703,10 +4810,14 @@
           const initial = cached && cached.data ? cached.data : null;
           if (initial) applyLoadedDb(initial); else applyLoadedDb({});
           if (uncertainNow) {
-            registerSyncConflict({}, 0, null, Number(cached?.revision) || 0, false, true);
+            registerSyncConflict({}, 0, null, Number(cached?.revision) || 0, false, true, remoteGen);
             return false;
           }
           stateRevision = 0; cloudStale = false; cloudReady = true;
+          if (typeof stateRecoveryGeneration !== 'undefined' && remoteGen) stateRecoveryGeneration = remoteGen;
+          if (typeof syncedSnapshotDigest !== 'undefined') {
+            syncedSnapshotDigest = calcDigest(serializeStudentState(buildLoadedStudentDb({}, [])));
+          }
           if (hasStudentData(initial)) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = cached?.pending ? deliberateIntentNow : null;
             if (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) {
@@ -4746,7 +4857,8 @@
               localRevision,
               detectedAt: existing?.detectedAt || new Date().toISOString(),
               canResolve: false,
-              manualOnly: Boolean(uncertainNow || deliberateIntentNow)
+              manualOnly: Boolean(uncertainNow || deliberateIntentNow || existing?.manualOnly),
+              ...(existing?.remoteRecoveryGeneration ? { remoteRecoveryGeneration: existing.remoteRecoveryGeneration } : {})
             };
             cloudStale = true;
           }
@@ -4767,6 +4879,12 @@
         }
         if (cached && cached.data) {
           applyLoadedDb(cached.data); stateRevision = Number(cached.revision) || 0;
+          if (typeof stateRecoveryGeneration !== 'undefined' && cached.recoveryGeneration) {
+            stateRecoveryGeneration = cached.recoveryGeneration;
+          }
+          if (typeof syncedSnapshotDigest !== 'undefined' && cached.syncedDigest) {
+            syncedSnapshotDigest = cached.syncedDigest;
+          }
           if (cached.__estudoCache === true && !cached.pending && !cached.syncConflict && !deliberateIntentNow) {
             rememberConfirmedMergeBase(cached.data, stateRevision);
           } else if (deliberateIntentNow && typeof confirmedMergeBase !== 'undefined') {
@@ -4783,7 +4901,8 @@
               localRevision: Number(cached.revision) || 0,
               detectedAt: cached.syncConflict?.detectedAt || new Date().toISOString(),
               canResolve: false,
-              manualOnly: Boolean(uncertainNow || deliberateIntentNow)
+              manualOnly: Boolean(uncertainNow || deliberateIntentNow || cached.syncConflict?.manualOnly),
+              ...(cached.syncConflict?.remoteRecoveryGeneration ? { remoteRecoveryGeneration: cached.syncConflict.remoteRecoveryGeneration } : {})
             };
             cloudStale = true;
             if (pendingSyncConflict.manualOnly) {
@@ -4851,6 +4970,8 @@
             if (!isCurrentSave() || !cloudReady || cloudStale || restoreOperation?.phase === 'rpc' || conflictActive) return;
             const sentVersion = db.updatedAt;
             const expectedRevision = stateRevision;
+            const expectedRecoveryGen = typeof stateRecoveryGeneration !== 'undefined' && stateRecoveryGeneration
+              ? stateRecoveryGeneration : null;
             const payload = JSON.parse(JSON.stringify(serializeStudentState()));
             const sentSnapshot = JSON.stringify(payload);
             lastAttemptSnapshot = sentSnapshot;
@@ -4885,10 +5006,15 @@
               stateSizeWarningShown = false;
               if (!pushStudentState.permanentRejection) oversizedStateWarned = false;
             }
-            const saveArgs = { p_data: payload, p_expected_revision: expectedRevision };
+            const saveRpcName = expectedRecoveryGen ? 'save_estudo_state_v2' : 'save_estudo_state';
+            const saveArgs = {
+              p_data: payload,
+              p_expected_revision: expectedRevision,
+              ...(expectedRecoveryGen ? { p_expected_recovery_generation: expectedRecoveryGen } : {})
+            };
             const rpcRes = await (typeof runIdentityScoped === 'function'
-              ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc('save_estudo_state', saveArgs))
-              : supabaseClient.rpc('save_estudo_state', saveArgs));
+              ? runIdentityScoped(ownerId, generation, () => supabaseClient.rpc(saveRpcName, saveArgs))
+              : supabaseClient.rpc(saveRpcName, saveArgs));
             const { data, error, status: rpcStatus, statusText: rpcStatusText } = rpcRes || {};
             if (!isCurrentSave()) return;
             const rpcErr = typeof syncCore.normalizeRpcError === 'function'
@@ -4903,6 +5029,9 @@
               cloudStale = true;
               cloudReady = false;
               const localRevision = stateRevision;
+              const staleGen = typeof result.recovery_generation === 'string' && result.recovery_generation.trim()
+                ? result.recovery_generation.trim() : expectedRecoveryGen;
+              const genChanged = Boolean(staleGen && expectedRecoveryGen && staleGen !== expectedRecoveryGen);
               const { data: remote, error: remoteError } = await (typeof runIdentityScoped === 'function'
                 ? runIdentityScoped(ownerId, generation, (signal) => {
                   const q = supabaseClient
@@ -4917,19 +5046,25 @@
                   .eq('user_id', ownerId)
                   .maybeSingle());
               if (!isCurrentSave()) return;
-              const manualOnly = Boolean(typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent);
+              const manualOnly = Boolean((typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) || genChanged);
               if (remoteError) {
-                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false, manualOnly);
+                registerSyncConflict({}, Number(result.revision) || 0, null, localRevision, false, manualOnly, staleGen);
                 console.warn('Não foi possível consultar a versão concorrente:', remoteError);
               } else {
                 registerSyncConflict(remote?.data || {}, Number(remote?.revision ?? result.revision) || 0,
-                  remote?.updated_at || null, localRevision, true, manualOnly);
+                  remote?.updated_at || null, localRevision, true, manualOnly, staleGen);
               }
               return;
             }
             if (!result || result.ok !== true || !Number.isSafeInteger(Number(result.revision)) || Number(result.revision) !== expectedRevision + 1)
               throw new Error('Resposta inesperada ao salvar os dados.');
             stateRevision = Number(result.revision);
+            if (typeof stateRecoveryGeneration !== 'undefined' && typeof result.recovery_generation === 'string' && result.recovery_generation.trim()) {
+              stateRecoveryGeneration = result.recovery_generation.trim();
+            }
+            if (typeof syncedSnapshotDigest !== 'undefined' && typeof computeStateDigest === 'function') {
+              syncedSnapshotDigest = computeStateDigest(payload);
+            }
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = null;
             pushStudentState.permanentRejection = null;
             oversizedStateWarned = false;
@@ -5243,6 +5378,8 @@
         updatedAt: 0, srs: {}, srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
         studyEvents: [], bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} } };
       currentResultId = null; stateRevision = 0; hydratedUserId = null; confirmedMergeBase = null;
+      if (typeof stateRecoveryGeneration !== 'undefined') stateRecoveryGeneration = null;
+      if (typeof syncedSnapshotDigest !== 'undefined') syncedSnapshotDigest = null;
       pendingSyncConflict = null;
       pendingManualSyncIntent = null;
       restoreOperation = null; conflictResolutionOperation = null; versionHistoryRequest++;
@@ -5585,6 +5722,8 @@
       if (!activeUser || activeUser.id !== user.id) resetStudentStateInMemory();
       activeUser = user; userStorageKey = STORAGE_KEY + ':' + user.id;
       stateRevision = 0; cloudStale = false; cloudReady = false; hasPendingCloudSync = false;
+      if (typeof stateRecoveryGeneration !== 'undefined') stateRecoveryGeneration = null;
+      if (typeof syncedSnapshotDigest !== 'undefined') syncedSnapshotDigest = null;
       isAdmin = false; adminStatusConfirmed = false;
       $('navAdmin')?.classList.add('hidden');
       document.querySelectorAll?.('.admin-only')?.forEach((el) => el.classList.add('hidden'));

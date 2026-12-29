@@ -268,6 +268,20 @@
     return { permanent: false, oversized: false, code };
   }
 
+  function computeStudentSnapshotDigest(value) {
+    const str = JSON.stringify(stableStudentValue(value || {})) || '';
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= (ch + ((i & 0xff) << 1));
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0') + ':' + str.length;
+  }
+
   return Object.freeze({
     stableStudentValue,
     mergeStudentRecords,
@@ -276,6 +290,7 @@
     measureJsonBytes,
     measurePostgresJsonbTextBytes,
     normalizeRpcError,
-    isPermanentSyncRejection
+    isPermanentSyncRejection,
+    computeStudentSnapshotDigest
   });
 });

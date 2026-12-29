@@ -1,20 +1,20 @@
-// Exercício ponta a ponta do Bloco S2 (duas instâncias descartáveis Supabase CLI):
-// - Modo `seed`: cria 2 estudantes sintéticos + 1 admin na Instância #1, publica questões,
-//   grava estados + par de conflito (rev 3) e salva estado sintético temporário (sem logar segredos).
-// - Modo `advance`: avança o Estudante A na Instância #1 para rev 5 após o backup (simula RPO > 0).
-// - Modo `verify`: valida na Instância #2 restaurada (limpa):
-//     1) Invalidação de refresh_token antigo vs comportamento de access JWT (mesmo segredo vs segredo distinto);
-//     2) Login real com senhas originais (A, B, admin);
-//     3) Dados, isolamento A/B, privilégio admin, biblioteca e todas as travas S1 (A-04, A-09 8 RPCs + v1, A-16, A-22);
-//     4) Playwright real em Chromium: dispositivo com cache limpo (rev 5 > rev 3) e cache pendente offline (rev 6 > rev 4)
-//        reconectando contra servidor restaurado, sem perda silenciosa e com convergência confirmada;
-//     5) Medição do tempo total de recuperação descartável (em ms/s).
+// Exercício ponta a ponta do Bloco S2/S2b (duas instâncias descartáveis Supabase CLI):
+// Suporta dois modos de esquema via S2_SCHEMA_MODE:
+// - `post-s1-s2` (padrão): S1 + candidato aditivo S2 (`estudo_recovery_state`, `save_estudo_state_v2`,
+//   `resolve_estudo_sync_conflict_v3`), escrita concorrente durante exportação sob snapshot compartilhado,
+//   rotação G1 -> G2 na restauração, rejeição atômica em aba aberta e colisões Playwright (rev ==, rev >, pending offline).
+// - `pre-s1`: baseline hospedado atual (00-initial + 3 migrations, sem S1/S2), validando compatibilidade
+//   de backup/restauração, fallback gracioso sem `estudo_recovery_state` e defesa em profundidade via `syncedDigest`.
 const { chromium } = require('@playwright/test');
 const assert = require('node:assert/strict');
 const { randomUUID, createHmac } = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
+const syncCore = require(path.join(__dirname, '../../../public/sync-core.js'));
 
 const mode = process.argv[2];
+const schemaMode = process.env.S2_SCHEMA_MODE || 'post-s1-s2';
+const isPreS1 = schemaMode === 'pre-s1';
 const api = process.env.S2_API_URL || 'http://127.0.0.1:54321';
 const app = process.env.S2_APP_URL || 'http://127.0.0.1:4173';
 const anon = process.env.QA_ANON_KEY;
@@ -36,20 +36,20 @@ function makeState(events = [], updatedAt = 100) {
     updatedAt,
     srs: {},
     srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
-    studyEvents: events.map((id, i) => ({
+    studyEvents: events.map((id) => ({
       id,
       title: 'Evento ' + id,
+      type: 'goal',
       date: '2026-12-29',
-      type: 'estudo',
-      notes: 'Sintético S2',
-      createdAt: 1000 + i
+      completed: false,
+      notes: 'Sintético S2'
     })),
     bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
   };
 }
 
-async function req(path, method = 'GET', data, token = anon, key = anon) {
-  const res = await fetch(api + path, {
+async function req(urlPath, method = 'GET', data, token = anon, key = anon) {
+  const res = await fetch(api + urlPath, {
     method,
     headers: {
       apikey: key,
@@ -85,6 +85,12 @@ function signForeignJwt(sub) {
   return header + '.' + payload + '.' + sig;
 }
 
+async function getRecoveryGen(token) {
+  const r = await req('/rest/v1/estudo_recovery_state?id=eq.1&select=recovery_generation', 'GET', undefined, token);
+  if (!r.ok) return null;
+  return Array.isArray(r.body) && r.body[0]?.recovery_generation ? r.body[0].recovery_generation : null;
+}
+
 async function runSeed() {
   check(anon && service && stateFile, 'Variáveis QA_ANON_KEY, QA_SERVICE_KEY ou S2_STATE_FILE ausentes');
   const emailA = 's2-student-a@example.test';
@@ -98,7 +104,6 @@ async function runSeed() {
   const idB = await createUser(emailB, passB);
   const idAdmin = await createUser(emailAdmin, passAdmin);
 
-  // Promove admin na tabela estudo_admins via service_role
   const insAdm = await req('/rest/v1/estudo_admins', 'POST', { user_id: idAdmin }, service, service);
   check(insAdm.ok, 'Falha ao promover admin sintético S2: ' + insAdm.status);
 
@@ -113,42 +118,106 @@ async function runSeed() {
   }, tokAdmin);
   check(pubRes.ok && pubRes.body === 2, 'Publicação de questões sintéticas S2 falhou');
 
-  // Estudante A grava rev 1 -> rev 2 -> conflito v2 (rev 3 + par cloud/device)
   const loginA = await login(emailA, passA);
   check(loginA.ok && loginA.body.access_token && loginA.body.refresh_token, 'Login Estudante A na Instância #1 falhou');
   const tokA = loginA.body.access_token;
   const refreshA = loginA.body.refresh_token;
 
-  check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-rev1'], 100), p_expected_revision: 0 }, tokA)).body?.[0]?.ok, 'save A rev 1');
-  check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-rev1', 'ev-rev2'], 200), p_expected_revision: 1 }, tokA)).body?.[0]?.ok, 'save A rev 2');
-  const confA = await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v2', 'POST', {
-    p_choice: 'device',
-    p_local_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3'], 300),
-    p_final_data: null,
-    p_expected_remote_revision: 2,
-    p_local_revision: 2
-  }, tokA);
-  check(confA.ok && confA.body?.[0]?.ok && confA.body[0].revision === 3, 'resolve_estudo_sync_conflict_v2 A rev 3 falhou');
+  let initialRecoveryGen = null;
+  if (!isPreS1) {
+    initialRecoveryGen = await getRecoveryGen(tokA);
+    check(Boolean(initialRecoveryGen), 'estudo_recovery_state ausente na Instância #1 (modo post-s1-s2)');
+    check((await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(['ev-rev1'], 100),
+      p_expected_revision: 0,
+      p_expected_recovery_generation: initialRecoveryGen
+    }, tokA)).body?.[0]?.ok, 'save_estudo_state_v2 A rev 1');
+    check((await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(['ev-rev1', 'ev-rev2'], 200),
+      p_expected_revision: 1,
+      p_expected_recovery_generation: initialRecoveryGen
+    }, tokA)).body?.[0]?.ok, 'save_estudo_state_v2 A rev 2');
+    const confA = await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v3', 'POST', {
+      p_choice: 'device',
+      p_local_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3'], 300),
+      p_final_data: null,
+      p_expected_remote_revision: 2,
+      p_local_revision: 2,
+      p_expected_recovery_generation: initialRecoveryGen
+    }, tokA);
+    check(confA.ok && confA.body?.[0]?.ok && confA.body[0].revision === 3, 'resolve_estudo_sync_conflict_v3 A rev 3 falhou');
+  } else {
+    check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-rev1'], 100), p_expected_revision: 0 }, tokA)).body?.[0]?.ok, 'save A rev 1');
+    check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-rev1', 'ev-rev2'], 200), p_expected_revision: 1 }, tokA)).body?.[0]?.ok, 'save A rev 2');
+    const confA = await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v2', 'POST', {
+      p_choice: 'device',
+      p_local_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3'], 300),
+      p_final_data: null,
+      p_expected_remote_revision: 2,
+      p_local_revision: 2
+    }, tokA);
+    check(confA.ok && confA.body?.[0]?.ok && confA.body[0].revision === 3, 'resolve_estudo_sync_conflict_v2 A rev 3 falhou');
+  }
 
   const versA = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokA);
   check(versA.ok && versA.body.length === 2, 'Histórico de versões A na Instância #1 deveria ter 2 linhas');
 
-  // Estudante B grava rev 1
   const loginB = await login(emailB, passB);
   check(loginB.ok, 'Login Estudante B na Instância #1 falhou');
   const tokB = loginB.body.access_token;
   check((await req('/rest/v1/rpc/save_estudo_state', 'POST', { p_data: makeState(['ev-b1'], 150), p_expected_revision: 0 }, tokB)).body?.[0]?.ok, 'save B rev 1');
 
   fs.writeFileSync(stateFile, JSON.stringify({
+    schemaMode,
     emailA, passA, idA,
     emailB, passB, idB,
     emailAdmin, passAdmin, idAdmin,
     oldAccessTokenA: tokA,
     oldRefreshTokenA: refreshA,
-    versionIdA: versA.body[0].id
+    versionIdA: versA.body[0].id,
+    initialRecoveryGen
   }), { mode: 0o600 });
 
-  console.log('PASS [s2-seed]: Instância #1 povoada (A rev=3 + 2 snapshots, B rev=1, admin + 2 questões).');
+  console.log('PASS [s2-seed/' + schemaMode + ']: Instância #1 povoada (A rev=3 + 2 snapshots, B rev=1, admin + 2 questões, gen=' + (initialRecoveryGen || 'pre-s2') + ').');
+}
+
+// Escritas concorrentes durante backup-export.sh (prova snapshot compartilhado MVCC)
+async function runConcurrentWrite() {
+  const stopFile = process.env.S2_STOP_WRITER_FILE;
+  check(stopFile && stateFile, 'S2_STOP_WRITER_FILE ou S2_STATE_FILE ausentes');
+  const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const loginB = await login(st.emailB, st.passB);
+  const loginAdmin = await login(st.emailAdmin, st.passAdmin);
+  check(loginB.ok && loginAdmin.ok, 'Login para concurrent-write falhou');
+  const tokB = loginB.body.access_token;
+  const tokAdmin = loginAdmin.body.access_token;
+
+  let revB = 1;
+  let writes = 0;
+  const start = Date.now();
+  while (!fs.existsSync(stopFile) && Date.now() - start < 25000) {
+    writes++;
+    const events = ['ev-b1'];
+    for (let i = 1; i <= writes; i++) events.push('ev-b-conc-' + i);
+    const saveB = await req('/rest/v1/rpc/save_estudo_state', 'POST', {
+      p_data: makeState(events, 150 + writes * 10),
+      p_expected_revision: revB
+    }, tokB);
+    if (saveB.ok && saveB.body?.[0]?.ok) revB = saveB.body[0].revision;
+    if (writes === 2) {
+      await req('/rest/v1/rpc/publish_estudo_questions', 'POST', {
+        p_questions: [{
+          bankId: 'qa-s2-q-concurrent',
+          origin: 'Caderno S2 Concorrente',
+          enunciado: 'Questão publicada durante exportação de backup',
+          gabarito: 'D',
+          alternativas: { A: 'A', B: 'B', C: 'C', D: 'D', E: 'E' }
+        }]
+      }, tokAdmin);
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  console.log('PASS [s2-concurrent-write]: ' + writes + ' mutações concorrentes executadas em Estudante B + biblioteca durante a janela do backup (revB final=' + revB + ').');
 }
 
 async function runAdvance() {
@@ -172,7 +241,7 @@ async function runVerify() {
   const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const tRecoveryStart = Number(process.env.S2_RECOVERY_START_MS || Date.now());
 
-  // 1) Política de invalidação de sessões: diferenciação explícita entre refresh_token e access JWT
+  // 1) Política de invalidação de sessões: refresh_token vs access JWT
   const refreshAttempt = await req('/auth/v1/token?grant_type=refresh_token', 'POST', {
     refresh_token: st.oldRefreshTokenA
   });
@@ -186,11 +255,10 @@ async function runVerify() {
 
   const sameSecretRest = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, st.oldAccessTokenA);
   console.log(
-    'INFO [s2-tokens]: refresh_token antigo RECUSADO (HTTP ' + refreshAttempt.status + '); ' +
+    'INFO [s2-tokens/' + schemaMode + ']: refresh_token antigo RECUSADO (HTTP ' + refreshAttempt.status + '); ' +
     'GoTrue /auth/v1/user RECUSADO (HTTP ' + oldUserCall.status + '); ' +
     'JWT de segredo distinto RECUSADO (HTTP ' + foreignJwtCall.status + '); ' +
-    'JWT pré-restore com mesmo segredo em PostgREST stateless = HTTP ' + sameSecretRest.status +
-    ' (evidência de que rotação de JWT_SECRET ou novo projeto invalida imediatamente access JWTs, enquanto restore in-place sem rotação depende da expiração exp).'
+    'JWT pré-restore com mesmo segredo em PostgREST stateless = HTTP ' + sameSecretRest.status + '.'
   );
 
   // 2) Login real pós-restauração com as senhas originais (A, B, admin)
@@ -202,7 +270,7 @@ async function runVerify() {
   const tokB = loginB.body.access_token;
   const tokAdmin = loginAdmin.body.access_token;
 
-  // 3) Integridade dos dados, privilégios admin, isolamento A/B e todas as travas S1 via PostgREST real
+  // 3) Integridade de dados, privilégios admin, isolamento A/B e biblioteca
   const isAdmTrue = await req('/rest/v1/rpc/is_estudo_admin', 'POST', {}, tokAdmin);
   const isAdmFalse = await req('/rest/v1/rpc/is_estudo_admin', 'POST', {}, tokA);
   check(isAdmTrue.ok && isAdmTrue.body === true, 'Privilégio admin não restaurado');
@@ -215,14 +283,15 @@ async function runVerify() {
   check(!(await req('/rest/v1/rpc/publish_estudo_questions', 'POST', { p_questions: [] }, tokA)).ok, 'Não-admin publicou após restauração');
 
   const qs = await req('/rest/v1/rpc/get_estudo_questions', 'POST', { p_limit: 50, p_offset: 0 }, tokA);
-  check(qs.ok && qs.body.length === 3, 'Biblioteca restaurada deveria ter 3 questões, obteve ' + qs.body?.length);
+  check(qs.ok && qs.body.length >= 3, 'Biblioteca restaurada deveria ter ao menos 3 questões, obteve ' + qs.body?.length);
 
   const stateA = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
   check(stateA.ok && stateA.body.length === 1 && stateA.body[0].revision === 3, 'Estado A deveria estar na rev 3 pós-restauração');
   assert.deepEqual(stateA.body[0].data.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev2', 'ev-rev3']);
 
   const stateB = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idB, 'GET', undefined, tokB);
-  check(stateB.ok && stateB.body.length === 1 && stateB.body[0].revision === 1, 'Estado B deveria estar na rev 1 pós-restauração');
+  check(stateB.ok && stateB.body.length === 1 && stateB.body[0].revision >= 1, 'Estado B deveria estar íntegro (rev >= 1) pós-restauração');
+  check(stateB.body[0].data.studyEvents.some((e) => e.id === 'ev-b1'), 'Evento base de B ausente pós-restauração');
 
   // Isolamento estrito B -> A
   const crossRead = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokB);
@@ -231,125 +300,246 @@ async function runVerify() {
   check(crossVers.ok && crossVers.body.length === 0, 'Isolamento violado: B leu histórico de A');
   check(!(await req('/rest/v1/rpc/restore_estudo_state_version', 'POST', { p_version_id: st.versionIdA, p_expected_revision: 1 }, tokB)).ok, 'Isolamento violado: B restaurou snapshot de A');
 
-  // Travas S1 preservadas após restauração (A-04, A-09 8 RPCs + v1, A-16 pares, A-22 compatibilidade)
-  check(!(await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'PATCH', { data: { tamper: true } }, tokA)).ok, 'A-04 violado pós-restore: PATCH direto permitido');
-  check(!(await req('/rest/v1/estudo_student_states', 'POST', { user_id: st.idA, data: {} }, tokA)).ok, 'A-04 violado pós-restore: INSERT direto permitido');
-  for (const [rpcName, payload] of [
-    ['is_estudo_admin', {}],
-    ['get_estudo_questions', { p_limit: 10, p_offset: 0 }],
-    ['get_estudo_state_versions', { p_limit: 60 }],
-    ['save_estudo_state', { p_data: {}, p_expected_revision: 0 }],
-    ['publish_estudo_questions', { p_questions: [] }],
-    ['resolve_estudo_sync_conflict', { p_choice: 'device', p_local_data: {}, p_expected_remote_revision: 0, p_local_revision: 0 }],
-    ['resolve_estudo_sync_conflict_v2', { p_choice: 'device', p_local_data: {}, p_final_data: null, p_expected_remote_revision: 0, p_local_revision: 0 }],
-    ['restore_estudo_state_version', { p_version_id: randomUUID(), p_expected_revision: 0 }]
-  ]) {
-    check(!(await req('/rest/v1/rpc/' + rpcName, 'POST', payload)).ok, 'A-09 violado pós-restore: anon executou ' + rpcName);
-  }
-  check(!(await req('/rest/v1/rpc/resolve_estudo_sync_conflict', 'POST', { p_choice: 'device', p_local_data: makeState(), p_expected_remote_revision: 3, p_local_revision: 3 }, tokA)).ok, 'A-09 S1-B2 violado pós-restore: v1 executável');
-  const versA = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokA);
-  check(versA.ok && versA.body.length === 2 && versA.body[0].conflict_id === versA.body[1].conflict_id && versA.body[0].source === 'cloud' && versA.body[1].source === 'device', 'A-16 par íntegro cloud->device violado pós-restore');
+  // A-22 compatibilidade da biblioteca (tanto pré-S1 quanto pós-S1)
   check((await req('/rest/v1/estudo_bank_questions?select=id&limit=1', 'GET', undefined, tokA)).ok, 'A-22 compatibilidade main quebrada pós-restore');
   check(!(await req('/rest/v1/estudo_bank_questions?select=id&limit=1', 'GET')).ok, 'A-22 anon leu biblioteca pós-restore');
 
-  console.log('PASS [s2-postgrest]: Auth, isolamento A/B, admin, biblioteca, A-04, A-09 (8 RPCs + v1), A-16 e A-22 100% íntegros após restauração.');
+  let restoredGen = null;
+  if (isPreS1) {
+    // Em modo pré-S1, estudo_recovery_state NÃO existe e o frontend faz fallback gracioso
+    const recMissing = await req('/rest/v1/estudo_recovery_state?id=eq.1', 'GET', undefined, tokA);
+    check(!recMissing.ok && recMissing.status === 404, 'Modo pré-S1 não deveria possuir estudo_recovery_state');
+    const versA = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokA);
+    check(versA.ok && versA.body.length === 2, 'Histórico de versões A pré-S1 deveria ter 2 linhas');
+    console.log('PASS [s2-postgrest/pre-s1]: Auth, isolamento A/B, admin, biblioteca e 2 snapshots íntegros no esquema pré-S1.');
+  } else {
+    // Modo pós-S1 + S2: valida todas as travas S1 + rotação G1 -> G2 + ACLs de estudo_recovery_state/v2/v3
+    restoredGen = await getRecoveryGen(tokA);
+    check(Boolean(restoredGen) && restoredGen !== st.initialRecoveryGen,
+      'Geração de recuperação não foi rotacionada na restauração! old=' + st.initialRecoveryGen + ' new=' + restoredGen);
 
-  // 4) Playwright real contra a Instância #2 restaurada:
-  //    Cenário A: dispositivo com cache limpo na rev 5 (pending:false) vs servidor restaurado na rev 3
-  //    Cenário B: dispositivo com cache pendente na rev 6 (pending:true) abrindo offline e reconectando contra rev 4
+    check(!(await req('/rest/v1/estudo_recovery_state?id=eq.1', 'GET')).ok, 'anon leu estudo_recovery_state pós-restore');
+    check(!(await req('/rest/v1/estudo_recovery_state?id=eq.1', 'PATCH', { recovery_generation: randomUUID() }, tokA)).ok, 'authenticated alterou estudo_recovery_state');
+    check(!(await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', { p_data: {}, p_expected_revision: 0, p_expected_recovery_generation: restoredGen })).ok, 'anon executou save_estudo_state_v2');
+    check(!(await req('/rest/v1/rpc/resolve_estudo_sync_conflict_v3', 'POST', { p_choice: 'device', p_local_data: {}, p_final_data: null, p_expected_remote_revision: 0, p_local_revision: 0, p_expected_recovery_generation: restoredGen })).ok, 'anon executou resolve_estudo_sync_conflict_v3');
+
+    check(!(await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'PATCH', { data: { tamper: true } }, tokA)).ok, 'A-04 violado pós-restore: PATCH direto permitido');
+    check(!(await req('/rest/v1/estudo_student_states', 'POST', { user_id: st.idA, data: {} }, tokA)).ok, 'A-04 violado pós-restore: INSERT direto permitido');
+    for (const [rpcName, payload] of [
+      ['is_estudo_admin', {}],
+      ['get_estudo_questions', { p_limit: 10, p_offset: 0 }],
+      ['get_estudo_state_versions', { p_limit: 60 }],
+      ['save_estudo_state', { p_data: {}, p_expected_revision: 0 }],
+      ['publish_estudo_questions', { p_questions: [] }],
+      ['resolve_estudo_sync_conflict', { p_choice: 'device', p_local_data: {}, p_expected_remote_revision: 0, p_local_revision: 0 }],
+      ['resolve_estudo_sync_conflict_v2', { p_choice: 'device', p_local_data: {}, p_final_data: null, p_expected_remote_revision: 0, p_local_revision: 0 }],
+      ['restore_estudo_state_version', { p_version_id: randomUUID(), p_expected_revision: 0 }]
+    ]) {
+      check(!(await req('/rest/v1/rpc/' + rpcName, 'POST', payload)).ok, 'A-09 violado pós-restore: anon executou ' + rpcName);
+    }
+    check(!(await req('/rest/v1/rpc/resolve_estudo_sync_conflict', 'POST', { p_choice: 'device', p_local_data: makeState(), p_expected_remote_revision: 3, p_local_revision: 3 }, tokA)).ok, 'A-09 S1-B2 violado pós-restore: v1 executável');
+    const versA = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokA);
+    check(versA.ok && versA.body.length === 2 && versA.body[0].conflict_id === versA.body[1].conflict_id && versA.body[0].source === 'cloud' && versA.body[1].source === 'device', 'A-16 par íntegro cloud->device violado pós-restore');
+
+    // Dispositivo 2 avança servidor restaurado (G2) de rev 3 -> rev 4 -> rev 5 (colisão exata com Dispositivo 1 rev 5 de G1!)
+    check((await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-restore-dev2-rev4'], 410),
+      p_expected_revision: 3,
+      p_expected_recovery_generation: restoredGen
+    }, tokA)).body?.[0]?.ok, 'Dispositivo 2 falhou ao avançar rev 3 -> 4 em G2');
+    check((await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-restore-dev2-rev4', 'ev-post-restore-dev2-rev5'], 510),
+      p_expected_revision: 4,
+      p_expected_recovery_generation: restoredGen
+    }, tokA)).body?.[0]?.ok, 'Dispositivo 2 falhou ao avançar rev 4 -> 5 em G2');
+
+    // Prova atômica de aba aberta: Dispositivo 1 (G1, rev 5) tenta gravar sobre servidor (G2, rev 5) -> REJEITADO!
+    const openTabCollision = await req('/rest/v1/rpc/save_estudo_state_v2', 'POST', {
+      p_data: makeState(['ev-rev1', 'ev-dev1-open-tab-overwrite-attempt'], 600),
+      p_expected_revision: 5,
+      p_expected_recovery_generation: st.initialRecoveryGen
+    }, tokA);
+    check(openTabCollision.ok && openTabCollision.body?.[0]?.ok === false && openTabCollision.body[0].stale === true &&
+      openTabCollision.body[0].revision === 5 && openTabCollision.body[0].recovery_generation === restoredGen,
+      'Aba aberta em G1 rev 5 deveria ser rejeitada atomicamente contra G2 rev 5: ' + JSON.stringify(openTabCollision.body));
+
+    const checkUnchanged = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
+    assert.deepEqual(checkUnchanged.body[0].data.studyEvents.map((e) => e.id), [
+      'ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-restore-dev2-rev4', 'ev-post-restore-dev2-rev5'
+    ]);
+
+    console.log('PASS [s2-postgrest/post-s1-s2]: Auth, isolamento A/B, admin, S1 (A-04/A-09/A-16/A-22), rotação G1->G2 e rejeição atômica de aba aberta em colisão rev 5 == rev 5 100% íntegros.');
+  }
+
+  // 4) Playwright real em Chromium contra a Instância #2 restaurada
   const browser = await chromium.launch();
   try {
-    // --- Cenário A: cache limpo rev 5 > servidor restaurado rev 3 ---
-    const ctxA = await browser.newContext();
-    const pageA = await ctxA.newPage();
-    await pageA.route('**/*', (route) => {
-      const u = new URL(route.request().url());
-      return ['127.0.0.1', 'localhost', 'cdn.jsdelivr.net'].includes(u.hostname) ? route.continue() : route.abort();
-    });
-    const rev5Data = makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5'], 500);
-    await pageA.addInitScript(({ uid, payload }) => {
-      const key = 'estudo_student_cache_v1:' + uid;
-      if (!localStorage.getItem(key)) {
-        localStorage.setItem(key, JSON.stringify({ __estudoCache: true, revision: 5, pending: false, data: payload }));
-      }
-    }, { uid: st.idA, payload: rev5Data });
+    if (isPreS1) {
+      // Pré-S1: fallback gracioso sem estudo_recovery_state + defesa em profundidade via syncedDigest na mesma rev (rev 3 == rev 3)
+      const ctx = await browser.newContext();
+      const page = await ctx.newPage();
+      await page.route('**/*', (route) => {
+        const u = new URL(route.request().url());
+        return ['127.0.0.1', 'localhost', 'cdn.jsdelivr.net'].includes(u.hostname) ? route.continue() : route.abort();
+      });
+      await page.goto(app);
+      await page.locator('#authEmail').fill(st.emailA);
+      await page.locator('#authPassword').fill(st.passA);
+      await page.locator('#authSubmit').click();
+      await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 45000 });
+      await page.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
 
-    await pageA.goto(app);
-    await pageA.locator('#authEmail').fill(st.emailA);
-    await pageA.locator('#authPassword').fill(st.passA);
-    await pageA.locator('#authSubmit').click();
+      const cleanCache = await page.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
+      check(cleanCache.revision === 3 && Boolean(cleanCache.syncedDigest) && !cleanCache.recoveryGeneration,
+        'Cache pré-S1 deveria gravar syncedDigest e operar em fallback sem recoveryGeneration');
 
-    // Deve abrir modal de conflito manual (NÃO sobrescrever silenciosamente rev 5 com rev 3)
-    await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 45000 });
-    const descA = await pageA.locator('#syncConflictDescription').textContent();
-    check(/mais recente|backup|restaura/i.test(descA || ''), 'Descrição de rollback ausente no modal: ' + descA);
-    const cacheBeforeChoiceA = await pageA.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
-    assert.deepEqual(cacheBeforeChoiceA.data.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5']);
+      // Simula cache limpo de outra linhagem na mesma rev 3 (syncedDigest divergente) -> abre conflito manual!
+      const divergedRev3 = makeState(['ev-rev1', 'ev-pre-s1-dev1-diverged'], 320);
+      const divergedDigest = syncCore.computeStudentSnapshotDigest(divergedRev3);
+      await page.evaluate(({ uid, payload, digest }) => {
+        localStorage.setItem('estudo_student_cache_v1:' + uid, JSON.stringify({
+          __estudoCache: true,
+          revision: 3,
+          pending: false,
+          syncedDigest: digest,
+          data: payload
+        }));
+      }, { uid: st.idA, payload: divergedRev3, digest: divergedDigest });
 
-    // Estudante escolhe manter a versão deste dispositivo -> servidor converge na rev 4 com todos os 5 eventos
-    await pageA.locator('#btnKeepLocalVersion').click();
-    await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
-    await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
+      await page.reload();
+      await page.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 45000 });
+      await page.locator('#btnKeepLocalVersion').click();
+      await page.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
+      await page.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
 
-    const afterA = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
-    check(afterA.ok && afterA.body[0].revision === 4, 'Servidor deveria convergir na rev 4 após escolha local (obteve ' + afterA.body?.[0]?.revision + ')');
-    assert.deepEqual(afterA.body[0].data.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5']);
-    const versAfterA = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokA);
-    check(versAfterA.ok && versAfterA.body.length === 4, 'Histórico de versões deveria preservar o par original + par do rollback (4 linhas)');
+      const afterPreS1 = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
+      check(afterPreS1.ok && afterPreS1.body[0].revision === 4, 'Pré-S1 deveria convergir para rev 4 via resolve_estudo_sync_conflict_v2');
+      assert.deepEqual(afterPreS1.body[0].data.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-pre-s1-dev1-diverged']);
+      await ctx.close();
+    } else {
+      // --- Pós-S1+S2 Cenário A: colisão rev 5 == rev 5 (cache limpo G1 vs servidor restaurado+Dispositivo 2 em G2 rev 5) ---
+      const ctxA = await browser.newContext();
+      const pageA = await ctxA.newPage();
+      await pageA.route('**/*', (route) => {
+        const u = new URL(route.request().url());
+        return ['127.0.0.1', 'localhost', 'cdn.jsdelivr.net'].includes(u.hostname) ? route.continue() : route.abort();
+      });
+      const dev1Rev5 = makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5'], 500);
+      await pageA.addInitScript(({ uid, payload, gen, digest }) => {
+        const key = 'estudo_student_cache_v1:' + uid;
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, JSON.stringify({
+            __estudoCache: true,
+            revision: 5,
+            pending: false,
+            recoveryGeneration: gen,
+            syncedDigest: digest,
+            data: payload
+          }));
+        }
+      }, { uid: st.idA, payload: dev1Rev5, gen: st.initialRecoveryGen, digest: syncCore.computeStudentSnapshotDigest(dev1Rev5) });
 
-    // --- Cenário B: dispositivo com cache pendente rev 6 > servidor rev 4 abrindo offline e reconectando ---
-    const rev6Pending = makeState(['ev-rev1', 'ev-rev2', 'ev-rev3', 'ev-post-backup-rev4', 'ev-post-backup-rev5', 'ev-offline-s2'], 650);
-    await pageA.evaluate(({ uid, payload }) => {
-      localStorage.setItem('estudo_student_cache_v1:' + uid, JSON.stringify({
-        __estudoCache: true,
-        revision: 6,
-        pending: true,
-        data: payload
-      }));
-    }, { uid: st.idA, payload: rev6Pending });
+      await pageA.goto(app);
+      await pageA.locator('#authEmail').fill(st.emailA);
+      await pageA.locator('#authPassword').fill(st.passA);
+      await pageA.locator('#authSubmit').click();
 
-    let blockStateGet = true;
-    await pageA.route('**/rest/v1/estudo_student_states*', (route) => {
-      if (blockStateGet) return route.abort('internetdisconnected');
-      return route.continue();
-    });
+      await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 45000 });
+      const descA = await pageA.locator('#syncConflictDescription').textContent();
+      check(/geração de recuperação|backup|restaura/i.test(descA || ''), 'Descrição de geração de recuperação ausente no modal: ' + descA);
+      const cacheBeforeChoiceA = await pageA.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
+      assert.deepEqual(cacheBeforeChoiceA.data.studyEvents.map((e) => e.id), dev1Rev5.studyEvents.map((e) => e.id));
 
-    await pageA.reload();
-    await pageA.locator('.app-shell').waitFor({ state: 'visible', timeout: 45000 });
-    await pageA.locator('#syncStatus').filter({ hasText: /Offline/i }).waitFor({ timeout: 30000 });
-    const cacheOffline = await pageA.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
-    assert.deepEqual(cacheOffline.data.studyEvents.map((e) => e.id), rev6Pending.studyEvents.map((e) => e.id));
+      // Escolhe manter versão local -> resolve via resolve_estudo_sync_conflict_v3 para rev 6 (G2) arquivando Dispositivo 2!
+      await pageA.locator('#btnKeepLocalVersion').click();
+      await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
+      await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
 
-    // Reconexão online: consulta rev 4 restaurada vs rev 6 pendente -> exige escolha manual, sem auto-merge destrutivo
-    blockStateGet = false;
-    await pageA.evaluate(() => window.dispatchEvent(new Event('online')));
-    await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 30000 });
-    await pageA.locator('#btnKeepLocalVersion').click();
-    await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
-    await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
+      const afterA = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
+      check(afterA.ok && afterA.body[0].revision === 6, 'Servidor deveria convergir na rev 6 (G2), obteve ' + afterA.body?.[0]?.revision);
+      assert.deepEqual(afterA.body[0].data.studyEvents.map((e) => e.id), dev1Rev5.studyEvents.map((e) => e.id));
+      const cacheAfterA = await pageA.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
+      check(cacheAfterA.recoveryGeneration === restoredGen, 'Cache deveria adotar nova geração G2 após resolução');
 
-    const afterB = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
-    check(afterB.ok && afterB.body[0].revision === 5, 'Servidor deveria convergir na rev 5 após reconexão offline (obteve ' + afterB.body?.[0]?.revision + ')');
-    assert.deepEqual(afterB.body[0].data.studyEvents.map((e) => e.id), rev6Pending.studyEvents.map((e) => e.id));
+      // --- Cenário B: colisão rev remota MAIOR (rev 6 G2 > rev 5 G1, cache limpo!) ---
+      const dev1CleanOldGen = makeState(['ev-rev1', 'ev-dev1-clean-g1-rev5'], 490);
+      await pageA.evaluate(({ uid, payload, gen, digest }) => {
+        localStorage.setItem('estudo_student_cache_v1:' + uid, JSON.stringify({
+          __estudoCache: true,
+          revision: 5,
+          pending: false,
+          recoveryGeneration: gen,
+          syncedDigest: digest,
+          data: payload
+        }));
+      }, { uid: st.idA, payload: dev1CleanOldGen, gen: st.initialRecoveryGen, digest: syncCore.computeStudentSnapshotDigest(dev1CleanOldGen) });
 
-    await ctxA.close();
+      await pageA.reload();
+      await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 45000 });
+      const cacheBeforeChoiceB = await pageA.evaluate((uid) => JSON.parse(localStorage.getItem('estudo_student_cache_v1:' + uid)), st.idA);
+      assert.deepEqual(cacheBeforeChoiceB.data.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-dev1-clean-g1-rev5']);
+      // Escolhe versão da nuvem -> mantém rev 6 (G2), arquivando ev-dev1-clean-g1-rev5 no histórico!
+      await pageA.locator('#btnUseCloudVersion').click();
+      await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
+      await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
+
+      const versAfterB = await req('/rest/v1/rpc/get_estudo_state_versions', 'POST', { p_limit: 60 }, tokA);
+      check(versAfterB.ok && versAfterB.body.length === 6, 'Histórico deveria preservar 3 pares (6 linhas), obteve ' + versAfterB.body?.length);
+
+      // --- Cenário C: cache pendente offline na rev 6 (G1) reconectando contra rev 6 (G2) -> NÃO faz push cego! ---
+      const dev1OfflineRev6G1 = makeState(['ev-rev1', 'ev-offline-g1-rev6'], 660);
+      await pageA.evaluate(({ uid, payload, gen, digest }) => {
+        localStorage.setItem('estudo_student_cache_v1:' + uid, JSON.stringify({
+          __estudoCache: true,
+          revision: 6,
+          pending: true,
+          recoveryGeneration: gen,
+          syncedDigest: digest,
+          data: payload
+        }));
+      }, { uid: st.idA, payload: dev1OfflineRev6G1, gen: st.initialRecoveryGen, digest: syncCore.computeStudentSnapshotDigest(dev1OfflineRev6G1) });
+
+      let blockStateGet = true;
+      await pageA.route('**/rest/v1/estudo_student_states*', (route) => {
+        if (blockStateGet) return route.abort('internetdisconnected');
+        return route.continue();
+      });
+
+      await pageA.reload();
+      await pageA.locator('.app-shell').waitFor({ state: 'visible', timeout: 45000 });
+      await pageA.locator('#syncStatus').filter({ hasText: /Offline/i }).waitFor({ timeout: 30000 });
+
+      blockStateGet = false;
+      await pageA.evaluate(() => window.dispatchEvent(new Event('online')));
+      await pageA.locator('#syncConflictModal').waitFor({ state: 'visible', timeout: 30000 });
+      await pageA.locator('#btnKeepLocalVersion').click();
+      await pageA.locator('#syncConflictModal').waitFor({ state: 'hidden', timeout: 30000 });
+      await pageA.locator('#syncStatus').filter({ hasText: 'Sincronizado' }).waitFor({ timeout: 30000 });
+
+      const afterC = await req('/rest/v1/estudo_student_states?user_id=eq.' + st.idA, 'GET', undefined, tokA);
+      check(afterC.ok && afterC.body[0].revision === 7, 'Servidor deveria convergir na rev 7 (G2), obteve ' + afterC.body?.[0]?.revision);
+      assert.deepEqual(afterC.body[0].data.studyEvents.map((e) => e.id), ['ev-rev1', 'ev-offline-g1-rev6']);
+
+      await ctxA.close();
+    }
   } finally {
     await browser.close();
   }
 
   const totalRecoveryMs = Date.now() - tRecoveryStart;
   console.log(
-    'PASS [s2-playwright-rollback]: cache limpo (rev 5 > rev 3) e cache pendente offline (rev 6 > rev 4) preservados sem perda silenciosa e convergidos no servidor restaurado. ' +
-    'Tempo integral medido de recuperação descartável (boot Instância #2 + restore + validação + app funcional) = ' +
+    'PASS [s2-playwright/' + schemaMode + ']: cenários pós-restauração validados sem perda silenciosa e com convergência confirmada. ' +
+    'Tempo integral medido de recuperação descartável = ' +
     totalRecoveryMs + ' ms (' + (totalRecoveryMs / 1000).toFixed(1) + ' s; métrica sintética descartável, não SLA hospedado).'
   );
 }
 
 (async () => {
   if (mode === 'seed') await runSeed();
+  else if (mode === 'concurrent-write') await runConcurrentWrite();
   else if (mode === 'advance') await runAdvance();
   else if (mode === 'verify') await runVerify();
-  else throw new Error('Modo inválido: use seed | advance | verify');
+  else throw new Error('Modo inválido: use seed | concurrent-write | advance | verify');
 })().catch((err) => {
   console.error('FALHA [test-backup-restore-e2e]:', err && err.message ? err.message : err);
   process.exitCode = 1;

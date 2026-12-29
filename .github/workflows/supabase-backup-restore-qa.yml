@@ -11,7 +11,8 @@ concurrency:
   group: estudo-backup-restore-qa-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  backup-restore:
+  pre-s1-compat:
+    name: Backup e Restauração — Esquema Pré-S1 (baseline atual)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -27,7 +28,6 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq age curl ca-certificates gnupg
-          # Garante pg_dump e psql versão 17 (compatível com PostgreSQL 17 do Supabase)
           if ! pg_dump --version 2>/dev/null | grep -q ' 17\.'; then
             sudo install -d /usr/share/postgresql-common/pgdg
             curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
@@ -35,14 +35,171 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq postgresql-client-17
           fi
-          pg_dump --version
-          psql --version
-          age --version
+          pg_dump --version && psql --version && age --version
           npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Executar suíte Node (incluindo regressões S2 rollback)
+      - name: "Instância 1 (Pré-S1) — semear baseline atual e exportar backup criptografado"
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/estudo-pres1-src" "$RUNNER_TEMP/estudo-pres1-backups" "$RUNNER_TEMP/estudo-pres1-keys"
+          cd "$RUNNER_TEMP/estudo-pres1-src"
+          supabase init
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('supabase/config.toml')
+          s = p.read_text()
+          s = re.sub(r'(?m)^site_url\s*=.*$', 'site_url = "http://127.0.0.1:4173"', s)
+          s = re.sub(r'(?m)^additional_redirect_urls\s*=.*$', 'additional_redirect_urls = ["http://127.0.0.1:4173"]', s)
+          s, n = re.subn(r'(?m)^minimum_password_length\s*=.*$', 'minimum_password_length = 12', s)
+          assert n == 1
+          p.write_text(s)
+          PY
+          mkdir -p supabase/migrations
+          # Apenas baseline hospedado atual (SEM candidatos S1 nem S2)
+          cp "$GITHUB_WORKSPACE/supabase/bootstrap/00-initial.sql" supabase/migrations/20261226000000_bootstrap.sql
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          supabase start > "$RUNNER_TEMP/pres1-src-start.log" 2>&1 || { echo "::error::Falha em supabase start (pré-S1 origem)"; tail -n 40 "$RUNNER_TEMP/pres1-src-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/pres1-src.env"
+          chmod 600 "$RUNNER_TEMP/pres1-src.env"
+
+          source "$RUNNER_TEMP/pres1-src.env"
+          echo "::add-mask::$ANON_KEY"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+          export QA_ANON_KEY="$ANON_KEY" QA_SERVICE_KEY="$SERVICE_ROLE_KEY"
+          export S2_API_URL="$API_URL" S2_STATE_FILE="$RUNNER_TEMP/pres1-state.json" S2_SCHEMA_MODE="pre-s1"
+
+          cd "$GITHUB_WORKSPACE"
+          node supabase/qa/backup/run-backup-restore-e2e.cjs seed
+
+          age-keygen -o "$RUNNER_TEMP/estudo-pres1-keys/ephemeral.key" 2>"$RUNNER_TEMP/estudo-pres1-keys/pub.txt"
+          chmod 600 "$RUNNER_TEMP/estudo-pres1-keys/ephemeral.key"
+          PUB_KEY="$(grep -Eo 'age1[0-9a-z]+' "$RUNNER_TEMP/estudo-pres1-keys/pub.txt" | head -n 1)"
+          printf '%s\n' "$PUB_KEY" > "$RUNNER_TEMP/estudo-pres1-keys/ephemeral.pub"
+
+          ESTUDO_BACKUP_DB_URL="$DB_URL" \
+          ESTUDO_BACKUP_AGE_RECIPIENT_FILE="$RUNNER_TEMP/estudo-pres1-keys/ephemeral.pub" \
+          ESTUDO_BACKUP_OUT_DIR="$RUNNER_TEMP/estudo-pres1-backups" \
+          ESTUDO_BACKUP_LABEL="qa-pre-s1" \
+          ESTUDO_BACKUP_ENV="disposable-ci-pre-s1" \
+            bash supabase/qa/backup/backup-export.sh
+
+          LATEST_NAME="$(cat "$RUNNER_TEMP/estudo-pres1-backups/LATEST.txt")"
+          BACKUP_PATH="$RUNNER_TEMP/estudo-pres1-backups/$LATEST_NAME"
+          bash supabase/qa/backup/backup-verify.sh "$BACKUP_PATH" --identity "$RUNNER_TEMP/estudo-pres1-keys/ephemeral.key"
+
+          cd "$RUNNER_TEMP/estudo-pres1-src"
+          supabase stop --no-backup
+      - name: "Instância 2 (limpa) — restaurar backup Pré-S1 e validar compatibilidade + fallback"
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          T_RECOVERY_START="$(node -e 'console.log(Date.now())')"
+
+          mkdir -p "$RUNNER_TEMP/estudo-pres1-dst"
+          cd "$RUNNER_TEMP/estudo-pres1-dst"
+          supabase init
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('supabase/config.toml')
+          s = p.read_text()
+          s = re.sub(r'(?m)^site_url\s*=.*$', 'site_url = "http://127.0.0.1:4173"', s)
+          s = re.sub(r'(?m)^additional_redirect_urls\s*=.*$', 'additional_redirect_urls = ["http://127.0.0.1:4173"]', s)
+          s, n = re.subn(r'(?m)^minimum_password_length\s*=.*$', 'minimum_password_length = 12', s)
+          assert n == 1
+          p.write_text(s)
+          PY
+          supabase start > "$RUNNER_TEMP/pres1-dst-start.log" 2>&1 || { echo "::error::Falha em supabase start (pré-S1 destino)"; tail -n 40 "$RUNNER_TEMP/pres1-dst-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/pres1-dst.env"
+          chmod 600 "$RUNNER_TEMP/pres1-dst.env"
+
+          source "$RUNNER_TEMP/pres1-dst.env"
+          echo "::add-mask::$ANON_KEY"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+
+          SENTINEL="s2-pres1-$(node -e 'console.log(require("node:crypto").randomUUID())')"
+          PG_EXPORTS="$(DB_URL="$DB_URL" node "$GITHUB_WORKSPACE/supabase/qa/backup/parse-db-url.cjs" DB_URL --loopback-only)"
+          eval "$PG_EXPORTS"
+          psql -X -q -v ON_ERROR_STOP=1 -c "
+            create schema _estudo_disposable_restore_target;
+            create table _estudo_disposable_restore_target.marker(sentinel text primary key);
+            insert into _estudo_disposable_restore_target.marker values ('${SENTINEL}');
+          "
+
+          cd "$GITHUB_WORKSPACE"
+          LATEST_NAME="$(cat "$RUNNER_TEMP/estudo-pres1-backups/LATEST.txt")"
+          BACKUP_PATH="$RUNNER_TEMP/estudo-pres1-backups/$LATEST_NAME"
+
+          RESTORE_OUT="$(ESTUDO_RESTORE_DB_URL="$DB_URL" \
+          ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-pres1-keys/ephemeral.key" \
+          ESTUDO_RESTORE_CONFIRM_DISPOSABLE="YES_DISPOSABLE_ONLY" \
+          ESTUDO_RESTORE_EXPECTED_SENTINEL="$SENTINEL" \
+            bash supabase/qa/backup/backup-restore-disposable.sh "$BACKUP_PATH")"
+          echo "$RESTORE_OUT"
+          echo "::notice::$RESTORE_OUT"
+
+          psql -X -q -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema';"
+          sleep 2
+
+          ANON_KEY="$ANON_KEY" node -e 'if(!process.env.ANON_KEY) process.exit(1); require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.ANON_KEY})+";\n")'
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory public >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+
+          VERIFY_OUT="$(QA_ANON_KEY="$ANON_KEY" \
+          S2_API_URL="$API_URL" \
+          S2_APP_URL="http://127.0.0.1:4173" \
+          S2_STATE_FILE="$RUNNER_TEMP/pres1-state.json" \
+          S2_SCHEMA_MODE="pre-s1" \
+          S2_RECOVERY_START_MS="$T_RECOVERY_START" \
+            node supabase/qa/backup/run-backup-restore-e2e.cjs verify)"
+          echo "$VERIFY_OUT"
+          echo "$VERIFY_OUT" | while IFS= read -r line; do echo "::notice::$line"; done
+      - name: Encerrar instâncias Pré-S1 e limpar temporários
+        if: always()
+        run: |
+          for d in "$RUNNER_TEMP/estudo-pres1-src" "$RUNNER_TEMP/estudo-pres1-dst"; do
+            if [ -d "$d" ]; then
+              (cd "$d" && supabase stop --no-backup) || true
+            fi
+          done
+          rm -rf "$RUNNER_TEMP/estudo-pres1-backups" "$RUNNER_TEMP/estudo-pres1-keys" "$RUNNER_TEMP/pres1-state.json" "$RUNNER_TEMP/pres1-src.env" "$RUNNER_TEMP/pres1-dst.env" || true
+
+  post-s1-s2-recovery:
+    name: Backup e Restauração — Pós-S1+S2 (snapshot concorrente, stubs, colisões)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.79.0
+      - name: Instalar age, cliente PostgreSQL 17 e Playwright
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age curl ca-certificates gnupg
+          if ! pg_dump --version 2>/dev/null | grep -q ' 17\.'; then
+            sudo install -d /usr/share/postgresql-common/pgdg
+            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client-17
+          fi
+          pg_dump --version && psql --version && age --version
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Executar suíte Node (incluindo regressões S2/S2b)
         run: npm test
-      - name: "Instância 1 (origem) — semear, exportar backup criptografado e testar cenários negativos"
+      - name: "Instância 1 (Pós-S1+S2) — semear, exportar sob escritas concorrentes e testar 14 cenários negativos"
         shell: bash
         run: |
           set -euo pipefail
@@ -68,6 +225,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-rpc-grants.sql" supabase/migrations/20261228000002_candidate_rpc_grants.sql
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-version-retention.sql" supabase/migrations/20261228000003_candidate_version_retention.sql
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-deprecate-conflict-v1.sql" supabase/migrations/20261228000004_candidate_deprecate_conflict_v1.sql
+          cp "$GITHUB_WORKSPACE/supabase/qa/candidate-recovery-generation.sql" supabase/migrations/20261229000001_candidate_recovery_generation.sql
           supabase start > "$RUNNER_TEMP/s2-src-start.log" 2>&1 || { echo "::error::Falha em supabase start (origem)"; tail -n 40 "$RUNNER_TEMP/s2-src-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
           supabase status -o env > "$RUNNER_TEMP/s2-src.env"
           chmod 600 "$RUNNER_TEMP/s2-src.env"
@@ -76,42 +234,51 @@ jobs:
           echo "::add-mask::$ANON_KEY"
           echo "::add-mask::$SERVICE_ROLE_KEY"
           export QA_ANON_KEY="$ANON_KEY" QA_SERVICE_KEY="$SERVICE_ROLE_KEY"
-          export S2_API_URL="$API_URL" S2_STATE_FILE="$RUNNER_TEMP/s2-state.json"
+          export S2_API_URL="$API_URL" S2_STATE_FILE="$RUNNER_TEMP/s2-state.json" S2_SCHEMA_MODE="post-s1-s2"
 
           cd "$GITHUB_WORKSPACE"
-          node supabase/qa/backup/run-backup-restore-e2e.cjs seed || { echo "::error::Falha em run-backup-restore-e2e.cjs seed"; exit 1; }
+          node supabase/qa/backup/run-backup-restore-e2e.cjs seed
 
-          # Gera par de chaves age efêmero (somente para esta execução descartável)
           age-keygen -o "$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" 2>"$RUNNER_TEMP/estudo-s2-keys/pub.txt"
           chmod 600 "$RUNNER_TEMP/estudo-s2-keys/ephemeral.key"
           PUB_KEY="$(grep -Eo 'age1[0-9a-z]+' "$RUNNER_TEMP/estudo-s2-keys/pub.txt" | head -n 1)"
           printf '%s\n' "$PUB_KEY" > "$RUNNER_TEMP/estudo-s2-keys/ephemeral.pub"
 
-          # Exportação criptografada no estado rev=3
+          # Escritas concorrentes durante backup-export.sh para provar snapshot compartilhado MVCC
+          STOP_FILE="$RUNNER_TEMP/s2-stop-writer"
+          rm -f "$STOP_FILE"
+          S2_STOP_WRITER_FILE="$STOP_FILE" node supabase/qa/backup/run-backup-restore-e2e.cjs concurrent-write > "$RUNNER_TEMP/s2-writer.log" 2>&1 &
+          WRITER_PID=$!
+          sleep 0.3
+
           ESTUDO_BACKUP_DB_URL="$DB_URL" \
           ESTUDO_BACKUP_AGE_RECIPIENT_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.pub" \
           ESTUDO_BACKUP_OUT_DIR="$RUNNER_TEMP/estudo-s2-backups" \
           ESTUDO_BACKUP_LABEL="qa-synthetic" \
           ESTUDO_BACKUP_ENV="disposable-ci" \
-            bash supabase/qa/backup/backup-export.sh 2>"$RUNNER_TEMP/s2-step.err" || { echo "::error::Falha em backup-export.sh: $(tail -n 3 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
+            bash supabase/qa/backup/backup-export.sh
+
+          touch "$STOP_FILE"
+          wait "$WRITER_PID"
+          cat "$RUNNER_TEMP/s2-writer.log"
+          echo "::notice::$(tail -n 1 "$RUNNER_TEMP/s2-writer.log")"
 
           LATEST_NAME="$(cat "$RUNNER_TEMP/estudo-s2-backups/LATEST.txt")"
           BACKUP_PATH="$RUNNER_TEMP/estudo-s2-backups/$LATEST_NAME"
-          bash supabase/qa/backup/backup-verify.sh "$BACKUP_PATH" --identity "$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" 2>"$RUNNER_TEMP/s2-step.err" || { echo "::error::Falha em backup-verify.sh: $(tail -n 3 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
+          bash supabase/qa/backup/backup-verify.sh "$BACKUP_PATH" --identity "$RUNNER_TEMP/estudo-s2-keys/ephemeral.key"
 
           # Avança Estudante A na Instância 1 para rev 5 (simula progresso pós-backup / RPO > 0)
-          node supabase/qa/backup/run-backup-restore-e2e.cjs advance || { echo "::error::Falha em run-backup-restore-e2e.cjs advance"; exit 1; }
+          node supabase/qa/backup/run-backup-restore-e2e.cjs advance
 
-          # Testes negativos: corrupção, manifesto adulterado, chave errada, falha/interrupção e travas de destino
+          # 14 testes negativos: fail-closed stubs (0 chamadas ao banco), PGHOSTADDR, ?hostaddr=, colisões de nome, corrupção, chave errada
           ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
           ESTUDO_BACKUP_AGE_RECIPIENT="$PUB_KEY" \
           ESTUDO_POPULATED_LOCAL_DB_URL="$DB_URL" \
-            bash supabase/qa/backup/test-backup-scripts.sh "$BACKUP_PATH" 2>"$RUNNER_TEMP/s2-step.err" || { echo "::error::Falha em test-backup-scripts.sh: $(tail -n 3 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
+            bash supabase/qa/backup/test-backup-scripts.sh "$BACKUP_PATH"
 
-          # Encerra Instância 1 completamente antes de subir a Instância 2 limpa
           cd "$RUNNER_TEMP/estudo-s2-src"
           supabase stop --no-backup
-      - name: "Instância 2 (limpa) — restaurar backup, validar Auth/RLS/ACLs/rollback e medir RTO descartável"
+      - name: "Instância 2 (limpa) — restaurar, rotacionar G1->G2, validar FKs/RLS/ACLs e colisões Playwright"
         shell: bash
         run: |
           set -euo pipefail
@@ -132,7 +299,6 @@ jobs:
           assert n == 1
           p.write_text(s)
           PY
-          # NOTA: Instância 2 sobe SEM nenhuma migration da aplicação — todo schema/dados virão do backup!
           supabase start > "$RUNNER_TEMP/s2-dst-start.log" 2>&1 || { echo "::error::Falha em supabase start (destino)"; tail -n 40 "$RUNNER_TEMP/s2-dst-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
           supabase status -o env > "$RUNNER_TEMP/s2-dst.env"
           chmod 600 "$RUNNER_TEMP/s2-dst.env"
@@ -141,9 +307,9 @@ jobs:
           echo "::add-mask::$ANON_KEY"
           echo "::add-mask::$SERVICE_ROLE_KEY"
 
-          # Grava sentinela descartável exclusiva desta instância limpa (usando PG* via env, sem senha em argv)
           SENTINEL="s2-disposable-$(node -e 'console.log(require("node:crypto").randomUUID())')"
-          eval "$(DB_URL="$DB_URL" node "$GITHUB_WORKSPACE/supabase/qa/backup/parse-db-url.cjs" DB_URL --loopback-only)"
+          PG_EXPORTS="$(DB_URL="$DB_URL" node "$GITHUB_WORKSPACE/supabase/qa/backup/parse-db-url.cjs" DB_URL --loopback-only)"
+          eval "$PG_EXPORTS"
           psql -X -q -v ON_ERROR_STOP=1 -c "
             create schema _estudo_disposable_restore_target;
             create table _estudo_disposable_restore_target.marker(sentinel text primary key);
@@ -158,15 +324,13 @@ jobs:
           ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
           ESTUDO_RESTORE_CONFIRM_DISPOSABLE="YES_DISPOSABLE_ONLY" \
           ESTUDO_RESTORE_EXPECTED_SENTINEL="$SENTINEL" \
-            bash supabase/qa/backup/backup-restore-disposable.sh "$BACKUP_PATH" 2>"$RUNNER_TEMP/s2-step.err")" || { echo "::error::Falha em backup-restore-disposable.sh: $(tail -n 5 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
+            bash supabase/qa/backup/backup-restore-disposable.sh "$BACKUP_PATH")"
           echo "$RESTORE_OUT"
           echo "::notice::$RESTORE_OUT"
 
-          # Recarrega cache de schema do PostgREST após restauração DDL
           psql -X -q -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema';"
           sleep 2
 
-          # Sobe frontend local apontado para a Instância 2 restaurada e executa verificação integral + Playwright
           ANON_KEY="$ANON_KEY" node -e 'if(!process.env.ANON_KEY) process.exit(1); require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.ANON_KEY})+";\n")'
           python3 -m http.server 4173 --bind 127.0.0.1 --directory public >/dev/null 2>&1 &
           server=$!
@@ -177,11 +341,12 @@ jobs:
           S2_API_URL="$API_URL" \
           S2_APP_URL="http://127.0.0.1:4173" \
           S2_STATE_FILE="$RUNNER_TEMP/s2-state.json" \
+          S2_SCHEMA_MODE="post-s1-s2" \
           S2_RECOVERY_START_MS="$T_RECOVERY_START" \
-            node supabase/qa/backup/run-backup-restore-e2e.cjs verify 2>"$RUNNER_TEMP/s2-step.err")" || { echo "::error::Falha em run-backup-restore-e2e.cjs verify: $(tail -n 5 "$RUNNER_TEMP/s2-step.err" | tr '\n' ' ')"; cat "$RUNNER_TEMP/s2-step.err"; exit 1; }
+            node supabase/qa/backup/run-backup-restore-e2e.cjs verify)"
           echo "$VERIFY_OUT"
           echo "$VERIFY_OUT" | while IFS= read -r line; do echo "::notice::$line"; done
-      - name: Encerrar instâncias descartáveis e limpar temporários
+      - name: Encerrar instâncias Pós-S1+S2 e limpar temporários
         if: always()
         run: |
           for d in "$RUNNER_TEMP/estudo-s2-src" "$RUNNER_TEMP/estudo-s2-dst"; do
@@ -189,4 +354,4 @@ jobs:
               (cd "$d" && supabase stop --no-backup) || true
             fi
           done
-          rm -rf "$RUNNER_TEMP/estudo-s2-backups" "$RUNNER_TEMP/estudo-s2-keys" "$RUNNER_TEMP/s2-state.json" "$RUNNER_TEMP/s2-src.env" "$RUNNER_TEMP/s2-dst.env" || true
+          rm -rf "$RUNNER_TEMP/estudo-s2-backups" "$RUNNER_TEMP/estudo-s2-keys" "$RUNNER_TEMP/s2-state.json" "$RUNNER_TEMP/s2-src.env" "$RUNNER_TEMP/s2-dst.env" "$RUNNER_TEMP/s2-stop-writer" "$RUNNER_TEMP/s2-writer.log" || true
