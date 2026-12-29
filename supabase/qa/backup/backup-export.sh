@@ -90,12 +90,16 @@ EOF
 # 2) Dump do schema public (tabelas, constraints, índices, RLS, policies, RPCs e ACLs explícitas)
 pg_dump --schema=public --schema-only --no-owner --file="$WORK_DIR/schema.raw.sql"
 [[ -s "$WORK_DIR/schema.raw.sql" ]] || die "schema.sql gerado vazio"
-# Normaliza declarações do schema padrão public para restauração limpa em instâncias Supabase
-sed -E \
-  -e 's/^CREATE SCHEMA public;/CREATE SCHEMA IF NOT EXISTS public;/' \
-  -e 's/^COMMENT ON SCHEMA public /-- &/' \
-  -e 's/^ALTER .* OWNER TO "supabase_admin";/-- &/' \
-  "$WORK_DIR/schema.raw.sql" > "$WORK_DIR/schema.sql"
+# Normaliza declarações gerenciadas do schema public / supabase_admin para restauração limpa como role postgres
+node -e '
+  const fs = require("node:fs");
+  let sql = fs.readFileSync(process.argv[1], "utf8");
+  sql = sql.replace(/^CREATE SCHEMA public;\s*$/gm, "CREATE SCHEMA IF NOT EXISTS public;");
+  sql = sql.replace(/^COMMENT ON SCHEMA public[\s\S]*?;\s*$/gm, (m) => "-- [omitido no restore] " + m.replace(/\n/g, " "));
+  sql = sql.replace(/^ALTER\s+[^\n;]+\s+OWNER\s+TO\s+"?supabase_admin"?;\s*$/gm, (m) => "-- [omitido no restore] " + m);
+  sql = sql.replace(/^ALTER DEFAULT PRIVILEGES FOR ROLE\s+"?supabase_admin"?[\s\S]*?;\s*$/gm, (m) => "-- [omitido no restore] " + m.replace(/\n/g, " "));
+  fs.writeFileSync(process.argv[2], sql);
+' "$WORK_DIR/schema.raw.sql" "$WORK_DIR/schema.sql"
 rm -f "$WORK_DIR/schema.raw.sql"
 
 # 3) Dump transacional único (REPEATABLE READ) de identidades Auth necessárias + dados públicos
