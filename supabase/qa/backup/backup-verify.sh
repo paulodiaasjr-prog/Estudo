@@ -70,7 +70,13 @@ if [[ -n "$IDENTITY_FILE" ]]; then
   elif [[ -d /dev/shm && -w /dev/shm ]]; then
     TMP_ROOT="/dev/shm"
   else
-    TMP_ROOT="${TMPDIR:-/tmp}"
+    TMP_ROOT=""
+  fi
+  [[ -n "$TMP_ROOT" && -d "$TMP_ROOT" && -w "$TMP_ROOT" ]] || die "Staging em RAM (/dev/shm) indisponível para descriptografia"
+  FS_TYPE="$(stat -f -c %T "$TMP_ROOT" 2>/dev/null || df -T "$TMP_ROOT" 2>/dev/null | awk 'NR==2{print $2}' || echo unknown)"
+  if [[ "$FS_TYPE" != "tmpfs" && "$FS_TYPE" != "ramfs" ]]; then
+    [[ "${ESTUDO_BACKUP_ALLOW_DISK_TMP:-}" == "YES_ENCRYPTED_DISK_ONLY" ]] \
+      || die "Descriptografia em disco ($TMP_ROOT, fs=$FS_TYPE) bloqueada (fail-closed). Use /dev/shm (tmpfs) ou ESTUDO_BACKUP_ALLOW_DISK_TMP=YES_ENCRYPTED_DISK_ONLY"
   fi
   WORK_DIR="$(mktemp -d "${TMP_ROOT}/estudo-ver-XXXXXX")"
   chmod 700 "$WORK_DIR"

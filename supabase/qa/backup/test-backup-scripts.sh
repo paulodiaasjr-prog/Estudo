@@ -70,12 +70,34 @@ expect_fail "stub export recusa URI inválida com PGHOSTADDR contaminado" env \
   ESTUDO_BACKUP_OUT_DIR="$WORK_DIR/out-stub" \
   "$SCRIPT_DIR/backup-export.sh"
 
+# 0e) Staging não-tmpfs em disco falha fechado sem opt-in explícito (0 chamadas ao banco!)
+mkdir -p "$WORK_DIR/disk-tmp"
+if [[ "$(stat -f -c %T "$WORK_DIR/disk-tmp" 2>/dev/null || echo unknown)" != "tmpfs" ]]; then
+  expect_fail "exportação bloqueia staging em disco não-tmpfs sem opt-in" env \
+    PATH="$WORK_DIR/stubs:$PATH" \
+    ESTUDO_BACKUP_DB_URL="$POPULATED_LOCAL_DB_URL" \
+    ESTUDO_BACKUP_AGE_RECIPIENT="$VALID_RECIPIENT" \
+    ESTUDO_BACKUP_OUT_DIR="$WORK_DIR/out-stub" \
+    ESTUDO_BACKUP_TMP_ROOT="$WORK_DIR/disk-tmp" \
+    "$SCRIPT_DIR/backup-export.sh"
+fi
+
+# 0f) Arquivo de credencial com permissão permissiva (0644) falha fechado (0 chamadas ao banco!)
+printf '%s\n' "$POPULATED_LOCAL_DB_URL" > "$WORK_DIR/loose-url.txt"
+chmod 644 "$WORK_DIR/loose-url.txt"
+expect_fail "exportação bloqueia DB_URL_FILE com permissão 0644" env \
+  PATH="$WORK_DIR/stubs:$PATH" \
+  ESTUDO_BACKUP_DB_URL_FILE="$WORK_DIR/loose-url.txt" \
+  ESTUDO_BACKUP_AGE_RECIPIENT="$VALID_RECIPIENT" \
+  ESTUDO_BACKUP_OUT_DIR="$WORK_DIR/out-stub" \
+  "$SCRIPT_DIR/backup-export.sh"
+
 [[ ! -f "$WORK_DIR/stub-db-calls.log" ]] || {
   echo "FALHA [negative-test]: psql/pg_dump foi chamado indevidamente com destino inválido:" >&2
   cat "$WORK_DIR/stub-db-calls.log" >&2
   exit 1
 }
-echo "PASS [negative-test]: ZERO chamadas ao banco com stubs para URI remota, hostaddr= e PGHOSTADDR contaminado."
+echo "PASS [negative-test]: ZERO chamadas ao banco com stubs para URI remota, hostaddr=, PGHOSTADDR, disco não-tmpfs e DB_URL_FILE 0644."
 
 # 1) Corrupção de 1 byte no ciphertext
 cp "$BACKUP_FILE" "$WORK_DIR/corrupt.tar.gz.age"
