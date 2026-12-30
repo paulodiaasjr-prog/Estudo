@@ -463,7 +463,15 @@ Referência oficial: pareceres independentes do ChatGPT em `PR #23#issuecomment-
     - **`ESTUDO — UX sessão (fixture isolada)`:** Run [`52589266354`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52589266354) (Job `162726182678`, **`success`**).
     - **`ESTUDO — Supabase nativo QA`:** Run [`52589266385`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52589266385) (**`success`** — Job `162726182632` `25/25` Pré-S2; Job `162726183203` `26/26` S1+S2c+Enforcement + P7/P9).
     - **`ESTUDO — Backup e Restauração QA (S2)`:** Run [`52589266433`](https://github.com/paulodiaasjr-prog/Estudo/actions/runs/52589266433) (**`success`** — Job `162726182404` Pré-S1 `44,3 s` / `7843 B`; Job `162726183016` Pós-S1+S2c+Enforcement `33,5 s` / `324 ms` SQL+FKs+checks / `10213 B` / `16` cenários negativos/resiliência confirmados em log).
-- **Status para governança:** *Bloco S2c (incluindo correção residual do contrato de leitura fail-closed e alinhamento dos 16 cenários negativos) homologado em ambiente descartável; pronto para revisão final da matriz consolidada de achados e critérios de liberação da Etapa 5 — **PR #27 mantido em draft** sob revisão independente do ChatGPT.*
+- **Status para governança:** *Bloco S2c (incluindo correção residual do contrato de leitura fail-closed e alinhamento dos 16 cenários negativos) homologado em ambiente descartável e aprovado pelo ChatGPT (`PR #27#issuecomment-8196494212`) — **PR #27 mantido em draft**.*
+
+### Consolidação Conclusiva da Auditoria (43 achados) e Plano de Liberação
+
+A reconciliação individualizada e atualizada de todos os **43 achados** (`A-01`..`A-30` e `R-01`..`R-13`), a rastreabilidade preservada de `R-08`/`R-12`/`R-13` integrados a `P7/P9` e `S1/S2b/S2c`, a separação entre frentes 5.2/5.3, 5.4 e 5.5, os bloqueadores reais de implantação (`B1`–`B5`), o conjunto mínimo recomendado pré-público (`M1`–`M3`), os riscos postergáveis mediante aceite expresso e o plano ordenado de liberação em duas fases com rollback estão consolidados em **`ETAPA-5-MATRIZ-CONSOLIDADA-LIBERACAO.md`** (que substitui a tabela histórica inicial das linhas 19–50 deste arquivo).
+
+- **Quantitativo consolidado (43/43):** `12` *Corrigido e homologado* (`7` A + `5` R); `17` *Corrigido, aguardando homologação hospedada* (`9` A + `8` R); `10` *Parcialmente resolvido* (`10` A); `2` *Pendente* (`A-25` 5.5, `A-26` 5.4); `2` *Postergável mediante aceitação expressa do risco* (`A-22` Fase 2, `A-30`).
+- **SHA exato de código de referência:** `68e0c9d4b2643533bd59e1223a1ef52ed4473758` (4/4 workflows verdes: `52589266528`, `52589266354`, `52589266385`, `52589266433`).
+- **Governança:** PR #27 permanece em **draft** aguardando revisão conclusiva do ChatGPT e decisões expressas de Paulo Dias. Nenhuma alteração remota, merge, backup real ou publicação foi executada.
 
 
 
