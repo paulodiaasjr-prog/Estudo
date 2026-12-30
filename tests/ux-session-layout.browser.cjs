@@ -58,13 +58,27 @@ for(const width of [320,360,390,412,768,1280]){
     certainty:getComputedStyle(document.querySelector('.certainty-bar')).display,
     bar:getComputedStyle(document.querySelector('#view-exam')).backgroundColor,
     card:document.querySelector('.exam-question-card').getBoundingClientRect().right,
-    footerRight:document.querySelector('#btnNextQ').getBoundingClientRect().right
+    footerRight:document.querySelector('#btnNextQ').getBoundingClientRect().right,
+    headHeight:document.querySelector('.exam-topbar').getBoundingClientRect().height
   }));
-  if(width>980){assert(layout.top.includes('title actions'));assert.equal(layout.header,'contents');assert.equal(layout.certainty,'flex');assert.equal(layout.bar,'rgba(0, 0, 0, 0)');}
-  else {assert.equal(layout.header,'flex');assert.equal(layout.certainty,'grid');}
+  if(width>980){assert(layout.top.includes('status progress performance'));assert(layout.headHeight<115,'compact desktop header '+layout.headHeight);assert(await page.locator('#btnStudyPerformanceToggle').isVisible());assert(await page.locator('#studyLivePerformance').isHidden());assert.equal(layout.header,'contents');assert.equal(layout.certainty,'flex');assert.equal(layout.bar,'rgba(0, 0, 0, 0)');}
+  else {assert.equal(layout.header,'flex');assert.equal(layout.certainty,'grid');assert(await page.locator('#btnStudyPerformanceToggle').isHidden());assert(await page.locator('#studyLivePerformance').isVisible());}
   assert(layout.footerRight<=layout.card+1,width+' footer extends card');
   console.log(width,theme,'header',dims.header.map(e=>Math.round(e.y)).join('/'),'PASS');
 
+ }
+ // UX-017: desktop metrics open without expanding the document, close with Escape.
+ if(width>980){
+   const toggle=page.locator('#btnStudyPerformanceToggle');
+   const before=(await page.locator('.exam-question-card').boundingBox()).y;
+   await toggle.focus();await page.keyboard.press('Enter');
+   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+   assert(await page.locator('#studyLivePerformance').isVisible());
+   assert(Math.abs((await page.locator('.exam-question-card').boundingBox()).y-before)<1);
+   await page.keyboard.press('Escape');
+   assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+   assert(await page.locator('#studyLivePerformance').isHidden());
+   assert(await toggle.evaluate(e=>document.activeElement===e));
  }
  // Actual handlers, synthetic data only; no auth or network.
  await page.locator('#btnPauseTimer').click();assert.equal(await page.locator('#btnPauseTimer').getAttribute('aria-pressed'),'true');
@@ -79,9 +93,22 @@ for(const width of [320,360,390,412,768,1280]){
  assert((await page.locator('#studyLiveStats').innerText()).includes('1 acertos com chute/dúvida'));
  await page.locator('#btnNextQ').click();assert.equal(await page.locator('#qCounter').innerText(),'Questão 9 de 123');
  await page.locator('#btnPrevQ').click();assert.equal(await page.locator('#btnFlagQ').getAttribute('aria-pressed'),'true');
- await page.locator('#btnToggleMap').click();
- if(width<=980){await page.locator('[data-jump="9"]').click();assert.equal(await page.locator('#qCounter').innerText(),'Questão 10 de 123');}
- else {assert(await page.locator('#examShell').evaluate(e=>e.classList.contains('map-collapsed')));await page.locator('#btnToggleMap').click();await page.locator('[data-jump="9"]').click();}
+ // UX-016: explicit close, expanded reading area, keyboard reopening, then navigation.
+ const mapToggle=page.locator('#btnToggleMap');
+ if(width<=980)await mapToggle.click();
+ assert.equal(await mapToggle.getAttribute('aria-expanded'),'true');
+ const cardWidth=(await page.locator('.exam-question-card').boundingBox()).width;
+ await page.locator('#btnCloseMap').focus();await page.keyboard.press('Enter');
+ assert.equal(await mapToggle.getAttribute('aria-expanded'),'false');
+ assert(await mapToggle.evaluate(e=>document.activeElement===e));
+ assert(await page.locator('#navSidebar').evaluate(e=>e.inert));
+ if(width>980){assert(await page.locator('#examShell').evaluate(e=>e.classList.contains('map-collapsed')));assert((await page.locator('.exam-question-card').boundingBox()).width>cardWidth);}
+ else assert(await page.locator('#mapBackdrop').isHidden());
+ await page.keyboard.press('m');
+ assert.equal(await mapToggle.getAttribute('aria-expanded'),'true');
+ assert(!await page.locator('#navSidebar').evaluate(e=>e.inert));
+ await page.locator('[data-jump="9"]').click();
+ assert.equal(await page.locator('#qCounter').innerText(),'Questão 10 de 123');
  await page.locator('#btnFinishExam').click();
  assert(await page.locator('#confirmModal').isVisible());
  await page.locator('#btnConfirmCancel').click();
@@ -91,6 +118,8 @@ for(const width of [320,360,390,412,768,1280]){
  assert((await page.locator('#studyLiveStats').innerText()).includes('1/123 confirmadas'));
  await page.evaluate(()=>window.testExam('prova',true));
  assert(await page.locator('#studyLivePerformance').isHidden());
+ assert(await page.locator('#btnStudyPerformanceToggle').isHidden());
+ assert.equal(await page.locator('#studyPerformancePercent').textContent(),'');
  assert.equal(await page.locator('#studyLiveStats').textContent(),'');
  assert.equal(await page.locator('#btnPauseTimer').isVisible(),false);
  assert.equal(await page.locator('#qDiffBadge').isVisible(),false);
@@ -136,7 +165,7 @@ for(const width of [320,360,390,412,768,1280]){
  for(const theme of ['light','dark']){
    if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#btnTheme').click();
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-   assert((await page.locator('#btnSwitchExamMode').boundingBox()).height>=44);
+   assert((await page.locator('#btnSwitchExamMode').boundingBox()).height>=(width<=980?44:32));
  }
  if(width===1280){
    // Resize with the drawer open: no trapped backdrop or lost answer/position.
@@ -155,6 +184,7 @@ for(const width of [320,360,390,412,768,1280]){
        return {card:card.right,controls,doc:document.documentElement.scrollWidth,width:innerWidth,header:getComputedStyle(document.querySelector('.exam-question-header')).display};
      });
      assert.equal(d.header,'contents');assert(d.doc<=d.width+1,'desktop resize document '+w);
+     assert(await page.locator('#btnStudyPerformanceToggle').isVisible());
      assert(d.controls.every(right=>right<=d.card+1),'desktop resize footer '+w);
    }
    const afterResize=await page.evaluate(()=>window.p9State());
@@ -166,6 +196,7 @@ for(const width of [320,360,390,412,768,1280]){
    assert((await page.locator('#printArea').textContent()).includes('Sessão mista'));
    const history=await page.evaluate(()=>window.p9History());assert.equal(history.at(-1).modeTransitions.length,3);
  }
+ console.log('UX-016/017',width,'map close/reopen, performance disclosure and mode isolation PASS');
  console.log('P9',width,'cancel, bidirectional switch, locked response, cache, resume, layout and mixed label PASS');
  assert.deepEqual(errors,[]);
  console.log(width,'interaction PASS');

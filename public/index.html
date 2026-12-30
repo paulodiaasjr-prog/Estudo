@@ -2364,9 +2364,55 @@
     #view-exam #qBancaText:not(.hidden)::before {content:" · ";}
   }
 
-  /* UX-014: cartões de consulta SRS no calendário; sem mutações no SRS. */
-  #studyCalendarPanel .calendar-review-group {margin:12px 0;min-width:0;}
-  #studyCalendarPanel .calendar-review-material {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 7px;font-size:.88rem;overflow-wrap:anywhere;}
+  /* UX-017: desempenho sob demanda no desktop, sem reordenar o mobile. */
+  #view-exam #btnStudyPerformanceToggle {display:none;}
+  @media (min-width:981px) {
+    #view-exam .exam-session-chrome {position:relative;}
+    #view-exam .exam-topbar {
+      grid-template-columns:auto minmax(0,1fr) auto;
+      grid-template-areas:"title actions actions" "status progress performance";
+      gap:5px 12px;padding:9px 14px;margin-bottom:12px;
+    }
+    #view-exam .exam-session-title {font-size:1rem;line-height:1.35;}
+    #view-exam .exam-session-status {align-items:center;gap:4px 8px;min-width:0;}
+    #view-exam #btnSwitchExamMode {min-height:32px!important;padding:5px 8px;}
+    #view-exam .exam-session-progress {margin:0;min-width:36px;}
+    #view-exam .exam-action-controls {gap:6px;min-width:0;}
+    #view-exam .exam-time-controls,#view-exam .exam-end-controls {gap:5px;}
+    #view-exam #btnStudyPerformanceToggle:not(.hidden) {
+      grid-area:performance;display:inline-flex;align-items:center;justify-content:center;
+      gap:6px;min-height:32px;padding:5px 9px;background:var(--surface-2);color:var(--text);
+      border-color:var(--border);white-space:normal;text-align:left;
+    }
+    #view-exam #studyPerformancePercent {font-weight:700;color:var(--text);}
+    #view-exam #btnStudyPerformanceToggle svg {width:14px;height:14px;flex-shrink:0;}
+    #view-exam #btnStudyPerformanceToggle[aria-expanded="true"] svg {transform:rotate(180deg);}
+    #view-exam #studyLivePerformance:not(.hidden) {display:none;}
+    #view-exam #studyLivePerformance:not(.hidden).exam-performance-open {
+      display:block;position:absolute;right:0;top:100%;z-index:12;
+      width:min(320px,100%);margin:0!important;padding:14px;
+      background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);
+    }
+    #view-exam #studyLivePerformance.exam-performance-open #studyLiveHeading {margin:0 0 8px!important;}
+    #view-exam #studyLivePerformance.exam-performance-open #studyLiveStats {display:grid!important;gap:6px!important;}
+  }
+  @media (min-width:981px) and (max-width:1199px) {
+    #view-exam .exam-topbar {
+      grid-template-columns:minmax(0,1fr) auto;
+      grid-template-areas:"title title" "actions actions" "status performance" "progress progress";
+    }
+  }
+  @media (min-width:981px) and (pointer:coarse) {
+    #view-exam #btnSwitchExamMode,#view-exam #btnStudyPerformanceToggle:not(.hidden) {min-height:44px!important;}
+  }
+
+  /* UX-014/015: cartões de consulta SRS agrupados em materiais expansíveis. */
+  #studyCalendarPanel .calendar-review-group {margin:9px 0;min-width:0;border:1px solid var(--border);border-radius:10px;background:var(--surface);}
+  #studyCalendarPanel .calendar-review-material {display:flex;align-items:center;gap:8px;min-height:44px;padding:10px 12px;font-size:.88rem;font-weight:650;overflow-wrap:anywhere;list-style:none;cursor:pointer;border-radius:9px;}
+  #studyCalendarPanel .calendar-review-material::before {content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);flex-shrink:0;}
+  #studyCalendarPanel .calendar-review-group[open] > .calendar-review-material::before {transform:rotate(45deg);}
+  #studyCalendarPanel .calendar-review-material > span:first-child {flex:1;min-width:0;}
+  #studyCalendarPanel .calendar-review-questions {padding:0 9px 3px;min-width:0;}
   #studyCalendarPanel .calendar-review-card {min-width:0;margin:0 0 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);overflow-wrap:anywhere;}
   #studyCalendarPanel .calendar-review-card > summary {display:block;list-style:none;cursor:pointer;padding:12px;border-radius:9px;}
   #studyCalendarPanel summary::-webkit-details-marker {display:none;}
@@ -2713,6 +2759,7 @@
 
     <!-- ==================== VIEW: EXAM ==================== -->
     <section id="view-exam" class="hidden">
+      <div class="exam-session-chrome">
       <div class="exam-topbar">
         <div id="examHeaderTitle" class="exam-session-title" role="heading" aria-level="2"></div>
         <div id="examHeaderSub" class="exam-session-status">
@@ -2724,19 +2771,21 @@
         <div class="exam-time-controls">
           <div class="timer-box" id="examTimer" aria-label="Tempo da sessão">00:00</div>
           <button class="btn btn-sm icon-btn" id="btnPauseTimer" title="Pausar cronômetro" aria-label="Pausar cronômetro"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 8v8M14 8v8"/></svg></button>
-          <button class="btn btn-sm" id="btnToggleMap" title="Mapa de questões (M)" aria-keyshortcuts="M">Mapa de questões<span class="sr-only desktop-shortcut"> (M)</span></button>
+          <button class="btn btn-sm" id="btnToggleMap" title="Mapa de questões (M)" aria-keyshortcuts="M" aria-controls="navSidebar" aria-expanded="false">Mapa de questões<span class="sr-only desktop-shortcut"> (M)</span></button>
         </div>
         <div class="exam-end-controls">
           <button class="btn btn-sm" id="btnInterruptExam">Interromper e salvar</button>
           <button class="btn btn-danger btn-sm" id="btnFinishExam">Finalizar sessão</button>
         </div>
         </div>
+        <button class="btn btn-sm hidden" id="btnStudyPerformanceToggle" type="button" aria-expanded="false" aria-controls="studyLivePerformance"><span id="studyPerformancePercent"></span><span>Desempenho</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
       </div>
 
       <section id="studyLivePerformance" class="card hidden" aria-labelledby="studyLiveHeading" style="margin-bottom:1rem;">
         <h3 id="studyLiveHeading" style="margin:0 0 .35rem;">Desempenho nesta sessão</h3>
         <div id="studyLiveStats" role="status" aria-live="polite" style="display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;align-items:baseline;"></div>
       </section>
+      </div>
       <div id="mapBackdrop" class="map-backdrop"></div>
 
       <div class="exam-shell" id="examShell">
@@ -2801,7 +2850,7 @@
         <aside class="card nav-sidebar" id="navSidebar">
           <div class="card-title" style="margin-bottom:0.55rem;">
             <span>Mapa de Navegação</span>
-            <button class="btn btn-sm mobile-only icon-btn" id="btnCloseMap" aria-label="Fechar mapa"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            <button class="btn btn-sm icon-btn" id="btnCloseMap" aria-label="Fechar mapa"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
           </div>
           <select id="mapFilter" class="select" style="font-size:0.82rem;padding:0.42rem;">
             <option value="all">Todas as questões</option>
@@ -7028,6 +7077,7 @@
         btn.classList.toggle('active', btn.dataset.view === activeNavView);
       });
       if (name !== 'exam') {
+        setStudyPerformanceOpen(false);
         if (timerInterval && db.activeExam) persistDb(); // grava o tempo decorrido ao sair da prova
         stopTimer();
       }
@@ -8096,10 +8146,23 @@
       return {confirmed, correct, wrong:confirmed-correct, remaining:questions.length-confirmed, total:questions.length, pct:confirmed ? Math.round(100*correct/confirmed) : null, uncertainCorrect};
     }
 
+    // Desktop disclosure is presentation-only; the mobile panel keeps its original layout.
+    function setStudyPerformanceOpen(open, restoreFocus = false) {
+      const panel = $('studyLivePerformance'), toggle = $('btnStudyPerformanceToggle');
+      const expanded = Boolean(open && window.innerWidth > 980 && !panel.classList.contains('hidden'));
+      panel.classList.toggle('exam-performance-open', expanded);
+      toggle.setAttribute('aria-expanded', String(expanded));
+      if (restoreFocus && !toggle.classList.contains('hidden') && window.innerWidth > 980) toggle.focus();
+    }
+
     function renderLiveStudyPerformance(ex) {
       const panel = $('studyLivePerformance'), stats = $('studyLiveStats');
       const m = computeLiveStudyPerformance(ex);
       panel.classList.toggle('hidden', !m);
+      $('btnStudyPerformanceToggle').classList.toggle('hidden', !m);
+      const pct = !m ? '' : (m.pct === null ? '—' : m.pct + '%') + ' de acerto';
+      if ($('studyPerformancePercent').textContent !== pct) $('studyPerformancePercent').textContent = pct;
+      if (!m) setStudyPerformanceOpen(false);
       const html = !m ? '' : `<strong style="font-size:1.15rem;">${m.pct === null ? '—' : m.pct + '%'} de acerto</strong><span>${m.correct} acertos · ${m.wrong} erros</span><span>${m.confirmed}/${m.total} confirmadas · ${m.remaining} pendentes</span><span>${m.uncertainCorrect} acertos com chute/dúvida</span>`;
       if (stats.innerHTML !== html) stats.innerHTML = html;
     }
@@ -8298,6 +8361,13 @@
       renderExamQuestion();
     }
 
+    function updateMapDisclosure() {
+      const sidebar = $('navSidebar');
+      const open = window.innerWidth <= 980 ? sidebar.classList.contains('open') : !$('examShell').classList.contains('map-collapsed');
+      $('btnToggleMap').setAttribute('aria-expanded', String(open));
+      sidebar.inert = !open;
+    }
+
     function toggleMapDrawer(forceClose = false) {
       const isMobile = window.innerWidth <= 980;
       if (isMobile) {
@@ -8306,9 +8376,12 @@
         const willOpen = forceClose ? false : !sidebar.classList.contains('open');
         sidebar.classList.toggle('open', willOpen);
         backdrop.classList.toggle('open', willOpen);
-      } else if (!forceClose) {
+      } else if (forceClose) {
+        $('examShell').classList.add('map-collapsed');
+      } else {
         $('examShell').classList.toggle('map-collapsed');
       }
+      updateMapDisclosure();
     }
 
     async function finishExam(skipConfirm = false) {
@@ -9532,7 +9605,9 @@ ${escapeHtml(note)}</textarea>
       });
       const selectedExams = examsByDate.get(selectedKey) || [];
       const selectedEvents = (eventsByDate.get(selectedKey) || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      const materialHtml = Object.keys(materialMap).sort((a, b) => a.localeCompare(b)).map((material) => `<div class="calendar-review-group"><h4 class="calendar-review-material"><span>${escapeHtml(material)}</span><span class="badge badge-topic">${materialMap[material].length}</span></h4>${materialMap[material].map(renderCalendarReviewCard).join('')}</div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma revisão SRS prevista para esta data.</p>';
+      const expandedMaterials = host.dataset.reviewDay === selectedKey ? new Set(Array.from(host.querySelectorAll('.calendar-review-group[open]'), el => el.dataset.material)) : new Set();
+      const materialHtml = Object.keys(materialMap).sort((a, b) => a.localeCompare(b)).map((material) => `<details class="calendar-review-group" data-material="${escapeHtml(material)}"${expandedMaterials.has(material) ? ' open' : ''}><summary class="calendar-review-material"><span>${escapeHtml(material)}</span><span class="badge badge-topic">${materialMap[material].length} ${materialMap[material].length === 1 ? 'questão' : 'questões'}</span></summary><div class="calendar-review-questions">${materialMap[material].map(renderCalendarReviewCard).join('')}</div></details>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma revisão SRS prevista para esta data.</p>';
+      host.dataset.reviewDay = selectedKey;
       const examHtml = selectedExams.map((h) => { const met = computeMetrics(h); return `<div class="calendar-event-row"><span><strong>${escapeHtml(h.title)}</strong><br><small>${met.pct}% (${met.correct}/${met.total})</small></span><button class="btn btn-sm btn-soft-primary" data-calendar-report="${escapeHtml(h.id)}">Abrir relatório</button></div>`; }).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhum simulado concluído nesta data.</p>';
       const eventsHtml = selectedEvents.map((ev) => `<div class="calendar-event-row"><label style="display:flex;align-items:center;gap:.45rem;min-width:0;"><input type="checkbox" data-calendar-event-toggle="${escapeHtml(ev.id)}" ${ev.completed ? 'checked' : ''}/><span style="${ev.completed ? 'text-decoration:line-through;opacity:.65;' : ''}">${eventTypeLabel(ev.type)} — ${escapeHtml(ev.title)}</span></label><button class="btn btn-sm btn-soft-danger icon-btn" data-calendar-event-delete="${escapeHtml(ev.id)}" title="Excluir evento" aria-label="Excluir evento"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma meta ou compromisso cadastrado.</p>';
       host.innerHTML = `
@@ -10197,11 +10272,19 @@ ${escapeHtml(note)}</textarea>
         updateTimerDisplay();
       });
       $('btnToggleMap').addEventListener('click', () => toggleMapDrawer(false));
-      $('btnCloseMap').addEventListener('click', () => toggleMapDrawer(true));
-      $('mapBackdrop').addEventListener('click', () => toggleMapDrawer(true));
+      $('btnCloseMap').addEventListener('click', () => { toggleMapDrawer(true); $('btnToggleMap').focus(); });
+      $('mapBackdrop').addEventListener('click', () => { toggleMapDrawer(true); $('btnToggleMap').focus(); });
+      $('btnStudyPerformanceToggle').addEventListener('click', () => setStudyPerformanceOpen($('btnStudyPerformanceToggle').getAttribute('aria-expanded') !== 'true'));
+      document.addEventListener('click', (e) => {
+        if ($('btnStudyPerformanceToggle').getAttribute('aria-expanded') === 'true' &&
+            !e.target.closest('#btnStudyPerformanceToggle, #studyLivePerformance')) setStudyPerformanceOpen(false);
+      });
+      updateMapDisclosure();
       window.matchMedia('(max-width: 980px)').addEventListener('change', () => {
         $('navSidebar').classList.remove('open');
         $('mapBackdrop').classList.remove('open');
+        updateMapDisclosure();
+        setStudyPerformanceOpen(false);
       });
       $('btnFinishExam').addEventListener('click', () => finishExam(false));
       $('mapFilter').addEventListener('change', renderNavMap);
@@ -10211,7 +10294,7 @@ ${escapeHtml(note)}</textarea>
         db.activeExam.currentIndex = Number(btn.dataset.jump);
         persistDb();
         renderExamQuestion();
-        if (window.innerWidth <= 980) toggleMapDrawer(true);
+        if (window.innerWidth <= 980) { toggleMapDrawer(true); $('btnToggleMap').focus(); }
       });
 
       // Results Subtabs & Redo Modal
@@ -10419,6 +10502,7 @@ ${escapeHtml(note)}</textarea>
           if (helpOpen) closeHelp();
           if (redoOpen) closeRedo();
           if (editOpen) closeEditQuestion();
+          if (!helpOpen && !redoOpen && !editOpen && currentView === 'exam' && $('btnStudyPerformanceToggle').getAttribute('aria-expanded') === 'true') setStudyPerformanceOpen(false, true);
           return;
         }
         if (helpOpen || redoOpen || editOpen) return;
@@ -10430,6 +10514,7 @@ ${escapeHtml(note)}</textarea>
         }
 
         if (currentView !== 'exam' || !db.activeExam) return;
+        if (e.key === 'Enter' && ['btnStudyPerformanceToggle','btnCloseMap','btnToggleMap','btnSwitchExamMode'].includes(e.target?.id)) return;
 
         const k = e.key.toUpperCase();
         if (LETTERS.includes(k)) {

@@ -11,7 +11,7 @@ const fixture=html.replace(init,`
     const tomorrow=new Date(today);tomorrow.setDate(tomorrow.getDate()+1);
     const statement='Questão sintética <img src=x onerror="window.calendarAttack=1"> ' + 'Texto longo e detalhado. '.repeat(20)+' FIM-DO-ENUNCIADO';
     const make=(id,origin,banca,enunciado)=>({bankId:id,id,origin,banca,topico:'Tema & teste',dificuldade:'Difícil',enunciado,alternativas:{A:'A <scr'+'ipt>window.calendarAttack=1</scr'+'ipt>',B:'Resposta B',C:'Resposta C',D:'Resposta D',E:'Resposta E'},gabarito:'B',comentario:'Comentário integral <img src=x onerror=window.calendarAttack=1>',pegadinha_fgv:'Atenção & referência',refs:['Fonte 1','Fonte 2']});
-    db.bank=[make('a','Material A','FGV',statement),make('b','Material A','Autoral','Questão vencida'),make('c','__proto__','','Questão futura')];
+    db.bank=[make('a','Material A','FGV',statement),make('b','Material A','Autoral','Questão vencida'),make('c','__proto__','','Questão futura'),make('d','Material B','Autoral','Outra questão de hoje')];
     db.srs={};
     db.bank.forEach((q,i)=>{db.srs[normalizeKey(q.enunciado)]={nextReviewAt:i===2?tomorrow.getTime():today-i*86400000,mastered:false,wrongCount:i+1,reviewsDone:0,streak:0};});
     window.calendarState=()=>JSON.parse(JSON.stringify({srs:db.srs,bankStudy:db.bankStudy,studyEvents:db.studyEvents,history:db.history,activeExam:db.activeExam}));
@@ -30,8 +30,19 @@ const fixture=html.replace(init,`
   const dates=await page.evaluate(()=>window.calendarDates);
   const before=await page.evaluate(()=>window.calendarState());
   const cards=page.locator('.calendar-review-card');
-  assert.equal(await cards.count(),2);
-  assert.equal(await page.locator('.calendar-review-group').count(),1);
+  assert.equal(await cards.count(),3);
+  const groups=page.locator('.calendar-review-group');
+  assert.equal(await groups.count(),2);
+  assert.equal(await groups.locator('[open]').count(),0);
+  assert.equal(await page.locator('.calendar-review-group[open]').count(),0);
+  const groupA=page.locator('.calendar-review-group[data-material="Material A"]');
+  const groupB=page.locator('.calendar-review-group[data-material="Material B"]');
+  assert(await groupA.locator('.calendar-review-card').first().isHidden());
+  await groupA.locator(':scope > summary').focus();await page.keyboard.press('Enter');
+  assert(await groupA.locator('.calendar-review-card').first().isVisible());
+  await groupB.locator(':scope > summary').click();
+  assert.equal(await page.locator('.calendar-review-group[open]').count(),2);
+  assert(await groupB.locator('.calendar-review-card').first().isVisible());
   const long=cards.filter({hasText:'FGV'});
   const summary=long.locator(':scope > summary'),body=long.locator('.bank-explorer-question-body'),answer=long.locator('.calendar-review-answer');
   assert(await body.isHidden());
@@ -53,22 +64,27 @@ const fixture=html.replace(init,`
   }
   await answer.locator('summary').click();assert(await answer.locator('.bank-explorer-feedback').isHidden());
   await summary.click();assert(await body.isHidden());
+  await groupA.locator(':scope > summary').click();
+  assert(await groupA.locator('.calendar-review-card').first().isHidden());
+  assert(await groupB.locator('.calendar-review-card').first().isVisible());
   await page.locator('[data-calendar-day="'+dates.tomorrow+'"]').click();
   assert.equal(await cards.count(),1);
+  assert.equal(await page.locator('.calendar-review-group[open]').count(),0);
   assert((await page.locator('.calendar-review-group').innerText()).includes('__proto__'));
   assert.equal(await page.locator('#btnCalendarReviewNow').count(),0);
   await page.locator('[data-calendar-nav="today"]').click();
-  assert.equal(await cards.count(),2);
+  assert.equal(await cards.count(),3);
+  assert.equal(await page.locator('.calendar-review-group[open]').count(),0);
   assert(await page.locator('#btnCalendarReviewNow').isVisible());
   assert.deepEqual(await page.evaluate(()=>window.calendarState()),before);
   // Existing calendar action still starts only today's due batch.
   await page.locator('#btnCalendarReviewNow').click();
   const state=await page.evaluate(()=>window.calendarState());
-  assert.equal(state.activeExam.questions.length,2);
+  assert.equal(state.activeExam.questions.length,3);
   assert.equal(state.activeExam.mode,'estudo');
   assert.deepEqual(state.srs,before.srs);
   assert.deepEqual(errors,[]);
-  console.log('UX-014',width,'light/dark, keyboard, full text, hidden answer, safe HTML, day grouping, no SRS mutation, review action PASS');
+  console.log('UX-014/015',width,'independent material disclosure, keyboard, full text, hidden answer, safe HTML, day grouping, no SRS mutation, review action PASS');
   await ctx.close();
  }
  }finally{await browser.close()}
