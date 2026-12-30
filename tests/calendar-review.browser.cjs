@@ -10,7 +10,7 @@ const fixture=html.replace(init,`
     const today=startOfLocalDay(Date.now());
     const tomorrow=new Date(today);tomorrow.setDate(tomorrow.getDate()+1);
     const statement='Questão sintética <img src=x onerror="window.calendarAttack=1"> ' + 'Texto longo e detalhado. '.repeat(20)+' FIM-DO-ENUNCIADO';
-    const make=(id,origin,banca,enunciado)=>({bankId:id,id,origin,banca,topico:'Tema & teste',dificuldade:'Difícil',enunciado,alternativas:{A:'A <script>window.calendarAttack=1</script>',B:'Resposta B',C:'Resposta C',D:'Resposta D',E:'Resposta E'},gabarito:'B',comentario:'Comentário integral <img src=x onerror=window.calendarAttack=1>',pegadinha_fgv:'Atenção & referência',refs:['Fonte 1','Fonte 2']});
+    const make=(id,origin,banca,enunciado)=>({bankId:id,id,origin,banca,topico:'Tema & teste',dificuldade:'Difícil',enunciado,alternativas:{A:'A <scr'+'ipt>window.calendarAttack=1</scr'+'ipt>',B:'Resposta B',C:'Resposta C',D:'Resposta D',E:'Resposta E'},gabarito:'B',comentario:'Comentário integral <img src=x onerror=window.calendarAttack=1>',pegadinha_fgv:'Atenção & referência',refs:['Fonte 1','Fonte 2']});
     db.bank=[make('a','Material A','FGV',statement),make('b','Material A','Autoral','Questão vencida'),make('c','__proto__','','Questão futura')];
     db.srs={};
     db.bank.forEach((q,i)=>{db.srs[normalizeKey(q.enunciado)]={nextReviewAt:i===2?tomorrow.getTime():today-i*86400000,mastered:false,wrongCount:i+1,reviewsDone:0,streak:0};});
