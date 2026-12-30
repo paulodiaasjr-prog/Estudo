@@ -236,3 +236,53 @@ test('A-17: deleteLibraryOrigin enforces admin guard, normalizes origin, isolate
   assert.equal(staleAdmin.calls.loaded, 0);
   assert.equal(staleAdmin.calls.renderedBank, 0);
 });
+
+test('Auth/A-19: redundant same-user SIGNED_IN during in-flight INITIAL_SESSION does not bump authGeneration or abort push ACK', async () => {
+  const fnSrc = sliceFunction(html, 'handleAuthSession');
+  let releaseHydration;
+  const hydrationGate = new Promise((r) => { releaseHydration = r; });
+  const processed = [];
+
+  const ctx = {
+    console,
+    Promise,
+    STORAGE_KEY: 'estudo_student_cache_v1',
+    HAS_SUPABASE_SYNC: true,
+    activeUser: null,
+    userStorageKey: null,
+    hydratedUserId: null,
+    authMode: 'login',
+    authGeneration: 0,
+    authPendingCount: 0,
+    authQueue: Promise.resolve(),
+    checkpointAuthTransition: () => null,
+    processAuthSession: async (session, eventName, generation) => {
+      processed.push({ userId: session?.user?.id || null, eventName, generation });
+      if (eventName === 'INITIAL_SESSION') await hydrationGate;
+      return true;
+    }
+  };
+  vm.runInNewContext(`${fnSrc}\nthis.handleAuthSession = handleAuthSession;`, ctx);
+
+  // Start INITIAL_SESSION for user-1 (stays pending while hydrating / pushing offline prefs)
+  const p1 = ctx.handleAuthSession({ user: { id: 'user-1', email: 'u1@example.test' } }, 'INITIAL_SESSION');
+  assert.equal(ctx.authGeneration, 1);
+  assert.equal(ctx.authPendingCount, 1);
+
+  // Duplicate SIGNED_IN for same user-1 arrives mid-hydration (e.g. @supabase/supabase-js v2.111+)
+  const p2 = ctx.handleAuthSession({ user: { id: 'user-1', email: 'u1@example.test' } }, 'SIGNED_IN');
+  assert.equal(ctx.authGeneration, 1, 'Same-user SIGNED_IN mid-hydration must NOT bump authGeneration');
+  assert.equal(p2, p1, 'Must coalesce onto existing authQueue');
+
+  // PASSWORD_RECOVERY or user switch MUST still bump authGeneration immediately
+  const pRec = ctx.handleAuthSession({ user: { id: 'user-1', email: 'u1@example.test' } }, 'PASSWORD_RECOVERY');
+  assert.equal(ctx.authGeneration, 2, 'PASSWORD_RECOVERY must bump authGeneration immediately');
+
+  const pSwitch = ctx.handleAuthSession({ user: { id: 'user-2', email: 'u2@example.test' } }, 'SIGNED_IN');
+  assert.equal(ctx.authGeneration, 3, 'Different user SIGNED_IN must bump authGeneration immediately');
+
+  releaseHydration();
+  await Promise.all([p1, p2, pRec, pSwitch]);
+  assert.equal(processed.filter((x) => x.userId === 'user-1' && x.eventName === 'SIGNED_IN').length, 0);
+});
+

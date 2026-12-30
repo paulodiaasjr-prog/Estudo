@@ -172,7 +172,7 @@ async function run() {
             comentario: 'Comentário ' + xImg
           };
           db.bank = [q];
-          const rec = {
+          const rec = ensureRecordSchema({
             id: 'sim_xss_1',
             title: 'Simulado ' + xImg,
             mode: 'estudo',
@@ -185,7 +185,7 @@ async function run() {
             startedAt: '2026-12-29T10:00:00.000Z',
             finishedAt: '2026-12-29T10:05:00.000Z',
             modeTransitions: [{ from: 'prova', to: 'estudo', at: '2026-12-29T10:02:00.000Z', elapsedSec: 40, questionIndex: 0 }]
-          };
+          });
           db.history = [rec];
           currentResultId = rec.id;
           db.studyEvents = [{ id: 'ev_xss', title: 'Meta ' + xSvg, date: localDateKey(Date.now()), type: 'goal', completed: false, notes: '' }];
@@ -272,7 +272,7 @@ async function run() {
               certainty[idx] = idx % 4 === 0 ? 'Dúvida' : 'Certeza';
               if (idx % 5 === 0) notes[idx] = 'Anotação de estudo da sessão ' + s + ' questão ' + idx;
             });
-            db.history.push({
+            db.history.push(ensureRecordSchema({
               id: 'vol_hist_' + s,
               title: 'Simulado Piloto #' + (s + 1),
               mode: s % 2 === 0 ? 'estudo' : 'prova',
@@ -283,9 +283,9 @@ async function run() {
               elapsedSec: 900 + s * 30,
               startedAt: new Date(now - ((26 - s) * dayMs)).toISOString(),
               finishedAt: new Date(now - ((26 - s) * dayMs) + 1200000).toISOString()
-            });
+            }));
           }
-          db.activeExams = Array.from({ length: 5 }, (_, i) => ({
+          db.activeExams = Array.from({ length: 5 }, (_, i) => ensureRecordSchema({
             id: 'vol_int_' + i,
             title: 'Sessão Interrompida #' + (i + 1),
             mode: 'estudo',

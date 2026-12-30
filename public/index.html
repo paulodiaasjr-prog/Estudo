@@ -6102,10 +6102,15 @@
         scheduleSameUserResume(session.user.id, authGeneration);
         return Promise.resolve(true);
       }
-      // Deduplica INITIAL_SESSION repetido para a mesma identidade já na fila (onAuthStateChange + getSession).
-      if (eventName === 'INITIAL_SESSION' && authPendingCount > 0 &&
-          handleAuthSession.lastQueued?.eventName === 'INITIAL_SESSION' &&
-          handleAuthSession.lastQueued?.userId === incomingUserId) {
+      // Deduplica eventos redundantes de manutenção da mesma identidade já em hidratação na fila
+      // (ex.: INITIAL_SESSION + getSession ou SIGNED_IN emitido pelo SDK v2.111+ durante hidratação/push),
+      // evitando incrementar authGeneration e descartar o ACK de um push em andamento.
+      if (incomingUserId && authPendingCount > 0 &&
+          ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED'].includes(eventName) &&
+          handleAuthSession.lastQueued?.userId === incomingUserId &&
+          handleAuthSession.lastQueued?.eventName !== 'PASSWORD_RECOVERY' &&
+          (typeof authMode === 'undefined' || authMode !== 'recovery')) {
+        if (activeUser && activeUser.id === incomingUserId && session?.user) activeUser = session.user;
         return authQueue;
       }
       // Eventos de manutenção de uma sessão hidratada não iniciam nova hidratação
