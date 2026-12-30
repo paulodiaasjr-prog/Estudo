@@ -3413,6 +3413,7 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       'Recarregamento limpo de conta nova não deveria alterar rev 0 ou marcar pendência');
 
     // 3) Offline: altera tema (dark -> light) e preset SRS (default -> intensive) sem criar nenhum histórico
+    await a.route(SAVE_ROUTE_GLOB, (route) => route.abort('internetdisconnected'));
     await ctxA.setOffline(true);
     await expect.poll(() => a.evaluate(() => navigator.onLine)).toBe(false);
     await a.locator('#btnTheme').click();
@@ -3424,6 +3425,8 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       return Boolean(c && c.revision === 0 && c.pending === true &&
         c.data?.theme === 'light' && c.data?.srsConfig?.preset === 'intensive');
     }).toBe(true);
+    // Aguarda a tentativa debounced (550ms) falhar ainda offline antes de fechar a aba
+    await expect(a.locator('#syncStatus')).toContainText(/Falha ao sincronizar|Offline/i, { timeout: 10000 });
 
     // 4) Fecha a aba ainda offline, restaura rede e reabre o app: deve preservar tema + SRS e sincronizar rev 0 -> 1 no PostgreSQL real
     await a.close();
