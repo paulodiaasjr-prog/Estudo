@@ -374,7 +374,7 @@ async function run() {
     {
       const { ctx, page, pageErrors } = await mountFixturePage(browser, { width: 1280, height: 900 });
       await page.evaluate(() => window.__qa.seedXssDataset());
-      for (const v of ['home', 'solve', 'results', 'srs', 'plan', 'analytics']) {
+      for (const v of ['home', 'solve', 'results', 'errors', 'plan', 'analytics']) {
         await page.evaluate((viewName) => window.__qa.showView(viewName), v);
         if (v === 'results') {
           await page.locator('#resSubtabs [data-tab="review"]').click();
@@ -394,7 +394,7 @@ async function run() {
       assert.ok(xssState.resTitleText.includes('<img src=x onerror='), 'Malicious text should render inertly as literal text');
       assert.ok(xssState.printText.includes('<img src=x onerror='), 'Print preview should render escaped literal text');
       await ctx.close();
-      console.log('PASS A-10 (real Chromium DOM): XSS payloads inert across Home, Solve, Results/P7/P9, Print PDF, SRS, Plan, Analytics with 0 CSP violations.');
+      console.log('PASS A-10 (real Chromium DOM): XSS payloads inert across Home, Solve, Results/P7/P9, Print PDF, Errors/SRS, Plan, Analytics with 0 CSP violations.');
     }
 
     // --- Test 3: A-08 & A-26 Mobile Logout reachability, touch target >=44px, and live WCAG AA contrast ---
@@ -429,14 +429,13 @@ async function run() {
         const ratio = contrastRatioRgb(parseRgb(metrics.color), parseRgb(metrics.sidebarBg));
         assert.ok(ratio >= 4.5, `Sign-out contrast ${ratio.toFixed(2)} < 4.5 at ${width}px (${theme})`);
       }
-      // Confirm clickability (dispatches click cleanly)
-      const clicked = await page.evaluate(() => {
-        let hit = false;
-        document.getElementById('btnSignOut').addEventListener('click', () => { hit = true; }, { once: true });
-        return { ready: true, check: () => hit };
+      // Confirm clickability (dispatches click cleanly on mobile viewport)
+      await page.evaluate(() => {
+        window.__signOutClicked = false;
+        document.getElementById('btnSignOut').addEventListener('click', () => { window.__signOutClicked = true; }, { once: true });
       });
-      assert.equal(clicked.ready, true);
       await page.locator('#btnSignOut').click();
+      assert.equal(await page.evaluate(() => window.__signOutClicked), true, `Sign-out click not delivered at ${width}px`);
       assert.deepEqual(pageErrors, [], `Page errors at ${width}px: ${pageErrors.join('; ')}`);
       await ctx.close();
     }
@@ -599,7 +598,7 @@ async function run() {
       assert.ok(jsonbBytes < 8 * 1024 * 1024, `Estimated jsonb::text payload exceeded 8 MiB: ${jsonbBytes}`);
 
       const timings = {};
-      for (const viewName of ['home', 'solve', 'results', 'analytics', 'plan', 'srs']) {
+      for (const viewName of ['home', 'solve', 'results', 'analytics', 'plan', 'errors']) {
         const s = Date.now();
         await page.evaluate((v) => window.__qa.showView(v), viewName);
         if (viewName === 'results') {

@@ -108,7 +108,28 @@ async function synced(page) {
     if (diag) err.message += '\n[QA diag] ' + JSON.stringify(diag);
     throw err;
   }
-  await expect(page.locator('#syncStatus')).toHaveText(/^(Conta )?sincronizad[oa]$/i);
+  try {
+    await expect(page.locator('#syncStatus')).toHaveText(/^(Conta )?sincronizad[oa]$/i);
+  } catch (err) {
+    const diag = await page.evaluate(() => {
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith('estudo_student_cache_v1:'));
+      const raw = keys.length === 1 ? JSON.parse(localStorage.getItem(keys[0]) || '{}') : null;
+      return {
+        syncStatus: document.getElementById('syncStatus')?.textContent?.trim() || '',
+        conflictModalHidden: document.getElementById('syncConflictModal')?.classList?.contains('hidden') ?? null,
+        conflictDesc: document.getElementById('syncConflictDescription')?.textContent?.trim() || '',
+        cacheMeta: raw ? {
+          revision: raw.revision,
+          pending: raw.pending,
+          hasGen: Boolean(raw.recoveryGeneration),
+          hasDigest: Boolean(raw.syncedDigest),
+          conflict: raw.syncConflict ? { remoteRevision: raw.syncConflict.remoteRevision, manualOnly: raw.syncConflict.manualOnly } : null
+        } : null
+      };
+    }).catch(() => null);
+    if (diag) err.message += '\n[QA sync diag] ' + JSON.stringify(diag);
+    throw err;
+  }
 }
 
 async function cache(page) {
@@ -3395,7 +3416,7 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
     await ctxA.setOffline(true);
     await a.locator('#btnTheme').click();
     await expect(a.locator('html')).toHaveAttribute('data-theme', 'light');
-    await view(a, 'srs');
+    await view(a, 'errors');
     await a.locator('#srsPreset').selectOption('intensive');
     await a.waitForTimeout(400);
     const offlineCache = await cacheFor(a, userCase.id);
