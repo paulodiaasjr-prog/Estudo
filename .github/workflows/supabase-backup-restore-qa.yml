@@ -1,7 +1,7 @@
 name: ESTUDO — Backup e Restauração QA (S2)
 on:
   push:
-    branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s2-backup-restore', 'feature/experiencia-pessoal-2-integrada']
+    branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s2-backup-restore', 'feature/experiencia-pessoal-2-integrada', 'feature/ux-desktop-adaptativo']
   pull_request:
     branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s1-supabase-hardening']
   workflow_dispatch:

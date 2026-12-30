@@ -1,7 +1,7 @@
 name: ESTUDO — UX sessão (fixture isolada)
 on:
   push:
-    branches: ['feature/experiencia-pessoal-2', 'feature/experiencia-pessoal-2-integrada']
+    branches: ['feature/experiencia-pessoal-2', 'feature/experiencia-pessoal-2-integrada', 'feature/ux-desktop-adaptativo']
 permissions:
   contents: read
 concurrency:
@@ -30,3 +30,6 @@ jobs:
 
       - name: Testar banca e materiais recentes com dados e RPCs sintéticos
         run: node tests/banca-recent.browser.cjs
+
+      - name: Testar consulta SRS do calendário, sem alterar o progresso
+        run: node tests/calendar-review.browser.cjs
