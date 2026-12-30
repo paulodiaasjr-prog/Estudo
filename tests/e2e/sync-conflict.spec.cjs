@@ -3414,18 +3414,16 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
 
     // 3) Offline: altera tema (dark -> light) e preset SRS (default -> intensive) sem criar nenhum histórico
     await ctxA.setOffline(true);
+    await expect.poll(() => a.evaluate(() => navigator.onLine)).toBe(false);
     await a.locator('#btnTheme').click();
     await expect(a.locator('html')).toHaveAttribute('data-theme', 'light');
     await view(a, 'errors');
     await a.locator('#srsPreset').selectOption('intensive');
-    await a.waitForTimeout(400);
-    const offlineCache = await cacheFor(a, userCase.id);
-    check(offlineCache && offlineCache.revision === 0 && offlineCache.pending === true &&
-      offlineCache.data?.theme === 'light' && offlineCache.data?.srsConfig?.preset === 'intensive',
-      'Preferências alteradas offline não ficaram pendentes no cache local: ' + JSON.stringify({
-        rev: offlineCache?.revision, pending: offlineCache?.pending,
-        theme: offlineCache?.data?.theme, preset: offlineCache?.data?.srsConfig?.preset
-      }));
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userCase.id);
+      return Boolean(c && c.revision === 0 && c.pending === true &&
+        c.data?.theme === 'light' && c.data?.srsConfig?.preset === 'intensive');
+    }).toBe(true);
 
     // 4) Fecha a aba ainda offline, restaura rede e reabre o app: deve preservar tema + SRS e sincronizar rev 0 -> 1 no PostgreSQL real
     await a.close();
@@ -3438,9 +3436,8 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       });
     });
     await a2.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
-    await expect(a2.locator('.app-shell')).toBeVisible({ timeout: 30000 });
-    await expect(a2.locator('#syncConflictModal')).toBeHidden();
     await synced(a2);
+    await expect(a2.locator('#syncConflictModal')).toBeHidden();
     await expect(a2.locator('html')).toHaveAttribute('data-theme', 'light');
     const rev1 = await cacheFor(a2, userCase.id);
     check(rev1 && rev1.revision === 1 && !rev1.pending &&

@@ -189,11 +189,12 @@ async function run() {
           db.history = [rec];
           currentResultId = rec.id;
           db.studyEvents = [{ id: 'ev_xss', title: 'Meta ' + xSvg, date: localDateKey(Date.now()), type: 'goal', completed: false, notes: '' }];
-          db.srs = { [qKey(q)]: { q, interval: 1, nextReview: Date.now() - 3600000, lapses: 1, reps: 0, lastWrong: true, lastCertainty: 'Chute', mastered: false, lastReviewedAt: Date.now() - 86400000 } };
-          renderAll();
+          db.srs = { [normalizeKey(q.enunciado)]: { streak: 0, mastered: false, wrongCount: 1, reviewsDone: 0, intervalDays: 1, lastReviewedAt: Date.now() - 86400000, nextReviewAt: startOfLocalDay(Date.now()) } };
+          refreshCurrentView();
         },
         seedSrsCalendarCase: () => {
           const now = Date.now();
+          const todayStart = startOfLocalDay(now);
           const dayMs = 86400000;
           const mkQ = (idx) => ({
             id: 'srs-q-' + idx,
@@ -215,22 +216,22 @@ async function run() {
           // 2 overdue + 2 due today + 2 future (+5 days)
           [1, 2].forEach((i) => {
             const q = db.bank[i - 1];
-            db.srs[qKey(q)] = { q, interval: 1, nextReview: now - (i * dayMs), lapses: 1, reps: 0, lastWrong: true, mastered: false, lastReviewedAt: now - (2 * dayMs) };
+            db.srs[normalizeKey(q.enunciado)] = { streak: 0, mastered: false, wrongCount: 2, reviewsDone: 0, intervalDays: 1, lastReviewedAt: todayStart - (2 * dayMs), nextReviewAt: todayStart - (i * dayMs) };
           });
           [3, 4].forEach((i) => {
             const q = db.bank[i - 1];
-            db.srs[qKey(q)] = { q, interval: 1, nextReview: now - 1000, lapses: 1, reps: 0, lastWrong: true, mastered: false, lastReviewedAt: now - dayMs };
+            db.srs[normalizeKey(q.enunciado)] = { streak: 0, mastered: false, wrongCount: 1, reviewsDone: 0, intervalDays: 1, lastReviewedAt: todayStart - dayMs, nextReviewAt: todayStart };
           });
           [5, 6].forEach((i) => {
             const q = db.bank[i - 1];
-            db.srs[qKey(q)] = { q, interval: 5, nextReview: now + (5 * dayMs), lapses: 0, reps: 2, lastWrong: false, mastered: false, lastReviewedAt: now };
+            db.srs[normalizeKey(q.enunciado)] = { streak: 2, mastered: false, wrongCount: 0, reviewsDone: 2, intervalDays: 5, lastReviewedAt: todayStart, nextReviewAt: addLocalDays(now, 5) };
           });
           db.srsConfig = { preset: 'default', batchLimit: 2, includeUncertain: true };
           calendarSelectedKey = localDateKey(now);
-          renderAll();
+          refreshCurrentView();
           return {
             todayKey: localDateKey(now),
-            futureKey: localDateKey(now + (5 * dayMs))
+            futureKey: localDateKey(addLocalDays(now, 5))
           };
         },
         seedVolumeDataset: () => {
@@ -299,17 +300,17 @@ async function run() {
           }));
           db.activeExam = null;
           db.srs = {};
+          const todayStart = startOfLocalDay(now);
           for (let i = 0; i < 150; i++) {
             const q = bank[i];
-            db.srs[qKey(q)] = {
-              q,
-              interval: (i % 7) + 1,
-              nextReview: now + ((i % 15) - 5) * dayMs,
-              lapses: i % 3,
-              reps: i % 4,
-              lastWrong: i % 2 === 0,
+            db.srs[normalizeKey(q.enunciado)] = {
+              streak: i % 4,
               mastered: i % 10 === 0,
-              lastReviewedAt: now - dayMs
+              wrongCount: (i % 3) + 1,
+              reviewsDone: i % 4,
+              intervalDays: (i % 7) + 1,
+              lastReviewedAt: todayStart - dayMs,
+              nextReviewAt: todayStart + ((i % 15) - 5) * dayMs
             };
           }
           db.studyEvents = Array.from({ length: 40 }, (_, i) => ({
@@ -329,7 +330,7 @@ async function run() {
           const saved = readUserCache();
           if (!saved || !saved.data) throw new Error('missing cache on reload');
           applyLoadedDb(saved.data);
-          renderAll();
+          refreshCurrentView();
           return {
             historyCount: db.history.length,
             interruptedCount: db.activeExams.length,
@@ -338,7 +339,7 @@ async function run() {
           };
         }
       };
-      renderAll();
+      refreshCurrentView();
     `);
 
     async function mountFixturePage(browserInstance, viewport) {
@@ -569,13 +570,15 @@ async function run() {
           historyCount: d.history.length,
           activeExam: d.activeExam,
           srsCount: srsEntries.length,
-          lapses: srsEntries[0]?.lapses ?? null
+          wrongCount: srsEntries[0]?.wrongCount ?? null,
+          reviewsDone: srsEntries[0]?.reviewsDone ?? null
         };
       });
       assert.equal(afterRace.historyCount, 1, `Duplicate history created on finish race: ${afterRace.historyCount}`);
       assert.equal(afterRace.activeExam, null);
       assert.equal(afterRace.srsCount, 1);
-      assert.equal(afterRace.lapses, 1, `SRS recorded twice on finish race: lapses=${afterRace.lapses}`);
+      assert.equal(afterRace.wrongCount, 1, `SRS recorded twice on finish race: wrongCount=${afterRace.wrongCount}`);
+      assert.equal(afterRace.reviewsDone, 0, `SRS recorded twice on finish race: reviewsDone=${afterRace.reviewsDone}`);
       // Verify reload from local cache preserves exactly 1 record
       const reloaded = await page.evaluate(() => window.__qa.reloadFromCache());
       assert.equal(reloaded.historyCount, 1);
