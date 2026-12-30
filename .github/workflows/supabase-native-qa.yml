@@ -68,7 +68,13 @@ jobs:
           export ESTUDO_E2E_PASSWORD="QaA!$(openssl rand -hex 24)"
           echo "::add-mask::$ESTUDO_E2E_PASSWORD"
           node -e 'require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.QA_ANON_KEY})+";\n")'
-          python -m http.server 4173 --bind 127.0.0.1 --directory public >/dev/null 2>&1 &
+          # A-21: verificar criptograficamente o hash SHA-384 (SRI) do SDK Supabase fixado no HTML
+          SDK_URL=$(node -e 'const h=require("node:fs").readFileSync("public/index.html","utf8"); console.log(h.match(/src="(https:\/\/cdn\.jsdelivr\.net\/npm\/@supabase\/supabase-js@[^"]+)"/)[1])')
+          SDK_SRI=$(node -e 'const h=require("node:fs").readFileSync("public/index.html","utf8"); console.log(h.match(/integrity="(sha384-[^"]+)"/)[1])')
+          ACTUAL_SRI="sha384-$(curl -fsSL "$SDK_URL" | openssl dgst -sha384 -binary | openssl base64 -A)"
+          test "$SDK_SRI" = "$ACTUAL_SRI" || { echo "::error::SRI mismatch: expected=$SDK_SRI actual=$ACTUAL_SRI"; exit 1; }
+          echo "PASS A-21 SRI SHA-384 verificado em $SDK_URL ($ACTUAL_SRI)"
+          ESTUDO_QA_EXTRA_CONNECT_SRC="http://127.0.0.1:54321" node tests/helpers/serve-public-with-headers.cjs 4173 127.0.0.1 >/dev/null 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
@@ -132,7 +138,7 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Homologar Auth, RPC, Enforcement, P7/P9 e 26 cenários Playwright (S2c)
+      - name: Homologar Auth, RPC, Enforcement, P7/P9, A-17, A-19 e 27 cenários Playwright (S2c + CSP)
         shell: bash
         run: |
           set -euo pipefail
@@ -148,7 +154,7 @@ jobs:
           export ESTUDO_E2E_PASSWORD="QaA!$(openssl rand -hex 24)"
           echo "::add-mask::$ESTUDO_E2E_PASSWORD"
           node -e 'require("node:fs").writeFileSync("public/config.js", "window.ESTUDO_CONFIG = "+JSON.stringify({supabaseUrl:"http://127.0.0.1:54321",supabaseAnonKey:process.env.QA_ANON_KEY})+";\n")'
-          python -m http.server 4173 --bind 127.0.0.1 --directory public >/dev/null 2>&1 &
+          ESTUDO_QA_EXTRA_CONNECT_SRC="http://127.0.0.1:54321" node tests/helpers/serve-public-with-headers.cjs 4173 127.0.0.1 >/dev/null 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in {1..20}; do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done

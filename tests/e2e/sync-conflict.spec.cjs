@@ -3364,6 +3364,87 @@ if (s2Active) {
   });
 }
 
+test('A-19: conta recém-criada sem histórico preserva e sincroniza alterações offline de tema e SRS ao reconectar', async ({ browser }) => {
+  test.skip(!localQA, 'Cenário A-19 reservado à stack descartável com conta sintética isolada.');
+  const userCase = await createDisposableUser();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
+  const cspViolations = [];
+  await a.addInitScript(() => {
+    window.__e2eCspViolations = [];
+    document.addEventListener('securitypolicyviolation', (ev) => {
+      window.__e2eCspViolations.push(ev.violatedDirective + ':' + ev.blockedURI);
+    });
+  });
+  try {
+    // 1) Primeiro login online: conta zerada na revisão 0 (sem histórico)
+    await login(a, userCase);
+    const rev0 = await cacheFor(a, userCase.id);
+    check(rev0 && rev0.revision === 0 && !rev0.pending, 'Conta nova deveria iniciar limpa na rev 0');
+    await expect(a.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    // 2) Recarregamento limpo ainda na rev 0: não deve gerar falso conflito nem push desnecessário
+    await a.reload();
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterCleanReload = await cacheFor(a, userCase.id);
+    check(afterCleanReload && afterCleanReload.revision === 0 && !afterCleanReload.pending,
+      'Recarregamento limpo de conta nova não deveria alterar rev 0 ou marcar pendência');
+
+    // 3) Offline: altera tema (dark -> light) e preset SRS (default -> intensive) sem criar nenhum histórico
+    await ctxA.setOffline(true);
+    await a.locator('#btnTheme').click();
+    await expect(a.locator('html')).toHaveAttribute('data-theme', 'light');
+    await view(a, 'srs');
+    await a.locator('#srsPreset').selectOption('intensive');
+    await a.waitForTimeout(400);
+    const offlineCache = await cacheFor(a, userCase.id);
+    check(offlineCache && offlineCache.revision === 0 && offlineCache.pending === true &&
+      offlineCache.data?.theme === 'light' && offlineCache.data?.srsConfig?.preset === 'intensive',
+      'Preferências alteradas offline não ficaram pendentes no cache local: ' + JSON.stringify({
+        rev: offlineCache?.revision, pending: offlineCache?.pending,
+        theme: offlineCache?.data?.theme, preset: offlineCache?.data?.srsConfig?.preset
+      }));
+
+    // 4) Reconecta e recarrega: deve preservar tema + SRS e sincronizar rev 0 -> 1 no PostgreSQL real
+    await ctxA.setOffline(false);
+    await a.reload();
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    await synced(a);
+    await expect(a.locator('html')).toHaveAttribute('data-theme', 'light');
+    const rev1 = await cacheFor(a, userCase.id);
+    check(rev1 && rev1.revision === 1 && !rev1.pending &&
+      rev1.data?.theme === 'light' && rev1.data?.srsConfig?.preset === 'intensive',
+      'Preferências offline não foram promovidas para rev 1: ' + JSON.stringify({
+        rev: rev1?.revision, pending: rev1?.pending,
+        theme: rev1?.data?.theme, preset: rev1?.data?.srsConfig?.preset
+      }));
+
+    const v = await a.evaluate(() => window.__e2eCspViolations || []);
+    cspViolations.push(...v);
+    check(cspViolations.length === 0, 'Violações CSP inesperadas no fluxo A-19: ' + cspViolations.join(', '));
+
+    // 5) Segundo dispositivo limpo confirma persistência remota real no PostgreSQL
+    const ctxB = await browser.newContext();
+    const b = await ctxB.newPage();
+    try {
+      await login(b, userCase);
+      await expect(b.locator('html')).toHaveAttribute('data-theme', 'light');
+      const cacheB = await cacheFor(b, userCase.id);
+      check(cacheB && cacheB.revision === 1 &&
+        cacheB.data?.theme === 'light' && cacheB.data?.srsConfig?.preset === 'intensive',
+        'Segundo dispositivo não recebeu tema/SRS persistidos da conta nova');
+      console.log('A-19 E2E validado (rev 0 -> 1, tema light + SRS intensive preservados offline e replicados em 2º contexto, 0 violações CSP).');
+    } finally {
+      await ctxB.close();
+    }
+  } finally {
+    await ctxA.close();
+  }
+});
+
+
 
 
 

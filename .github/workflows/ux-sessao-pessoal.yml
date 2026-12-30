@@ -30,3 +30,6 @@ jobs:
 
       - name: Testar banca e materiais recentes com dados e RPCs sintéticos
         run: node tests/banca-recent.browser.cjs
+
+      - name: Homologar pacote pré-liberação (CSP, XSS, mobile logout, modais/foco, A-01, A-06 e volume A-25)
+        run: node tests/pre-release-quality.browser.cjs

@@ -1589,8 +1589,8 @@
     .auth-config-warning { margin-top:12px; }
     .profile { gap:9px; }
     .profile-name { max-width:145px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .profile-signout { flex:0 0 auto; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-muted); padding:6px 8px; cursor:pointer; }
-    .profile-signout:hover { color:var(--text); border-color:var(--text-muted); }
+    .profile-signout { flex:0 0 auto; border:1px solid #425049; border-radius:8px; background:transparent; color:#c6d0ca; padding:6px 8px; cursor:pointer; }
+    .profile-signout:hover { color:#f2f6f3; border-color:#8ea095; background:rgba(255,255,255,.06); }
     .admin-panel-grid { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(260px,.75fr); gap:1rem; }
     .admin-stat { background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:13px; }
     .admin-stat strong { display:block; font-size:1.35rem; margin-top:3px; }
@@ -2935,11 +2935,11 @@
   <div id="printArea"></div>
 
   <!-- HELP MODAL -->
-  <div id="helpModal" class="modal-backdrop hidden no-print">
+  <div id="helpModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
     <div class="modal">
       <div class="card-title">
-        <span>Atalhos de teclado</span>
-        <button class="btn btn-sm icon-btn" id="btnCloseHelp" aria-label="Fechar ajuda"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        <span id="helpModalTitle">Atalhos de teclado</span>
+        <button class="btn btn-sm icon-btn" type="button" id="btnCloseHelp" aria-label="Fechar ajuda"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
       <table>
         <tbody>
@@ -2957,11 +2957,11 @@
   </div>
 
   <!-- REDO MODAL -->
-  <div id="redoModal" class="modal-backdrop hidden no-print">
+  <div id="redoModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="redoModalTitle">
     <div class="modal">
       <div class="card-title">
-        <span>Refazer questões selecionadas</span>
-        <button class="btn btn-sm icon-btn" id="btnCloseRedo" aria-label="Fechar janela"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        <span id="redoModalTitle">Refazer questões selecionadas</span>
+        <button class="btn btn-sm icon-btn" type="button" id="btnCloseRedo" aria-label="Fechar janela"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
       <p style="font-size:0.86rem;color:var(--text-muted);margin-top:0;">Escolha quais questões deste simulado entrarão no novo mini-simulado de revisão:</p>
       <div style="display:flex;flex-direction:column;gap:0.55rem;margin-bottom:1rem;">
@@ -2976,8 +2976,8 @@
         </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
-        <button class="btn" id="btnCancelRedo">Cancelar</button>
-        <button class="btn btn-primary" id="btnConfirmRedo">Iniciar Mini-Simulado</button>
+        <button class="btn" type="button" id="btnCancelRedo">Cancelar</button>
+        <button class="btn btn-primary" type="button" id="btnConfirmRedo">Iniciar Mini-Simulado</button>
       </div>
     </div>
   </div>
@@ -3044,15 +3044,15 @@
       <div class="card-title"><span id="confirmTitle"></span></div>
       <p id="confirmMessage" style="font-size:0.9rem;margin-top:0;"></p>
       <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
-        <button class="btn" id="btnConfirmCancel">Cancelar</button>
-        <button class="btn btn-primary" id="btnConfirmOk">Confirmar</button>
+        <button class="btn" type="button" id="btnConfirmCancel">Cancelar</button>
+        <button class="btn btn-primary" type="button" id="btnConfirmOk">Confirmar</button>
       </div>
     </div>
   </div>
 
   <div id="toast" class="toast hidden no-print"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.111.0/dist/umd/supabase.min.js" integrity="sha384-fPWur1rx/DE6YtXP/x0MD6dd90RgnVsz5yX/DIg7CcVAnTBZsENWuIcpvVTM39ti" crossorigin="anonymous"></script>
   <script src="./config.js"></script>
   <script src="./sync-core.js"></script>
   <script>
@@ -3897,6 +3897,18 @@
       ));
     }
 
+    function hasModifiedStudentPreferences(value) {
+      if (!value || typeof value !== 'object') return false;
+      const theme = value.uiThemeVersion === 2 && value.theme === 'light' ? 'light' : 'dark';
+      if (theme !== 'dark') return true;
+      const cfg = value.srsConfig && typeof value.srsConfig === 'object' ? value.srsConfig : null;
+      if (!cfg) return false;
+      const preset = typeof SRS_PRESETS !== 'undefined' && SRS_PRESETS[cfg.preset] ? cfg.preset : 'default';
+      const batchLimit = Math.min(100, Math.max(1, Number(cfg.batchLimit) || 15));
+      const includeUncertain = cfg.includeUncertain !== false;
+      return preset !== 'default' || batchLimit !== 15 || includeUncertain !== true;
+    }
+
     function writeLocalNow() {
       clearTimeout(localDebounceTimer);
       localDebounceTimer = null;
@@ -4248,14 +4260,23 @@
           reorganizeButton.disabled = true;
         }
       }
-      $('syncConflictModal').classList.remove('hidden');
-      if (canChoose) $('btnKeepLocalVersion').focus();
-      else if (!withinLimit && reorganizeButton && !reorganizeButton.disabled) reorganizeButton.focus();
-      else if (!retryButton.classList.contains('hidden') && !retryButton.disabled) retryButton.focus();
+      const modalEl = $('syncConflictModal');
+      modalEl.classList.remove('hidden');
+      const initialFocus = canChoose
+        ? $('btnKeepLocalVersion')
+        : (!withinLimit && reorganizeButton && !reorganizeButton.disabled)
+          ? reorganizeButton
+          : (!retryButton.classList.contains('hidden') && !retryButton.disabled)
+            ? retryButton
+            : $('btnExportConflictBackup');
+      if (typeof activateModalFocus === 'function') activateModalFocus(modalEl, initialFocus);
+      else if (initialFocus && typeof initialFocus.focus === 'function') initialFocus.focus();
     }
 
     function hideSyncConflictModal() {
-      $('syncConflictModal').classList.add('hidden');
+      const modalEl = $('syncConflictModal');
+      modalEl.classList.add('hidden');
+      if (typeof deactivateModalFocus === 'function') deactivateModalFocus(modalEl);
     }
 
     function exportPersonalBackup() {
@@ -5135,7 +5156,14 @@
           const remoteRevision = remote ? Number(remote.revision) || 0 : 0;
           const sameRevDivergedMem = Boolean(remote && remoteRevision === localRevision && memSyncedDigest && remoteDigest && remoteDigest !== memSyncedDigest);
           const legacyPreS2Mem = Boolean(remote && remoteGen && !effectiveMemGen && (!memSyncedDigest || memSyncedDigest !== remoteDigest));
-          const missingRemoteNeedsChoiceMem = Boolean(!remote && remoteGen && (effectiveMemGen || localRevision > 0 || hasStudentData(serializeStudentState())));
+          const memHasEditedPrefs = typeof hasModifiedStudentPreferences === 'function' && hasModifiedStudentPreferences(serializeStudentState());
+          const missingRemoteNeedsChoiceMem = Boolean(
+            !remote && remoteGen && (
+              localRevision > 0 ||
+              (effectiveMemGen && effectiveMemGen !== remoteGen) ||
+              (!effectiveMemGen && (hasStudentData(serializeStudentState()) || memHasEditedPrefs))
+            )
+          );
           hasPendingCloudSync = true;
           if (typeof pendingManualSyncIntent !== 'undefined' && deliberateIntentNow) {
             pendingManualSyncIntent = deliberateIntentNow;
@@ -5235,8 +5263,14 @@
             registerSyncConflict({}, 0, null, cachedRevision, Boolean(remoteGen), true, remoteGen);
             return false;
           }
+          const initialHasEditedPrefs = typeof hasModifiedStudentPreferences === 'function' && hasModifiedStudentPreferences(initial);
+          const initialHasPendingPrefs = Boolean(cached?.pending && initialHasEditedPrefs);
           const missingRemoteNeedsChoiceCached = Boolean(
-            remoteGen && cached && cached.data && (cachedGen || cachedRevision > 0 || hasStudentData(initial))
+            remoteGen && cached && cached.data && (
+              cachedRevision > 0 ||
+              (cachedGen && cachedGen !== remoteGen && (Boolean(cached.pending) || hasStudentData(initial) || initialHasEditedPrefs)) ||
+              (!cachedGen && (hasStudentData(initial) || initialHasPendingPrefs))
+            )
           );
           if (missingRemoteNeedsChoiceCached) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = deliberateIntentNow;
@@ -5254,7 +5288,7 @@
           if (typeof syncedSnapshotDigest !== 'undefined') {
             syncedSnapshotDigest = calcDigest(serializeStudentState(buildLoadedStudentDb({}, [])));
           }
-          if (hasStudentData(initial)) {
+          if (hasStudentData(initial) || initialHasPendingPrefs) {
             if (typeof pendingManualSyncIntent !== 'undefined') pendingManualSyncIntent = cached?.pending ? deliberateIntentNow : null;
             if (typeof pendingManualSyncIntent !== 'undefined' && pendingManualSyncIntent) {
               if (typeof confirmedMergeBase !== 'undefined') confirmedMergeBase = null;
@@ -6638,6 +6672,74 @@
 
 
 
+// ==================== ACESSIBILIDADE DE MODAIS (FOCO E CONTENÇÃO) ====================
+    const modalFocusReturnMap = new WeakMap();
+    const MODAL_FOCUS_ORDER = ['confirmModal', 'syncConflictModal', 'editQuestionModal', 'redoModal', 'helpModal'];
+
+    function getModalFocusables(modalEl) {
+      if (!modalEl) return [];
+      const selector = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return Array.from(modalEl.querySelectorAll(selector)).filter((el) => {
+        if (el.hidden || (typeof el.closest === 'function' && el.closest('.hidden'))) return false;
+        if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+        return true;
+      });
+    }
+
+    function getTopOpenModal() {
+      for (const id of MODAL_FOCUS_ORDER) {
+        const el = $(id);
+        if (el && !el.classList.contains('hidden')) return el;
+      }
+      return null;
+    }
+
+    function activateModalFocus(modalEl, initialFocusEl = null) {
+      if (!modalEl) return;
+      const prev = document.activeElement;
+      if (prev && prev !== document.body && !modalEl.contains(prev) && !modalFocusReturnMap.has(modalEl)) {
+        modalFocusReturnMap.set(modalEl, prev);
+      }
+      const focusables = getModalFocusables(modalEl);
+      const canFocusInitial = initialFocusEl && !initialFocusEl.disabled &&
+        !(typeof initialFocusEl.closest === 'function' && initialFocusEl.closest('.hidden'));
+      const target = canFocusInitial ? initialFocusEl : (focusables[0] || modalEl);
+      if (target && typeof target.focus === 'function') target.focus();
+    }
+
+    function deactivateModalFocus(modalEl) {
+      if (!modalEl) return;
+      const prev = modalFocusReturnMap.get(modalEl);
+      modalFocusReturnMap.delete(modalEl);
+      if (prev && prev.isConnected !== false && typeof prev.focus === 'function' && !prev.disabled &&
+          !(typeof prev.closest === 'function' && prev.closest('.hidden'))) {
+        prev.focus();
+      }
+    }
+
+    function handleModalTabKey(e) {
+      if (e.key !== 'Tab') return;
+      const modal = getTopOpenModal();
+      if (!modal) return;
+      const focusables = getModalFocusables(modal);
+      if (!focusables.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !modal.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !modal.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+
 // ==================== MODAL DE CONFIRMAÇÃO ====================
     function showConfirmModal(title, message, confirmLabel = 'Confirmar', isDanger = false) {
       if (!$('confirmModal').classList.contains('hidden')) return Promise.resolve(false);
@@ -6648,12 +6750,14 @@
         ok.textContent = confirmLabel;
         ok.className = 'btn ' + (isDanger ? 'btn-danger' : 'btn-primary');
         m.classList.remove('hidden');
-        ok.focus();
+        if (typeof activateModalFocus === 'function') activateModalFocus(m, ok);
+        else ok.focus();
         const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
         const done = (v) => {
           m.classList.add('hidden');
           ok.onclick = cancel.onclick = m.onclick = null;
           document.removeEventListener('keydown', onKey, true);
+          if (typeof deactivateModalFocus === 'function') deactivateModalFocus(m);
           resolve(v);
         };
         document.addEventListener('keydown', onKey, true);
@@ -7739,13 +7843,17 @@
       $('editQAnswer').value = q.gabarito || 'A';
       $('editQTrap').value = q.pegadinha_fgv || '';
       $('editQComment').value = q.comentario || '';
-      $('editQuestionModal').classList.remove('hidden');
-      $('editQTopic').focus();
+      const modalEl = $('editQuestionModal');
+      modalEl.classList.remove('hidden');
+      if (typeof activateModalFocus === 'function') activateModalFocus(modalEl, $('editQTopic'));
+      else $('editQTopic').focus();
     }
 
     function closeEditQuestion() {
-      $('editQuestionModal').classList.add('hidden');
+      const modalEl = $('editQuestionModal');
+      modalEl.classList.add('hidden');
       editingBankQuestionId = null;
+      if (typeof deactivateModalFocus === 'function') deactivateModalFocus(modalEl);
     }
 
     async function saveEditedBankQuestion(e) {
@@ -8629,7 +8737,7 @@ ${escapeHtml(note)}</textarea>
         const lines = items.map(({ q, idx }) => {
           const front = `<b>[${toAnkiHtml(q.dificuldade)}] ${toAnkiHtml(q.topico)}</b><br>Banca: ${toAnkiHtml(questionBancaLabel(q))}<br><br>${toAnkiHtml(q.enunciado)}`;
           const note = rec.notes[idx] ? `<br><br><b>Minha Anotação:</b> ${toAnkiHtml(rec.notes[idx])}` : '';
-          const back = `<b>Gabarito: ${q.gabarito}</b> — ${toAnkiHtml(q.alternativas[q.gabarito])}<br><br><b>Pegadinha FGV:</b> ${toAnkiHtml(q.pegadinha_fgv || '—')}<br><br><b>Comentário:</b> ${toAnkiHtml(q.comentario)}${note}`;
+          const back = `<b>Gabarito: ${toAnkiHtml(q.gabarito)}</b> — ${toAnkiHtml(q.alternativas[q.gabarito])}<br><br><b>Pegadinha FGV:</b> ${toAnkiHtml(q.pegadinha_fgv || '—')}<br><br><b>Comentário:</b> ${toAnkiHtml(q.comentario)}${note}`;
           return `${csvCell(front)};${csvCell(back)}`;
         });
 
@@ -9797,8 +9905,17 @@ ${escapeHtml(note)}</textarea>
         persistDb();
       });
 
-      const closeHelp = () => $('helpModal').classList.add('hidden');
-      $('btnHelp').addEventListener('click', () => $('helpModal').classList.remove('hidden'));
+      const openHelp = () => {
+        const m = $('helpModal');
+        m.classList.remove('hidden');
+        if (typeof activateModalFocus === 'function') activateModalFocus(m, $('btnCloseHelp'));
+      };
+      const closeHelp = () => {
+        const m = $('helpModal');
+        m.classList.add('hidden');
+        if (typeof deactivateModalFocus === 'function') deactivateModalFocus(m);
+      };
+      $('btnHelp').addEventListener('click', openHelp);
       $('btnCloseHelp').addEventListener('click', closeHelp);
       $('helpModal').addEventListener('click', (e) => { if (e.target === $('helpModal')) closeHelp(); });
 
@@ -10094,8 +10211,17 @@ ${escapeHtml(note)}</textarea>
         });
       });
 
-      const closeRedo = () => $('redoModal').classList.add('hidden');
-      $('btnOpenRedoModal').addEventListener('click', () => $('redoModal').classList.remove('hidden'));
+      const openRedo = () => {
+        const m = $('redoModal');
+        m.classList.remove('hidden');
+        if (typeof activateModalFocus === 'function') activateModalFocus(m, $('redoWrong'));
+      };
+      const closeRedo = () => {
+        const m = $('redoModal');
+        m.classList.add('hidden');
+        if (typeof deactivateModalFocus === 'function') deactivateModalFocus(m);
+      };
+      $('btnOpenRedoModal').addEventListener('click', openRedo);
       $('btnCloseRedo').addEventListener('click', closeRedo);
       $('btnCancelRedo').addEventListener('click', closeRedo);
       $('redoModal').addEventListener('click', (e) => { if (e.target === $('redoModal')) closeRedo(); });
@@ -10270,30 +10396,33 @@ ${escapeHtml(note)}</textarea>
         }
       });
 
+      // Modal Focus Trap (Tab / Shift+Tab)
+      if (typeof handleModalTabKey === 'function') document.addEventListener('keydown', handleModalTabKey, true);
+
       // Keyboard Shortcuts
       document.addEventListener('keydown', (e) => {
         if (['authGate', 'syncConflictModal', 'confirmModal'].some(id => !$(id).classList.contains('hidden'))) return;
-        if (!['helpModal', 'redoModal', 'editQuestionModal'].some(id => !$(id).classList.contains('hidden')) && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankOriginQuestionsPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); const input = $('bankExplorerSearch'); if (input) input.focus({ preventScroll: true }); return; }
-        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        // Não sequestrar atalhos do navegador (Ctrl/Cmd+C, Ctrl+F...) nem repetir ao segurar a tecla
-        if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-        if (!$('confirmModal').classList.contains('hidden')) return;
-
         const helpOpen = !$('helpModal').classList.contains('hidden');
         const redoOpen = !$('redoModal').classList.contains('hidden');
         const editOpen = !$('editQuestionModal').classList.contains('hidden');
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && (helpOpen || redoOpen || editOpen)) {
+          e.preventDefault();
           if (helpOpen) closeHelp();
           if (redoOpen) closeRedo();
           if (editOpen) closeEditQuestion();
           return;
         }
         if (helpOpen || redoOpen || editOpen) return;
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); showView('solve'); const panel = $('bankOriginQuestionsPanel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); const input = $('bankExplorerSearch'); if (input) input.focus({ preventScroll: true }); return; }
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        // Não sequestrar atalhos do navegador (Ctrl/Cmd+C, Ctrl+F...) nem repetir ao segurar a tecla
+        if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+        if (!$('confirmModal').classList.contains('hidden')) return;
 
         if (e.key === '?') {
           e.preventDefault();
-          $('helpModal').classList.remove('hidden');
+          openHelp();
           return;
         }
 

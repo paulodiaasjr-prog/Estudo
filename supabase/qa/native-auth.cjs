@@ -289,6 +289,57 @@ async function main(){
     console.log('PASS integração P7/P9: snapshot RPC e restauração preservam banca, trilha, resposta, nota' + (s2Active ? ' (com contrato S2c ativo).' : '.'));
     console.log('PASS P9 Auth/RPC reais descartáveis: troca de modo, registro integral, resposta bloqueada, isolamento e segundo contexto limpo.');
 
+    // A-17 (PostgreSQL/PostgREST real): exclusão por origem pela conta admin, bloqueio RLS para estudante não-admin e preservação de demais materiais.
+    const adminEmail = 'admin-a17-' + randomUUID() + '@example.test';
+    const adminPass = 'QaAdm!' + randomUUID();
+    const adminId = await register(adminEmail, adminPass);
+    const grantAdm = await req('/rest/v1/estudo_admins', 'POST', { user_id: adminId }, admin, admin);
+    check(grantAdm.ok, 'A-17 falhou ao promover conta sintética em estudo_admins (status=' + grantAdm.status + ')');
+    const admLogin = await login(adminEmail, adminPass);
+    check(admLogin.ok && admLogin.body?.access_token, 'A-17 login admin falhou');
+    const admToken = admLogin.body.access_token;
+
+    const origKeep = 'QA-A17-KEEP-' + randomUUID().slice(0, 8);
+    const origDel = 'QA-A17-DEL-' + randomUUID().slice(0, 8);
+    const mkRow = (id, origin) => ({
+      id,
+      origin,
+      question: {
+        id, origin, topico: 'Ética', dificuldade: 'Intermediária', banca: 'FGV',
+        enunciado: 'Questão sintética A-17 ' + id,
+        alternativas: { A: 'A', B: 'B', C: 'C', D: 'D', E: 'E' },
+        gabarito: 'A', pegadinha_fgv: '', comentario: 'Comentário A-17'
+      }
+    });
+    const insRows = [
+      mkRow('qa_a17_keep_1_' + randomUUID().slice(0, 6), origKeep),
+      mkRow('qa_a17_del_1_' + randomUUID().slice(0, 6), origDel),
+      mkRow('qa_a17_del_2_' + randomUUID().slice(0, 6), origDel)
+    ];
+    // Não-admin não pode inserir nem excluir
+    const nonAdminIns = await req('/rest/v1/estudo_bank_questions', 'POST', insRows[0], at);
+    check(!nonAdminIns.ok, 'A-17 estudante não-admin conseguiu inserir em estudo_bank_questions');
+    const admIns = await req('/rest/v1/estudo_bank_questions', 'POST', insRows, admToken);
+    check(admIns.ok && Array.isArray(admIns.body) && admIns.body.length === 3, 'A-17 admin falhou ao publicar origens sintéticas');
+
+    // Estudante não-admin tenta excluir origDel -> RLS impede exclusão (0 linhas afetadas)
+    const nonAdminDel = await req('/rest/v1/estudo_bank_questions?origin=eq.' + encodeURIComponent(origDel), 'DELETE', undefined, at);
+    const stillThere = await req('/rest/v1/estudo_bank_questions?origin=eq.' + encodeURIComponent(origDel), 'GET', undefined, at);
+    check(stillThere.ok && Array.isArray(stillThere.body) && stillThere.body.length === 2,
+      'A-17 estudante não-admin removeu questões de ' + origDel + ' (status=' + nonAdminDel.status + ')');
+
+    // Admin exclui exatamente origDel -> origDel removida e origKeep 100% preservada
+    const admDel = await req('/rest/v1/estudo_bank_questions?origin=eq.' + encodeURIComponent(origDel), 'DELETE', undefined, admToken);
+    check(admDel.ok && Array.isArray(admDel.body) && admDel.body.length === 2, 'A-17 admin não removeu as 2 questões de origDel');
+    const afterDelTarget = await req('/rest/v1/estudo_bank_questions?origin=eq.' + encodeURIComponent(origDel), 'GET', undefined, at);
+    const afterDelKeep = await req('/rest/v1/estudo_bank_questions?origin=eq.' + encodeURIComponent(origKeep), 'GET', undefined, at);
+    check(afterDelTarget.ok && afterDelTarget.body.length === 0, 'A-17 restaram questões da origem excluída');
+    check(afterDelKeep.ok && afterDelKeep.body.length === 1 && afterDelKeep.body[0].id === insRows[0].id, 'A-17 exclusão afetou material preservado');
+
+    // Limpeza da origem sintética preservada
+    await req('/rest/v1/estudo_bank_questions?origin=eq.' + encodeURIComponent(origKeep), 'DELETE', undefined, admToken);
+    console.log('PASS A-17 (PostgreSQL/PostgREST real): não-admin bloqueado por RLS, admin removeu apenas origem alvo preservando demais materiais.');
+
   } finally { await browser.close(); }
 }
 main().catch(e=>{console.error('Falha QA nativa:',e.message.split('\n')[0].replace(/https?:\/\/\S+/g,'[URL omitida]'));process.exitCode=1;});
