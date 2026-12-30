@@ -48,10 +48,21 @@ for(const width of [320,360,390,412,768,1280]){
   });
   const aligned=group=>group.every(e=>Math.abs(e.y-group[0].y)<1);
   assert(aligned(dims.time),width+' timer');assert(aligned(dims.footer),width+' footer');assert(aligned(dims.c),width+' certainty');
-  assert(dims.time.every(e=>e.h>=52),width+' time height');assert(dims.c.every(e=>e.h>=46),width+' cert height');
-  assert(dims.footer.every(e=>e.right<=width&&e.h>=46),width+' footer overflow');
+  assert(dims.time.every(e=>e.h>=(width<=980?52:36)),width+' time height');assert(dims.c.every(e=>e.h>=(width<=980?46:36)),width+' cert height');
+  assert(dims.footer.every(e=>e.right<=width&&e.h>=(width<=980?46:36)),width+' footer overflow');
   assert(dims.card<=width+1,width+' card overflow');
   assert(dims.doc<=width+1,width+' document overflow '+dims.doc);
+  const layout=await page.evaluate(()=>({
+    top:getComputedStyle(document.querySelector('.exam-topbar')).gridTemplateAreas,
+    header:getComputedStyle(document.querySelector('.exam-question-header')).display,
+    certainty:getComputedStyle(document.querySelector('.certainty-bar')).display,
+    bar:getComputedStyle(document.querySelector('#view-exam')).backgroundColor,
+    card:document.querySelector('.exam-question-card').getBoundingClientRect().right,
+    footerRight:document.querySelector('#btnNextQ').getBoundingClientRect().right
+  }));
+  if(width>980){assert(layout.top.includes('title actions'));assert.equal(layout.header,'contents');assert.equal(layout.certainty,'flex');assert.equal(layout.bar,'rgba(0, 0, 0, 0)');}
+  else {assert.equal(layout.header,'flex');assert.equal(layout.certainty,'grid');}
+  assert(layout.footerRight<=layout.card+1,width+' footer extends card');
   console.log(width,theme,'header',dims.header.map(e=>Math.round(e.y)).join('/'),'PASS');
 
  }
@@ -128,6 +139,26 @@ for(const width of [320,360,390,412,768,1280]){
    assert((await page.locator('#btnSwitchExamMode').boundingBox()).height>=44);
  }
  if(width===1280){
+   // Resize with the drawer open: no trapped backdrop or lost answer/position.
+   const beforeResize=await page.evaluate(()=>window.p9State());
+   await page.setViewportSize({width:390,height:900});
+   await page.locator('#btnToggleMap').click();
+   assert(await page.locator('#mapBackdrop').isVisible());
+   await page.setViewportSize({width:1280,height:900});
+   await page.waitForFunction(()=>!document.getElementById('mapBackdrop').classList.contains('open'));
+   assert(await page.locator('#mapBackdrop').isHidden());
+   for(const w of [981,1024,1200,1440,1920,1280]){
+     await page.setViewportSize({width:w,height:900});
+     const d=await page.evaluate(()=>{
+       const card=document.querySelector('.exam-question-card').getBoundingClientRect();
+       const controls=[...document.querySelectorAll('.exam-footer-controls .btn:not(.hidden)')].map(e=>e.getBoundingClientRect().right);
+       return {card:card.right,controls,doc:document.documentElement.scrollWidth,width:innerWidth,header:getComputedStyle(document.querySelector('.exam-question-header')).display};
+     });
+     assert.equal(d.header,'contents');assert(d.doc<=d.width+1,'desktop resize document '+w);
+     assert(d.controls.every(right=>right<=d.card+1),'desktop resize footer '+w);
+   }
+   const afterResize=await page.evaluate(()=>window.p9State());
+   for(const key of ['answers','notes','currentIndex','mode','modeTransitions'])assert.deepEqual(afterResize[key],beforeResize[key]);
    await page.locator('#btnFinishExam').click();await page.locator('#btnConfirmOk').click();
    assert((await page.locator('#resMeta').innerText()).includes('Sessão mista'));
    await page.locator('#resModeHistory summary').click();assert.equal(await page.locator('#resModeHistoryDetail li').count(),3);

@@ -2299,6 +2299,96 @@
     #view-exam .timer-box.urgent {animation:none;}
   }
 
+
+  /* UX-013: desktop original, com os mesmos controles e estado do mobile. */
+  .exam-action-controls {display:contents;}
+  @media (min-width:981px) {
+    #view-exam {background:transparent;}
+    #view-exam .exam-topbar {
+      grid-template-columns:minmax(0,1fr) auto;
+      grid-template-areas:"title actions" "status actions" "progress progress";
+      align-items:center; gap:4px 14px; padding:12px 17px;
+      background:var(--surface); border-radius:var(--radius);
+    }
+    #view-exam .exam-session-title {grid-area:title;font-size:1rem;line-height:1.35;}
+    #view-exam .exam-session-status {grid-area:status;justify-content:flex-start;align-items:center;gap:4px 10px;}
+    #view-exam .exam-session-progress {grid-area:progress;height:3px;margin:2px 0 0;}
+    #view-exam .exam-action-controls {grid-area:actions;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;}
+    #view-exam .exam-time-controls,#view-exam .exam-end-controls {display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
+    #view-exam .exam-time-controls > *,#view-exam .exam-end-controls .btn {min-height:36px;border:1px solid var(--border);border-radius:8px;}
+    #view-exam #examTimer {flex:none;padding:6px 10px;font-size:1rem;background:var(--surface-2);}
+    #view-exam #examTimer.urgent {background:var(--danger-soft);color:var(--danger);}
+    #view-exam #examTimer:not(.urgent) {background:var(--surface-2);color:var(--text);}
+    #view-exam #btnPauseTimer {flex:0 0 36px;width:36px;padding:6px;background:var(--surface-2);}
+    #view-exam #btnPauseTimer svg {width:20px;height:20px;}
+    #view-exam #btnToggleMap {flex:none;padding:7px 10px;white-space:nowrap;}
+    #view-exam .exam-end-controls {border:0;border-radius:0;overflow:visible;}
+    #view-exam .exam-end-controls .btn {flex:none;padding:7px 10px;white-space:nowrap;}
+    #view-exam #btnFinishExam {background:var(--danger-soft);color:var(--danger);border-color:var(--danger);}
+    #view-exam #btnFinishExam:hover {background:var(--danger);color:var(--surface);}
+    #view-exam #studyLivePerformance:not(.hidden) {display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;padding:10px 17px;}
+    #view-exam #studyLiveHeading {font-size:.85rem;margin:0!important;}
+    #view-exam #studyLiveStats {font-size:.8rem;}
+    #view-exam #studyLiveStats > strong {font-size:.9rem!important;}
+    #view-exam .exam-question-card {padding:20px;background:var(--surface);border-radius:var(--radius);}
+    #view-exam .exam-question-meta {display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;min-width:0;}
+    #view-exam .exam-question-header {display:contents;}
+    #view-exam #qCounter {font-size:1rem;margin-right:0;}
+    #view-exam #qDiffBadge {padding:4px 8px;border-radius:20px;}
+    #view-exam #qTopicBadge {display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;max-width:100%;background:none;padding:0;order:1;}
+    #view-exam #qTopicText,#view-exam #qBancaText {display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:20px;background:var(--surface-2);color:var(--text-muted);font-size:.72rem;white-space:normal;overflow-wrap:anywhere;max-width:100%;}
+    #view-exam #qBancaText::before {content:none;}
+    #view-exam #btnFlagQ {order:2;color:var(--text);margin-left:auto;min-height:36px;}
+    #view-exam .exam-review-inner {min-height:36px;background:var(--surface-2);border-color:var(--border);padding:6px 10px;}
+    #view-exam .alt-btn {border-radius:10px;padding:13px 14px;}
+    #view-exam .alt-letter {width:27px;height:27px;border-radius:7px;}
+    #view-exam .certainty-bar {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+    #view-exam .exam-certainty-segments {display:flex;align-items:center;gap:7px;border:0;border-radius:0;overflow:visible;}
+    #view-exam .certainty-bar .cert-btn {min-height:36px;border:1px solid var(--border);border-radius:20px;padding:6px 11px;background:var(--surface-2);font-size:.78rem;white-space:nowrap;}
+    #view-exam .certainty-bar .cert-btn + .cert-btn {border-left:1px solid var(--border);}
+    #view-exam .certainty-bar .cert-btn[aria-pressed="true"] {background:var(--exam-active);color:#fff;border-color:var(--exam-active);}
+    #view-exam .desktop-shortcut,#view-exam .exam-certainty-segments .sr-only {position:static;width:auto;height:auto;margin:0;overflow:visible;clip:auto;white-space:nowrap;}
+    #view-exam .exam-footer-controls {gap:8px;align-items:center;}
+    #view-exam .exam-footer-controls .btn {flex:0 1 auto;min-width:0;min-height:36px;padding:9px 13px;font-size:.85rem;white-space:normal;overflow-wrap:anywhere;}
+    #view-exam #btnPrevQ {margin-right:auto;}
+    #view-exam #btnConfirmStudy,#view-exam #btnNextQ {flex:0 1 auto;background:var(--primary);color:#17201a;border-color:var(--primary);}
+    [data-theme="light"] #view-exam #btnConfirmStudy,[data-theme="light"] #view-exam #btnNextQ {color:#fff;}
+    #view-exam .map-backdrop.open {display:none;}
+  }
+  @media (min-width:981px) and (max-width:1199px) {
+    #view-exam .exam-topbar {grid-template-columns:minmax(0,1fr);grid-template-areas:"title" "status" "actions" "progress";}
+    #view-exam .exam-action-controls {justify-content:flex-start;}
+  }
+  /* No desktop, as duas marcas são independentes; no mobile preserva o texto anterior. */
+  @media (max-width:980px) {
+    #view-exam #qBancaText:not(.hidden)::before {content:" · ";}
+  }
+
+  /* UX-014: cartões de consulta SRS no calendário; sem mutações no SRS. */
+  #studyCalendarPanel .calendar-review-group {margin:12px 0;min-width:0;}
+  #studyCalendarPanel .calendar-review-material {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 7px;font-size:.88rem;overflow-wrap:anywhere;}
+  #studyCalendarPanel .calendar-review-card {min-width:0;margin:0 0 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);overflow-wrap:anywhere;}
+  #studyCalendarPanel .calendar-review-card > summary {display:block;list-style:none;cursor:pointer;padding:12px;border-radius:9px;}
+  #studyCalendarPanel summary::-webkit-details-marker {display:none;}
+  #studyCalendarPanel summary:focus-visible {outline:2px solid var(--primary);outline-offset:2px;}
+  #studyCalendarPanel .calendar-review-meta {display:flex;flex-wrap:wrap;gap:5px;align-items:center;}
+  #studyCalendarPanel .calendar-review-meta .badge {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+  #studyCalendarPanel .calendar-review-preview {display:block;margin:7px 0;font-size:.85rem;line-height:1.55;color:var(--text);}
+  #studyCalendarPanel .calendar-review-toggle {display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--text-muted);font-size:.78rem;font-weight:650;}
+  #studyCalendarPanel .calendar-review-toggle::after {content:"+";font-size:1rem;}
+  #studyCalendarPanel .calendar-review-card[open] > summary .calendar-review-toggle::after {content:"−";}
+  #studyCalendarPanel .calendar-review-card[open] > summary .calendar-review-preview,
+  #studyCalendarPanel .calendar-review-card[open] > summary .calendar-review-open,
+  #studyCalendarPanel .calendar-review-card:not([open]) > summary .calendar-review-close,
+  #studyCalendarPanel .calendar-review-answer[open] > summary .calendar-review-open,
+  #studyCalendarPanel .calendar-review-answer:not([open]) > summary .calendar-review-close {display:none;}
+  #studyCalendarPanel .calendar-review-card .bank-explorer-question-body {padding:10px 12px 12px;min-width:0;}
+  #studyCalendarPanel .calendar-review-card .bank-explorer-statement {margin:0 0 12px;overflow-wrap:anywhere;}
+  #studyCalendarPanel .calendar-review-card .bank-explorer-option span:last-child {min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;}
+  #studyCalendarPanel .calendar-review-answer > summary {list-style:none;display:block;cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:10px;color:var(--text);font-weight:650;font-size:.82rem;}
+  #studyCalendarPanel .calendar-review-answer .bank-explorer-feedback {overflow-wrap:anywhere;white-space:pre-wrap;}
+  #studyCalendarPanel .calendar-detail {min-width:0;}
+
   /* P2: resultado individual por material, sem alterar as demais telas. */
   #view-results .res-materials {display:grid;gap:10px;min-width:0;}
   #view-results .res-material-card {border:1px solid var(--border);border-radius:11px;background:var(--surface-2);min-width:0;}
@@ -2630,14 +2720,16 @@
           <button class="btn btn-sm" id="btnSwitchExamMode" type="button" style="min-height:44px;">Alternar modo</button>
         </div>
         <progress id="examProgress" class="exam-session-progress" value="0" max="1" aria-label="Progresso de respostas"></progress>
+        <div class="exam-action-controls">
         <div class="exam-time-controls">
           <div class="timer-box" id="examTimer" aria-label="Tempo da sessão">00:00</div>
           <button class="btn btn-sm icon-btn" id="btnPauseTimer" title="Pausar cronômetro" aria-label="Pausar cronômetro"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 8v8M14 8v8"/></svg></button>
-          <button class="btn btn-sm" id="btnToggleMap" title="Mapa de questões (M)" aria-keyshortcuts="M">Mapa de questões</button>
+          <button class="btn btn-sm" id="btnToggleMap" title="Mapa de questões (M)" aria-keyshortcuts="M">Mapa de questões<span class="sr-only desktop-shortcut"> (M)</span></button>
         </div>
         <div class="exam-end-controls">
           <button class="btn btn-sm" id="btnInterruptExam">Interromper e salvar</button>
           <button class="btn btn-danger btn-sm" id="btnFinishExam">Finalizar sessão</button>
+        </div>
         </div>
       </div>
 
@@ -2650,14 +2742,16 @@
       <div class="exam-shell" id="examShell">
         <!-- Question Area -->
         <div class="card exam-question-card">
+          <div class="exam-question-meta">
           <div class="exam-question-header">
             <strong id="qCounter">Questão 1 de 10</strong>
             <span id="qDiffBadge" class="badge"></span>
             <button class="btn btn-sm" id="btnFlagQ" aria-pressed="false" aria-keyshortcuts="F" title="Revisar depois (F)">
-              <span class="exam-review-inner"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg><span id="examReviewLabel">Revisar depois</span></span>
+              <span class="exam-review-inner"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg><span id="examReviewLabel">Revisar depois</span><span class="sr-only desktop-shortcut"> (F)</span></span>
             </button>
           </div>
-          <div id="qTopicBadge" class="badge badge-topic"></div>
+          <div id="qTopicBadge" class="badge badge-topic"><span id="qTopicText"></span><span id="qBancaText" class="hidden"></span></div>
+          </div>
           <div id="qText" class="question-text"></div>
           <p id="studyLockedNotice" class="text-muted hidden">Resposta confirmada anteriormente; não pode ser alterada.</p>
           <div id="qAlts" class="alt-list"></div>
@@ -2698,7 +2792,7 @@
           <!-- Footer Controls -->
           <div class="exam-footer-controls">
             <button class="btn" id="btnPrevQ" aria-keyshortcuts="ArrowLeft">Anterior</button>
-            <button class="btn btn-success hidden" id="btnConfirmStudy" title="Confirmar resposta (Enter)" aria-keyshortcuts="Enter">Confirmar resposta</button>
+            <button class="btn btn-success hidden" id="btnConfirmStudy" title="Confirmar resposta (Enter)" aria-keyshortcuts="Enter">Confirmar resposta<span class="sr-only desktop-shortcut"> (Enter)</span></button>
             <button class="btn btn-primary" id="btnNextQ" aria-keyshortcuts="ArrowRight">Próxima</button>
           </div>
         </div>
@@ -8044,7 +8138,10 @@
         diffBadge.className = 'badge diff-' + q.dificuldade;
         diffBadge.textContent = q.dificuldade;
       }
-      $('qTopicBadge').textContent = (q.topico || 'Geral') + (normalizeBancaName(q.banca) ? ' · Banca: ' + questionBancaLabel(q) : '');
+      $('qTopicText').textContent = q.topico || 'Geral';
+      const bancaText = $('qBancaText');
+      bancaText.textContent = normalizeBancaName(q.banca) ? 'Banca: ' + questionBancaLabel(q) : '';
+      bancaText.classList.toggle('hidden', !bancaText.textContent);
 
       const flagBtn = $('btnFlagQ');
       $('examReviewLabel').textContent = isFlagged ? 'Revisão marcada' : 'Revisar depois';
@@ -9333,6 +9430,37 @@ ${escapeHtml(note)}</textarea>
       return type === 'law' ? 'Leitura de lei' : type === 'exam' ? 'Dia da prova' : 'Meta de estudo';
     }
 
+
+    // Read-only preview of scheduled questions. A consultation is not an SRS attempt.
+    function renderCalendarReviewCard(item, index) {
+      const q = item.q;
+      const status = srsStatus(item.e);
+      const letters = LETTERS.filter(letter => Object.hasOwn(q.alternativas || {}, letter));
+      return `
+        <details class="calendar-review-card">
+          <summary>
+            <span class="calendar-review-meta">
+              <strong>Questão ${index + 1}</strong>
+              <span class="badge diff-${escapeHtml(q.dificuldade || 'Intermediária')}">${escapeHtml(q.dificuldade || 'Intermediária')}</span>
+              <span class="badge badge-topic">Banca: ${escapeHtml(questionBancaLabel(q))}</span>
+              ${status ? '<span class="badge ' + status.cls + '">' + escapeHtml(status.txt.trim()) + '</span>' : ''}
+              <span class="badge badge-topic">${escapeHtml(q.topico || 'Geral')}</span>
+            </span>
+            <span class="calendar-review-preview">${escapeHtml(resultReviewPreview(q.enunciado))}</span>
+            <span class="calendar-review-toggle"><span class="calendar-review-open">Abrir questão</span><span class="calendar-review-close">Recolher questão</span></span>
+          </summary>
+          <div class="bank-explorer-question-body">
+            <div class="bank-explorer-statement">${escapeHtml(q.enunciado || '')}</div>
+            ${letters.map(letter => '<div class="bank-explorer-option"><span class="bank-explorer-option-letter">' + letter + ')</span><span>' + escapeHtml(q.alternativas[letter]) + '</span></div>').join('')}
+            ${letters.length ? '' : '<p class="text-muted">Alternativas não disponíveis.</p>'}
+            <details class="calendar-review-answer">
+              <summary><span class="calendar-review-open">Revelar gabarito e comentário</span><span class="calendar-review-close">Ocultar gabarito e comentário</span></summary>
+              <div class="bank-explorer-feedback"><strong>Gabarito: ${escapeHtml(q.gabarito || '—')}</strong>${q.comentario ? '<div><strong>Comentário</strong><br>' + escapeHtml(q.comentario) + '</div>' : ''}${q.pegadinha_fgv ? '<div><strong>Pegadinha / atenção</strong><br>' + escapeHtml(q.pegadinha_fgv) + '</div>' : ''}${q.refs ? '<div><strong>Referência</strong><br>' + escapeHtml(Array.isArray(q.refs) ? q.refs.join(' · ') : q.refs) + '</div>' : ''}</div>
+            </details>
+          </div>
+        </details>`;
+    }
+
     function renderStudyCalendar() {
       const host = $('studyCalendarPanel');
       if (!host) return;
@@ -9396,7 +9524,7 @@ ${escapeHtml(note)}</textarea>
       }
       const selectedDate = dateFromKey(selectedKey);
       const selectedSrs = selectedKey === todayKey ? srsCalendar.todayDue : (srsCalendar.byDate.get(selectedKey) || []);
-      const materialMap = {};
+      const materialMap = Object.create(null);
       const bankLookup = buildBankOriginLookup();
       selectedSrs.forEach((item) => {
         const material = resolveMaterialOrigin(item.q, '', bankLookup);
@@ -9404,7 +9532,7 @@ ${escapeHtml(note)}</textarea>
       });
       const selectedExams = examsByDate.get(selectedKey) || [];
       const selectedEvents = (eventsByDate.get(selectedKey) || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      const materialHtml = Object.keys(materialMap).sort((a, b) => a.localeCompare(b)).map((material) => `<div style="margin:.45rem 0;"><strong>${escapeHtml(material)}</strong><ul style="margin:.2rem 0 .2rem 1.2rem;font-size:.84rem;">${materialMap[material].map((it) => `<li>${escapeHtml(it.q.enunciado.slice(0, 150))}${it.q.enunciado.length > 150 ? '…' : ''}</li>`).join('')}</ul></div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma revisão SRS prevista para esta data.</p>';
+      const materialHtml = Object.keys(materialMap).sort((a, b) => a.localeCompare(b)).map((material) => `<div class="calendar-review-group"><h4 class="calendar-review-material"><span>${escapeHtml(material)}</span><span class="badge badge-topic">${materialMap[material].length}</span></h4>${materialMap[material].map(renderCalendarReviewCard).join('')}</div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma revisão SRS prevista para esta data.</p>';
       const examHtml = selectedExams.map((h) => { const met = computeMetrics(h); return `<div class="calendar-event-row"><span><strong>${escapeHtml(h.title)}</strong><br><small>${met.pct}% (${met.correct}/${met.total})</small></span><button class="btn btn-sm btn-soft-primary" data-calendar-report="${escapeHtml(h.id)}">Abrir relatório</button></div>`; }).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhum simulado concluído nesta data.</p>';
       const eventsHtml = selectedEvents.map((ev) => `<div class="calendar-event-row"><label style="display:flex;align-items:center;gap:.45rem;min-width:0;"><input type="checkbox" data-calendar-event-toggle="${escapeHtml(ev.id)}" ${ev.completed ? 'checked' : ''}/><span style="${ev.completed ? 'text-decoration:line-through;opacity:.65;' : ''}">${eventTypeLabel(ev.type)} — ${escapeHtml(ev.title)}</span></label><button class="btn btn-sm btn-soft-danger icon-btn" data-calendar-event-delete="${escapeHtml(ev.id)}" title="Excluir evento" aria-label="Excluir evento"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`).join('') || '<p style="font-size:.83rem;color:var(--text-muted);">Nenhuma meta ou compromisso cadastrado.</p>';
       host.innerHTML = `
@@ -10071,6 +10199,10 @@ ${escapeHtml(note)}</textarea>
       $('btnToggleMap').addEventListener('click', () => toggleMapDrawer(false));
       $('btnCloseMap').addEventListener('click', () => toggleMapDrawer(true));
       $('mapBackdrop').addEventListener('click', () => toggleMapDrawer(true));
+      window.matchMedia('(max-width: 980px)').addEventListener('change', () => {
+        $('navSidebar').classList.remove('open');
+        $('mapBackdrop').classList.remove('open');
+      });
       $('btnFinishExam').addEventListener('click', () => finishExam(false));
       $('mapFilter').addEventListener('change', renderNavMap);
       $('mapGrid').addEventListener('click', (e) => {
