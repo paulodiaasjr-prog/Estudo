@@ -3427,14 +3427,22 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
         theme: offlineCache?.data?.theme, preset: offlineCache?.data?.srsConfig?.preset
       }));
 
-    // 4) Reconecta e recarrega: deve preservar tema + SRS e sincronizar rev 0 -> 1 no PostgreSQL real
+    // 4) Fecha a aba ainda offline, restaura rede e reabre o app: deve preservar tema + SRS e sincronizar rev 0 -> 1 no PostgreSQL real
+    await a.close();
     await ctxA.setOffline(false);
-    await a.reload();
-    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
-    await expect(a.locator('#syncConflictModal')).toBeHidden();
-    await synced(a);
-    await expect(a.locator('html')).toHaveAttribute('data-theme', 'light');
-    const rev1 = await cacheFor(a, userCase.id);
+    const a2 = await ctxA.newPage();
+    await a2.addInitScript(() => {
+      window.__e2eCspViolations = [];
+      document.addEventListener('securitypolicyviolation', (ev) => {
+        window.__e2eCspViolations.push(ev.violatedDirective + ':' + ev.blockedURI);
+      });
+    });
+    await a2.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
+    await expect(a2.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a2.locator('#syncConflictModal')).toBeHidden();
+    await synced(a2);
+    await expect(a2.locator('html')).toHaveAttribute('data-theme', 'light');
+    const rev1 = await cacheFor(a2, userCase.id);
     check(rev1 && rev1.revision === 1 && !rev1.pending &&
       rev1.data?.theme === 'light' && rev1.data?.srsConfig?.preset === 'intensive',
       'Preferências offline não foram promovidas para rev 1: ' + JSON.stringify({
@@ -3442,7 +3450,7 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
         theme: rev1?.data?.theme, preset: rev1?.data?.srsConfig?.preset
       }));
 
-    const v = await a.evaluate(() => window.__e2eCspViolations || []);
+    const v = await a2.evaluate(() => window.__e2eCspViolations || []);
     cspViolations.push(...v);
     check(cspViolations.length === 0, 'Violações CSP inesperadas no fluxo A-19: ' + cspViolations.join(', '));
 

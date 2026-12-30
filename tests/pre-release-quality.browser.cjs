@@ -157,7 +157,7 @@ async function run() {
         seedXssDataset: () => {
           const xImg = '<img src=x onerror="window.__xss=(window.__xss||0)+1">';
           const xSvg = '"><svg onload="window.__xss=(window.__xss||0)+10">';
-          const xScr = '</script><script>window.__xss=(window.__xss||0)+100</script>';
+          const xScr = '<' + '/script><' + 'script>window.__xss=(window.__xss||0)+100<' + '/script>';
           const q = {
             id: 'q-xss-1',
             bankId: 'bq_xss_1',
@@ -619,11 +619,12 @@ async function run() {
       assert.deepEqual(await page.evaluate(() => window.__cspViolations), []);
       assert.deepEqual(pageErrors, []);
       await ctx.close();
-      console.log(
+      const summary =
         `PASS A-25 (real Chromium pilot volume: 300 bank, 25 history, 5 interrupted, 150 SRS, 40 events): ` +
         `compact=${compactBytes}B, jsonbEst=${jsonbBytes}B (${((jsonbBytes / (8 * 1024 * 1024)) * 100).toFixed(1)}% of 8MiB), ` +
-        `seed=${seedMs}ms, reload=${reloadMs}ms, views=${JSON.stringify(timings)}`
-      );
+        `seed=${seedMs}ms, reload=${reloadMs}ms, views=${JSON.stringify(timings)}`;
+      console.log(summary);
+      if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice::${summary}`);
     }
   } finally {
     await browser.close();
@@ -631,6 +632,10 @@ async function run() {
 }
 
 run().catch((err) => {
-  console.error('FAIL pre-release-quality.browser.cjs:', err);
+  const msg = err && err.stack ? err.stack : String(err);
+  console.error('FAIL pre-release-quality.browser.cjs:', msg);
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    console.log(`::error::pre-release-quality.browser.cjs failed: ${String(err && err.message ? err.message : err).replace(/\r?\n/g, ' ')}`);
+  }
   process.exitCode = 1;
 });
