@@ -61,7 +61,7 @@ for(const width of [320,360,390,412,768,1280]){
     footerRight:document.querySelector('#btnNextQ').getBoundingClientRect().right,
     headHeight:document.querySelector('.exam-topbar').getBoundingClientRect().height
   }));
-  if(width>980){assert(layout.top.includes('status progress performance'));assert(layout.headHeight<115,'compact desktop header '+layout.headHeight);assert(await page.locator('#btnStudyPerformanceToggle').isVisible());assert(await page.locator('#studyLivePerformance').isHidden());assert.equal(layout.header,'contents');assert.equal(layout.certainty,'flex');assert.equal(layout.bar,'rgba(0, 0, 0, 0)');}
+  if(width>980){assert(layout.top.includes('summary summary'));assert(layout.headHeight<115,'compact desktop header '+layout.headHeight);assert(await page.locator('#btnStudyPerformanceToggle').isVisible());assert(await page.locator('#studyLivePerformance').isHidden());assert.equal(layout.header,'contents');assert.equal(layout.certainty,'flex');assert.equal(layout.bar,'rgba(0, 0, 0, 0)');}
   else {assert.equal(layout.header,'flex');assert.equal(layout.certainty,'grid');assert(await page.locator('#btnStudyPerformanceToggle').isHidden());assert(await page.locator('#studyLivePerformance').isVisible());}
   assert(layout.footerRight<=layout.card+1,width+' footer extends card');
   console.log(width,theme,'header',dims.header.map(e=>Math.round(e.y)).join('/'),'PASS');
