@@ -3397,22 +3397,6 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       window.__e2eCspViolations.push(ev.violatedDirective + ':' + ev.blockedURI);
     });
   });
-  const restTrace = [];
-  const attachTrace = (tag, pg) => {
-    pg.on('request', (req) => {
-      const u = new URL(req.url());
-      if (u.pathname.startsWith('/rest/v1/')) restTrace.push(`${tag}:REQ:${req.method()}:${u.pathname}`);
-    });
-    pg.on('response', async (res) => {
-      const u = new URL(res.url());
-      if (u.pathname.startsWith('/rest/v1/')) {
-        let bodyTxt = '';
-        try { bodyTxt = (await res.text()).slice(0, 140); } catch (_) {}
-        restTrace.push(`${tag}:RES:${res.status()}:${u.pathname}:${bodyTxt}`);
-      }
-    });
-  };
-  attachTrace('a', a);
   try {
     // 1) Primeiro login online: conta zerada na revisão 0 (sem histórico)
     await login(a, userCase);
@@ -3429,7 +3413,9 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       'Recarregamento limpo de conta nova não deveria alterar rev 0 ou marcar pendência');
 
     // 3) Offline: altera tema (dark -> light) e preset SRS (default -> intensive) sem criar nenhum histórico
-    await a.route(SAVE_ROUTE_GLOB, (route) => route.abort('internetdisconnected'));
+    const abortSaveOffline = (route) => route.abort('internetdisconnected');
+    await ctxA.route(SAVE_ROUTE_GLOB, abortSaveOffline);
+    await a.route(SAVE_ROUTE_GLOB, abortSaveOffline);
     await ctxA.setOffline(true);
     await expect.poll(() => a.evaluate(() => navigator.onLine)).toBe(false);
     await a.locator('#btnTheme').click();
@@ -3441,14 +3427,15 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       return Boolean(c && c.revision === 0 && c.pending === true &&
         c.data?.theme === 'light' && c.data?.srsConfig?.preset === 'intensive');
     }).toBe(true);
-    // Aguarda a tentativa debounced (550ms) falhar ainda offline antes de fechar a aba
+    // Aguarda a tentativa debounced (550ms) falhar ainda offline antes de encerrar a aba
     await expect(a.locator('#syncStatus')).toContainText(/Falha ao sincronizar|Offline/i, { timeout: 10000 });
 
-    // 4) Fecha a aba ainda offline, restaura rede e reabre o app: deve preservar tema + SRS e sincronizar rev 0 -> 1 no PostgreSQL real
+    // 4) Encerra a página ainda sob bloqueio offline (pagehide conclui sem rede), restaura rede e reabre o app
+    await a.goto('about:blank');
     await a.close();
+    await ctxA.unroute(SAVE_ROUTE_GLOB, abortSaveOffline);
     await ctxA.setOffline(false);
     const a2 = await ctxA.newPage();
-    attachTrace('a2', a2);
     await a2.addInitScript(() => {
       window.__e2eCspViolations = [];
       document.addEventListener('securitypolicyviolation', (ev) => {
@@ -3456,14 +3443,7 @@ test('A-19: conta recém-criada sem histórico preserva e sincroniza alteraçõe
       });
     });
     await a2.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
-    try {
-      await synced(a2);
-    } catch (err) {
-      const fullCache = await cacheFor(a2, userCase.id).catch(() => null);
-      err.message += '\n[A-19 restTrace] ' + JSON.stringify(restTrace) +
-        '\n[A-19 remoteData] ' + JSON.stringify(fullCache?.syncConflict?.remoteData || null);
-      throw err;
-    }
+    await synced(a2);
     await expect(a2.locator('#syncConflictModal')).toBeHidden();
     await expect(a2.locator('html')).toHaveAttribute('data-theme', 'light');
     const rev1 = await cacheFor(a2, userCase.id);
