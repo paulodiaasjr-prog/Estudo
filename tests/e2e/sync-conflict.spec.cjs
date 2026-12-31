@@ -474,7 +474,7 @@ test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa r
       a.off('dialog', acceptLeave);
     }
     await a.unroute(rpcFilter);
-    await observe(a,'estudo_student_states',()=>a.goto(root, { waitUntil: 'domcontentloaded' }));
+    await observe(a,'estudo_student_states',()=>a.goto(new URL(baseUrl).origin, { waitUntil: 'domcontentloaded' }));
     await synced(a);
     const recovered=await cache(a);
     check(!recovered.pending && recovered.owner===initial.owner && recovered.revision===initial.revision+1 && equal(recovered.data,pending.data),'Retentativa não convergiu');
