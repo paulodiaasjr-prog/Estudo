@@ -2155,12 +2155,19 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
     await synced(a);
     await view(a, 'plan');
 
-    await a.route(restFilter, route => route.abort('internetdisconnected'));
+    const ctxA = a.context();
+    let offlineSaveBlocked = 0;
+    const blockRestOffline = (route) => {
+      if (route.request().url().includes('/rest/v1/rpc/save_estudo_state')) offlineSaveBlocked++;
+      return route.abort('internetdisconnected');
+    };
+    await ctxA.route(restFilter, blockRestOffline);
+    await a.route(restFilter, blockRestOffline);
     await add(a, markerOffline);
     await expect.poll(async () => {
       const c = await cacheFor(a, userR11.id);
-      return Boolean(c?.pending && c.data.studyEvents.some(e => e.title === markerOffline));
-    }).toBe(true);
+      return Boolean(offlineSaveBlocked > 0 && c?.pending && c.data.studyEvents.some(e => e.title === markerOffline));
+    }, { timeout: 15000 }).toBe(true);
     await a.evaluate(() => localStorage.removeItem('estudo_library_cache_v1'));
     check(await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1')) === null,
       'Falha ao remover estudo_library_cache_v1 para simular abertura degradada');
@@ -2176,7 +2183,8 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
       'Dados pessoais offline não foram preservados na abertura sem cache de biblioteca');
 
     // Fase C: reconexão online recarrega biblioteca (get_estudo_questions) e sincroniza pendência pessoal na rev 2.
-    await a.unroute(restFilter);
+    await a.unroute(restFilter, blockRestOffline);
+    await ctxA.unroute(restFilter, blockRestOffline);
     const libRespPromise = a.waitForResponse(
       r => new URL(r.url()).pathname.endsWith('/rest/v1/rpc/get_estudo_questions') && r.ok(),
       { timeout: 30000 }
@@ -2196,6 +2204,7 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
     console.log('A-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
   } finally {
     try {
+      try { await a.context().unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
       try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
       await a.context().close();
     } finally {
