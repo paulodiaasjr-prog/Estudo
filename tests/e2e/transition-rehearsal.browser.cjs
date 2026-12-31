@@ -432,17 +432,17 @@ async function run() {
     }
     assert.ok(s2RpcExposed, 'Fase 2: PostgREST não expôs get_estudo_state_snapshot após NOTIFY pgrst');
 
-    const genG1 = psqlQuery('SELECT generation FROM public.estudo_recovery_state WHERE id = 1;');
+    const genG1 = psqlQuery('SELECT recovery_generation::text FROM public.estudo_recovery_state WHERE id = 1;');
     assert.ok(genG1 && genG1.length >= 16, `Fase 2: recovery_generation inválida: ${genG1}`);
     const privCheck = psqlQuery(`
       SELECT json_build_object(
         'save_v1', has_function_privilege('authenticated', 'public.save_estudo_state(jsonb,bigint)', 'EXECUTE'),
-        'resolve_v2', has_function_privilege('authenticated', 'public.resolve_estudo_sync_conflict_v2(text,jsonb,bigint,bigint)', 'EXECUTE'),
+        'resolve_v2', has_function_privilege('authenticated', 'public.resolve_estudo_sync_conflict_v2(text,jsonb,jsonb,bigint,bigint)', 'EXECUTE'),
         'restore_v1', has_function_privilege('authenticated', 'public.restore_estudo_state_version(uuid,bigint)', 'EXECUTE'),
         'snap_v2', has_function_privilege('authenticated', 'public.get_estudo_state_snapshot()', 'EXECUTE'),
-        'save_v2', has_function_privilege('authenticated', 'public.save_estudo_state_v2(jsonb,bigint,text)', 'EXECUTE'),
-        'resolve_v3', has_function_privilege('authenticated', 'public.resolve_estudo_sync_conflict_v3(text,jsonb,bigint,bigint,text)', 'EXECUTE'),
-        'restore_v2', has_function_privilege('authenticated', 'public.restore_estudo_state_version_v2(uuid,bigint,text)', 'EXECUTE'),
+        'save_v2', has_function_privilege('authenticated', 'public.save_estudo_state_v2(jsonb,bigint,uuid)', 'EXECUTE'),
+        'resolve_v3', has_function_privilege('authenticated', 'public.resolve_estudo_sync_conflict_v3(text,jsonb,jsonb,bigint,bigint,uuid)', 'EXECUTE'),
+        'restore_v2', has_function_privilege('authenticated', 'public.restore_estudo_state_version_v2(uuid,bigint,uuid)', 'EXECUTE'),
         'direct_update', has_table_privilege('authenticated', 'public.estudo_student_states', 'UPDATE')
       )::text;
     `);
