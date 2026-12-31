@@ -1,0 +1,35 @@
+name: ESTUDO — UX sessão (fixture isolada)
+on:
+  push:
+    branches: ['feature/experiencia-pessoal-2', 'feature/experiencia-pessoal-2-integrada']
+permissions:
+  contents: read
+concurrency:
+  group: estudo-ux-pessoal-2-fixture
+  cancel-in-progress: false
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm test
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Testar layout e interações sem autenticação nem rede externa
+        run: node tests/ux-session-layout.browser.cjs
+
+      - name: Testar desempenho por material, tópicos e legado sem login
+        run: node tests/result-materials.browser.cjs
+
+      - name: Testar revisão paginada, filtros, exportações e cache sintético sem login
+        run: node tests/result-review.browser.cjs
+
+      - name: Testar banca e materiais recentes com dados e RPCs sintéticos
+        run: node tests/banca-recent.browser.cjs
+
+      - name: Homologar pacote pré-liberação (CSP, XSS, mobile logout, modais/foco, A-01, A-06 e volume A-25)
+        run: node tests/pre-release-quality.browser.cjs

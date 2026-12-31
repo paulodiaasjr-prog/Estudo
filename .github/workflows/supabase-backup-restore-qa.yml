@@ -1,7 +1,7 @@
 name: ESTUDO — Backup e Restauração QA (S2)
 on:
   push:
-    branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s2-backup-restore']
+    branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s2-backup-restore', 'feature/experiencia-pessoal-2-integrada']
   pull_request:
     branches: ['qa/etapa-5.3-supabase', 'fix/bloco-s1-supabase-hardening']
   workflow_dispatch:
@@ -199,7 +199,7 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Executar suíte Node (incluindo regressões S2/S2b)
         run: npm test
-      - name: "Instância 1 (Pós-S1+S2) — semear, exportar sob escritas concorrentes e testar 14 cenários negativos"
+      - name: "Instância 1 (Pós-S1+S2c) — semear, exportar sob escritas concorrentes e testar 16 cenários negativos/resiliência"
         shell: bash
         run: |
           set -euo pipefail
@@ -226,6 +226,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-version-retention.sql" supabase/migrations/20261228000003_candidate_version_retention.sql
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-deprecate-conflict-v1.sql" supabase/migrations/20261228000004_candidate_deprecate_conflict_v1.sql
           cp "$GITHUB_WORKSPACE/supabase/qa/candidate-recovery-generation.sql" supabase/migrations/20261229000001_candidate_recovery_generation.sql
+          cp "$GITHUB_WORKSPACE/supabase/qa/candidate-enforce-recovery-generation.sql" supabase/migrations/20261229000002_candidate_enforce_recovery_generation.sql
           supabase start > "$RUNNER_TEMP/s2-src-start.log" 2>&1 || { echo "::error::Falha em supabase start (origem)"; tail -n 40 "$RUNNER_TEMP/s2-src-start.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
           supabase status -o env > "$RUNNER_TEMP/s2-src.env"
           chmod 600 "$RUNNER_TEMP/s2-src.env"
@@ -251,12 +252,16 @@ jobs:
           WRITER_PID=$!
           sleep 0.3
 
-          ESTUDO_BACKUP_DB_URL="$DB_URL" \
+          DB_URL_CRED_FILE="/dev/shm/estudo-qa-db-url-$$.cred"
+          (umask 077 && printf '%s\n' "$DB_URL" > "$DB_URL_CRED_FILE")
+          chmod 600 "$DB_URL_CRED_FILE"
+          ESTUDO_BACKUP_DB_URL_FILE="$DB_URL_CRED_FILE" \
           ESTUDO_BACKUP_AGE_RECIPIENT_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.pub" \
           ESTUDO_BACKUP_OUT_DIR="$RUNNER_TEMP/estudo-s2-backups" \
           ESTUDO_BACKUP_LABEL="qa-synthetic" \
           ESTUDO_BACKUP_ENV="disposable-ci" \
             bash supabase/qa/backup/backup-export.sh
+          rm -f "$DB_URL_CRED_FILE"
 
           touch "$STOP_FILE"
           wait "$WRITER_PID"
@@ -270,11 +275,13 @@ jobs:
           # Avança Estudante A na Instância 1 para rev 5 (simula progresso pós-backup / RPO > 0)
           node supabase/qa/backup/run-backup-restore-e2e.cjs advance
 
-          # 14 testes negativos: fail-closed stubs (0 chamadas ao banco), PGHOSTADDR, ?hostaddr=, colisões de nome, corrupção, chave errada
-          ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
+          # 16 testes negativos/resiliência: fail-closed stubs (0 chamadas ao banco), PGHOSTADDR, ?hostaddr=, disco não-tmpfs, DB_URL_FILE/RESTORE_DB_URL_FILE 0644, colisões de nome, corrupção, chave errada e travas
+          NEG_OUT="$(ESTUDO_BACKUP_AGE_IDENTITY_FILE="$RUNNER_TEMP/estudo-s2-keys/ephemeral.key" \
           ESTUDO_BACKUP_AGE_RECIPIENT="$PUB_KEY" \
           ESTUDO_POPULATED_LOCAL_DB_URL="$DB_URL" \
-            bash supabase/qa/backup/test-backup-scripts.sh "$BACKUP_PATH"
+            bash supabase/qa/backup/test-backup-scripts.sh "$BACKUP_PATH")"
+          echo "$NEG_OUT"
+          echo "::notice::$(printf '%s\n' "$NEG_OUT" | tail -n 1)"
 
           cd "$RUNNER_TEMP/estudo-s2-src"
           supabase stop --no-backup

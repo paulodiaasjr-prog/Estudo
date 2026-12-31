@@ -26,13 +26,36 @@ unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE
   PGOPTIONS PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY PGSSLCRL PGSSLCRLDIR PGCHANNELBINDING \
   PGCONNECT_TIMEOUT PGCLIENTENCODING PGAPPNAME PGSSLMINPROTOCOLVERSION PGSSLMAXPROTOCOLVERSION
 
-ARCHIVE="${1:-}"
+ARCH_ARG="${1:-}"
+ARCHIVE="$ARCH_ARG"
 [[ -n "$ARCHIVE" ]] || die "Uso: backup-restore-disposable.sh <arquivo.tar.gz.age>"
-: "${ESTUDO_RESTORE_DB_URL:?Defina ESTUDO_RESTORE_DB_URL no ambiente}"
+if [[ -n "${ESTUDO_RESTORE_DB_URL_FILE:-}" ]]; then
+  [[ -f "$ESTUDO_RESTORE_DB_URL_FILE" && -r "$ESTUDO_RESTORE_DB_URL_FILE" ]] || die "ESTUDO_RESTORE_DB_URL_FILE ausente ou ilegível"
+  node -e 'const m=require("node:fs").statSync(process.argv[1]).mode & 0o077; if(m!==0) process.exit(1);' "$ESTUDO_RESTORE_DB_URL_FILE" \
+    || die "ESTUDO_RESTORE_DB_URL_FILE deve ter permissão restrita (chmod 600 ou 400)"
+  ESTUDO_RESTORE_DB_URL="$(grep -Ev '^\s*(#|$)' "$ESTUDO_RESTORE_DB_URL_FILE" | head -n 1 | tr -d '\r\n')"
+  export ESTUDO_RESTORE_DB_URL
+fi
+: "${ESTUDO_RESTORE_DB_URL:?Defina ESTUDO_RESTORE_DB_URL ou ESTUDO_RESTORE_DB_URL_FILE no ambiente}"
 : "${ESTUDO_BACKUP_AGE_IDENTITY_FILE:?Defina ESTUDO_BACKUP_AGE_IDENTITY_FILE no ambiente}"
 [[ "${ESTUDO_RESTORE_CONFIRM_DISPOSABLE:-}" == "YES_DISPOSABLE_ONLY" ]] || die "Confirmação explícita ausente: ESTUDO_RESTORE_CONFIRM_DISPOSABLE=YES_DISPOSABLE_ONLY"
 EXPECTED_SENTINEL="${ESTUDO_RESTORE_EXPECTED_SENTINEL:-}"
 [[ "$EXPECTED_SENTINEL" =~ ^[a-zA-Z0-9_-]{8,128}$ ]] || die "ESTUDO_RESTORE_EXPECTED_SENTINEL ausente ou inválido"
+
+# Trava de staging em RAM (fail-closed antes de conectar ou descriptografar)
+if [[ -n "${ESTUDO_BACKUP_TMP_ROOT:-}" ]]; then
+  TMP_ROOT="$ESTUDO_BACKUP_TMP_ROOT"
+elif [[ -d /dev/shm && -w /dev/shm ]]; then
+  TMP_ROOT="/dev/shm"
+else
+  TMP_ROOT=""
+fi
+[[ -n "$TMP_ROOT" && -d "$TMP_ROOT" && -w "$TMP_ROOT" ]] || die "Staging em RAM (/dev/shm) indisponível para restauração"
+FS_TYPE="$(stat -f -c %T "$TMP_ROOT" 2>/dev/null || df -T "$TMP_ROOT" 2>/dev/null | awk 'NR==2{print $2}' || echo unknown)"
+if [[ "$FS_TYPE" != "tmpfs" && "$FS_TYPE" != "ramfs" ]]; then
+  [[ "${ESTUDO_BACKUP_ALLOW_DISK_TMP:-}" == "YES_ENCRYPTED_DISK_ONLY" ]] \
+    || die "Staging de restauração em disco ($TMP_ROOT, fs=$FS_TYPE) bloqueado (fail-closed). Use /dev/shm (tmpfs) ou ESTUDO_BACKUP_ALLOW_DISK_TMP=YES_ENCRYPTED_DISK_ONLY"
+fi
 
 # Trava 1: validação fail-closed da URI ANTES de qualquer chamada ao banco (captura exit code antes do eval!)
 PG_EXPORTS="$(node "$SCRIPT_DIR/parse-db-url.cjs" ESTUDO_RESTORE_DB_URL --loopback-only)" || die "ESTUDO_RESTORE_DB_URL recusada pela trava de segurança"
@@ -62,13 +85,6 @@ T_START="$(now_ms)"
 "$SCRIPT_DIR/backup-verify.sh" "$ARCHIVE" --identity "$ESTUDO_BACKUP_AGE_IDENTITY_FILE"
 T_VERIFIED="$(now_ms)"
 
-if [[ -n "${ESTUDO_BACKUP_TMP_ROOT:-}" ]]; then
-  TMP_ROOT="$ESTUDO_BACKUP_TMP_ROOT"
-elif [[ -d /dev/shm && -w /dev/shm ]]; then
-  TMP_ROOT="/dev/shm"
-else
-  TMP_ROOT="${TMPDIR:-/tmp}"
-fi
 WORK_DIR="$(mktemp -d "${TMP_ROOT}/estudo-rst-XXXXXX")"
 chmod 700 "$WORK_DIR"
 trap 'rm -rf "$WORK_DIR" 2>/dev/null || true' EXIT INT TERM

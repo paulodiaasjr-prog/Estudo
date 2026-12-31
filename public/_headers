@@ -3,9 +3,13 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.111.0/dist/umd/supabase.min.js 'sha256-sce4HQ/IHQ98rg6xGUmUddd7ZrBMvlzoUgatxc7LeSA='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://qsusiipczbtpgyzzlegl.supabase.co
 
 /config.js
   Cache-Control: no-store
+
+/
+  Cache-Control: no-cache
 
 /index.html
   Cache-Control: no-cache

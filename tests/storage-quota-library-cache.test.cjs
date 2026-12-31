@@ -145,6 +145,7 @@ function createHarness(opts = {}) {
   const supabaseClient = {
     rpc: async (name, args) => {
       rpcCalls.push({ name, args: JSON.parse(JSON.stringify(args || {})) });
+      if (name === 'get_estudo_state_snapshot') return { data: null, error: { code: 'PGRST202', status: 404, message: 'Could not find the function public.get_estudo_state_snapshot' } };
       if (name === 'save_estudo_state') return await saveHandler(args);
       if (name === 'resolve_estudo_sync_conflict_v2') return await resolveHandler(args);
       if (name === 'restore_estudo_state_version') return await restoreHandler(args);

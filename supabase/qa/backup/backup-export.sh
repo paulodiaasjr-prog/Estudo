@@ -28,7 +28,14 @@ unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE
   PGOPTIONS PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY PGSSLCRL PGSSLCRLDIR PGCHANNELBINDING \
   PGCONNECT_TIMEOUT PGCLIENTENCODING PGAPPNAME PGSSLMINPROTOCOLVERSION PGSSLMAXPROTOCOLVERSION
 
-: "${ESTUDO_BACKUP_DB_URL:?Defina ESTUDO_BACKUP_DB_URL no ambiente (nunca em argumentos de linha de comando)}"
+if [[ -n "${ESTUDO_BACKUP_DB_URL_FILE:-}" ]]; then
+  [[ -f "$ESTUDO_BACKUP_DB_URL_FILE" && -r "$ESTUDO_BACKUP_DB_URL_FILE" ]] || die "ESTUDO_BACKUP_DB_URL_FILE ausente ou ilegível"
+  node -e 'const m=require("node:fs").statSync(process.argv[1]).mode & 0o077; if(m!==0) process.exit(1);' "$ESTUDO_BACKUP_DB_URL_FILE" \
+    || die "ESTUDO_BACKUP_DB_URL_FILE deve ter permissão restrita (chmod 600 ou 400)"
+  ESTUDO_BACKUP_DB_URL="$(grep -Ev '^\s*(#|$)' "$ESTUDO_BACKUP_DB_URL_FILE" | head -n 1 | tr -d '\r\n')"
+  export ESTUDO_BACKUP_DB_URL
+fi
+: "${ESTUDO_BACKUP_DB_URL:?Defina ESTUDO_BACKUP_DB_URL ou ESTUDO_BACKUP_DB_URL_FILE no ambiente (nunca em argumentos ou histórico de shell)}"
 : "${ESTUDO_BACKUP_OUT_DIR:?Defina ESTUDO_BACKUP_OUT_DIR no ambiente}"
 
 if [[ -n "${ESTUDO_BACKUP_AGE_RECIPIENT_FILE:-}" ]]; then
@@ -44,6 +51,21 @@ LABEL="${ESTUDO_BACKUP_LABEL:-manual}"
 ENV_TAG="${ESTUDO_BACKUP_ENV:-unspecified}"
 [[ "$ENV_TAG" =~ ^[a-zA-Z0-9_.-]{1,40}$ ]] || die "ESTUDO_BACKUP_ENV inválido"
 
+# Staging fail-closed em memória (tmpfs/ramfs); recusa disco persistente sem opt-in explícito para disco criptografado
+if [[ -n "${ESTUDO_BACKUP_TMP_ROOT:-}" ]]; then
+  TMP_ROOT="$ESTUDO_BACKUP_TMP_ROOT"
+elif [[ -d /dev/shm && -w /dev/shm ]]; then
+  TMP_ROOT="/dev/shm"
+else
+  TMP_ROOT=""
+fi
+[[ -n "$TMP_ROOT" && -d "$TMP_ROOT" && -w "$TMP_ROOT" ]] || die "Diretório de staging em RAM (/dev/shm) indisponível; defina ESTUDO_BACKUP_TMP_ROOT em tmpfs ou autorize explicitamente disco criptografado"
+FS_TYPE="$(stat -f -c %T "$TMP_ROOT" 2>/dev/null || df -T "$TMP_ROOT" 2>/dev/null | awk 'NR==2{print $2}' || echo unknown)"
+if [[ "$FS_TYPE" != "tmpfs" && "$FS_TYPE" != "ramfs" ]]; then
+  [[ "${ESTUDO_BACKUP_ALLOW_DISK_TMP:-}" == "YES_ENCRYPTED_DISK_ONLY" ]] \
+    || die "Staging não criptografado em disco ($TMP_ROOT, fs=$FS_TYPE) bloqueado (fail-closed). Use /dev/shm (tmpfs) ou confirme volume criptografado com ESTUDO_BACKUP_ALLOW_DISK_TMP=YES_ENCRYPTED_DISK_ONLY"
+fi
+
 # Validação fail-closed da URI ANTES de qualquer chamada ao PostgreSQL (captura código de saída antes do eval!)
 PG_EXPORTS="$(node "$SCRIPT_DIR/parse-db-url.cjs" ESTUDO_BACKUP_DB_URL)" || die "ESTUDO_BACKUP_DB_URL inválida ou com parâmetros proibidos"
 [[ -n "$PG_EXPORTS" ]] || die "Saída vazia do parser de URI"
@@ -53,14 +75,6 @@ unset ESTUDO_BACKUP_DB_URL PG_EXPORTS
 mkdir -p "$ESTUDO_BACKUP_OUT_DIR"
 chmod 700 "$ESTUDO_BACKUP_OUT_DIR" || true
 
-# Prefere tmpfs em RAM (/dev/shm) para minimizar risco de plaintext residual em queda abrupta
-if [[ -n "${ESTUDO_BACKUP_TMP_ROOT:-}" ]]; then
-  TMP_ROOT="$ESTUDO_BACKUP_TMP_ROOT"
-elif [[ -d /dev/shm && -w /dev/shm ]]; then
-  TMP_ROOT="/dev/shm"
-else
-  TMP_ROOT="${TMPDIR:-/tmp}"
-fi
 WORK_DIR="$(mktemp -d "${TMP_ROOT}/estudo-bkp-XXXXXX")"
 chmod 700 "$WORK_DIR"
 

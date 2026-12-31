@@ -137,19 +137,19 @@ A ordem pode ser ajustada apenas quando uma dependência técnica exigir; qualqu
 
 ## 5. Registro de execução
 
-| Frente | Estado inicial | Evidência exigida |
+| Frente | Estado atual (PR #27 draft @ `68e0c9d`) | Evidência principal |
 |---|---|---|
-| 5.1 Automação | Em andamento | URL do workflow, logs e resumo dos testes |
-| 5.2 Concorrência | Pendente | Relatórios E2E em dois contextos e consulta de snapshots |
-| 5.3 Supabase | Pendente | Matriz de grants/RLS, auditoria e teste de baseline |
-| 5.4 Acessibilidade | Pendente | Matriz de viewports, teclado e auditoria |
-| 5.5 Operação | Pendente | Medições, backup/restore, rollback e checklist |
+| 5.1 Automação | **Concluída e ativa** | 4 workflows CI descartáveis verdes (`52589266528`, `52589266354`, `52589266385`, `52589266433`), `239/239` Node (`0` falhas/skips). |
+| 5.2 Concorrência | **Homologada em stack descartável; aguarda smoke em preview hospedado** | `25/25` Playwright Pré-S2 + `26/26` Playwright S1+S2c+Enforcement (Run `52589266385`), cobrindo `A-02`..`A-18` e `R-01`..`R-13` integrados a P7/P9. |
+| 5.3 Supabase | **Homologada em stack descartável; bloqueada no hospedado (B1–B5)** | S1 (`A-04`, `A-09`, `A-16`, estratégia `A-22`) + S2/S2b/S2c (snapshot MVCC, geração durável, enforcement Fase B, 16 cenários negativos) — Runs `52589266528`, `52589266433`; pendentes pré-check de catálogo real, 1º backup privado + prova Nível 3, aplicação autorizada e verificação Auth/SMTP hospedado (`A-23`). |
+| 5.4 Acessibilidade | **Parcial / Pendente** | P1–P9 validado em 6 viewports/2 temas (`52589266354`), `A-08`/`A-13` parciais; pendentes `focus-trap`, `role="dialog"` em `helpModal`/`redoModal`, teste real de `#btnSignOut` mobile e auditoria WCAG 2.2 AA (`A-26`). |
+| 5.5 Operação | **Prontidão de backup/restore/rollback homologada em descartável; desempenho (`A-25`) pendente** | Manual operacional (`MANUAL-BACKUP-RESTORE-S2.md`), plano de liberação em duas fases e matriz consolidada dos 43 achados em `ETAPA-5-MATRIZ-CONSOLIDADA-LIBERACAO.md`; pendentes benchmarks de carga (`A-25`) e comprovação operacional real das metas RPO/RTO. |
 
 ## 6. Gate de liberação
 
-A Etapa 5 só será considerada concluída quando todas as frentes tiverem evidências registradas, falhas críticas estiverem corrigidas ou formalmente bloquearem a liberação, e o responsável pelo projeto aprovar a promoção.
+A Etapa 5 só será considerada concluída quando todas as frentes tiverem evidências registradas, falhas críticas estiverem corrigidas ou formalmente bloquearem a liberação, e o responsável pelo projeto aprovar a promoção. O detalhamento dos **43 achados**, dos bloqueadores reais (`B1`–`B5`), do conjunto mínimo pré-público (`M1`–`M3`), dos itens postergáveis com aceite expresso e da sequência de liberação em duas fases encontra-se em `ETAPA-5-MATRIZ-CONSOLIDADA-LIBERACAO.md`.
 
-A conclusão desta etapa não autoriza, por si só, merge do PR #10, alteração da branch `main` ou implantação em produção.
+A conclusão desta etapa não autoriza, por si só, merge do PR #10 ou PR #27, alteração da branch `main` ou implantação em produção.
 
 ### Segunda rodada — suite E2E preparada (2026-12-27)
 

@@ -5,6 +5,51 @@ const email = process.env.ESTUDO_E2E_EMAIL || '';
 const password = process.env.ESTUDO_E2E_PASSWORD || '';
 const localQA = process.env.ESTUDO_E2E_LOCAL === 'true';
 const writesAllowed = process.env.ESTUDO_E2E_ALLOW_WRITES === 'true';
+const s2Active = process.env.ESTUDO_E2E_S2 === 'true';
+
+const SAVE_RPC_NAME = s2Active ? 'save_estudo_state_v2' : 'save_estudo_state';
+const RESOLVE_RPC_NAME = s2Active ? 'resolve_estudo_sync_conflict_v3' : 'resolve_estudo_sync_conflict_v2';
+const RESTORE_RPC_NAME = s2Active ? 'restore_estudo_state_version_v2' : 'restore_estudo_state_version';
+const SAVE_RPC_PATH = '/rest/v1/rpc/' + SAVE_RPC_NAME;
+const RESOLVE_RPC_PATH = '/rest/v1/rpc/' + RESOLVE_RPC_NAME;
+const RESTORE_RPC_PATH = '/rest/v1/rpc/' + RESTORE_RPC_NAME;
+const SAVE_ROUTE_GLOB = '**' + SAVE_RPC_PATH;
+const RESOLVE_ROUTE_GLOB = '**' + RESOLVE_RPC_PATH;
+const RESTORE_ROUTE_GLOB = '**' + RESTORE_RPC_PATH;
+const STATE_READ_PATH = s2Active ? 'rpc/get_estudo_state_snapshot' : 'estudo_student_states';
+const STATE_READ_METHOD = s2Active ? 'POST' : 'GET';
+const STATE_ROUTE_GLOB = s2Active ? '**/rest/v1/rpc/get_estudo_state_snapshot' : '**/rest/v1/estudo_student_states?*';
+
+function mapRestPath(path) {
+  if (path === 'rpc/save_estudo_state') return 'rpc/' + SAVE_RPC_NAME;
+  if (path === 'rpc/resolve_estudo_sync_conflict_v2') return 'rpc/' + RESOLVE_RPC_NAME;
+  if (path === 'rpc/restore_estudo_state_version') return 'rpc/' + RESTORE_RPC_NAME;
+  if (path === 'estudo_student_states') return STATE_READ_PATH;
+  return path;
+}
+
+async function seedStateViaRpc(authHeaders, payload, expectedRevision) {
+  if (!s2Active) {
+    return fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ p_data: payload, p_expected_revision: expectedRevision })
+    });
+  }
+  const snapRes = await fetch('http://127.0.0.1:54321/rest/v1/rpc/get_estudo_state_snapshot', {
+    method: 'POST',
+    headers: authHeaders,
+    body: '{}'
+  });
+  const snapBody = await snapRes.json();
+  const gen = Array.isArray(snapBody) ? snapBody[0]?.recovery_generation : snapBody?.recovery_generation;
+  check(snapRes.ok && typeof gen === 'string' && gen.length > 0, 'Falha ao obter recovery_generation para seed QA S2c');
+  return fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state_v2', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ p_data: payload, p_expected_revision: expectedRevision, p_expected_recovery_generation: gen })
+  });
+}
 
 test.skip(
   !baseUrl || !email || !password || !writesAllowed,
@@ -63,7 +108,28 @@ async function synced(page) {
     if (diag) err.message += '\n[QA diag] ' + JSON.stringify(diag);
     throw err;
   }
-  await expect(page.locator('#syncStatus')).toHaveText(/^(Conta )?sincronizad[oa]$/i);
+  try {
+    await expect(page.locator('#syncStatus')).toHaveText(/^(Conta )?sincronizad[oa]$/i);
+  } catch (err) {
+    const diag = await page.evaluate(() => {
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith('estudo_student_cache_v1:'));
+      const raw = keys.length === 1 ? JSON.parse(localStorage.getItem(keys[0]) || '{}') : null;
+      return {
+        syncStatus: document.getElementById('syncStatus')?.textContent?.trim() || '',
+        conflictModalHidden: document.getElementById('syncConflictModal')?.classList?.contains('hidden') ?? null,
+        conflictDesc: document.getElementById('syncConflictDescription')?.textContent?.trim() || '',
+        cacheMeta: raw ? {
+          revision: raw.revision,
+          pending: raw.pending,
+          hasGen: Boolean(raw.recoveryGeneration),
+          hasDigest: Boolean(raw.syncedDigest),
+          conflict: raw.syncConflict ? { remoteRevision: raw.syncConflict.remoteRevision, manualOnly: raw.syncConflict.manualOnly } : null
+        } : null
+      };
+    }).catch(() => null);
+    if (diag) err.message += '\n[QA sync diag] ' + JSON.stringify(diag);
+    throw err;
+  }
 }
 
 async function cache(page) {
@@ -158,12 +224,13 @@ async function openAuthDriver(page) {
 }
 
 async function observe(page, path, action) {
+  const actualPath = mapRestPath(path);
   const [response] = await Promise.all([
-    page.waitForResponse(r => new URL(r.url()).pathname === '/rest/v1/' + path &&
-      r.request().method() === (path.startsWith('rpc/') ? 'POST' : 'GET'), {timeout: 40000}),
+    page.waitForResponse(r => new URL(r.url()).pathname === '/rest/v1/' + actualPath &&
+      r.request().method() === (actualPath.startsWith('rpc/') ? 'POST' : 'GET'), {timeout: 40000}),
     action()
   ]);
-  check(response.ok(), 'Falhou ' + path);
+  check(response.ok(), 'Falhou ' + actualPath);
   const body = await response.json();
   return { rows: Array.isArray(body) ? body : [body], url: new URL(response.url()) };
 }
@@ -172,9 +239,16 @@ async function reload(page, owner) {
   const {rows, url} = await observe(page, 'estudo_student_states', () => page.reload());
   await synced(page);
   const c = await cache(page);
-  check(url.searchParams.get('user_id') === 'eq.' + owner && c.owner === owner &&
-    rows.length === 1 && !c.pending && !c.syncConflict && c.revision === rows[0].revision &&
-    equal(c.data, rows[0].data), 'Cache e leitura autenticada divergiram após reload');
+  if (s2Active) {
+    check(c.owner === owner && rows.length === 1 && rows[0].has_state === true &&
+      typeof rows[0].recovery_generation === 'string' && c.recoveryGeneration === rows[0].recovery_generation &&
+      !c.pending && !c.syncConflict && c.revision === rows[0].revision &&
+      equal(c.data, rows[0].data), 'Cache e snapshot atômico S2c divergiram após reload');
+  } else {
+    check(url.searchParams.get('user_id') === 'eq.' + owner && c.owner === owner &&
+      rows.length === 1 && !c.pending && !c.syncConflict && c.revision === rows[0].revision &&
+      equal(c.data, rows[0].data), 'Cache e leitura autenticada divergiram após reload');
+  }
   return c;
 }
 
@@ -247,12 +321,12 @@ async function run(browser, choice, fault) {
     'A alteração de B não foi confirmada');
     let failures = 0, resolutions = 0;
     a.on('request', req => {
-      if (req.method() === 'POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+      if (req.method() === 'POST' && req.url().endsWith(RESOLVE_RPC_PATH)) resolutions++;
     });
-    const filter = '**/rest/v1/estudo_student_states?*';
+    const filter = STATE_ROUTE_GLOB;
     if (fault) {
       await a.route(filter, route => {
-        if (route.request().method() !== 'GET') return route.continue();
+        if (route.request().method() !== STATE_READ_METHOD) return route.continue();
         failures++;
         return route.fulfill({status: 400, json: {message: 'QA leitura indisponível'}});
       });
@@ -377,7 +451,7 @@ test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa r
     }
     check((await reload(b,initial.owner)).revision===initial.revision,'Falha de quota alterou revisão');
     let failures=0;
-    const rpcFilter='**/rest/v1/rpc/save_estudo_state';
+    const rpcFilter=SAVE_ROUTE_GLOB;
     await a.route(rpcFilter, route => {
       failures++;
       return route.fulfill({status:503,json:{message:'QA falha temporária de gravação'}});
@@ -392,8 +466,15 @@ test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa r
     check(equal({...pending.data,updatedAt:initial.data.updatedAt,studyEvents:pending.data.studyEvents.filter(e=>e.id!==event.id)},initial.data),
       'O candidato modificou dados alheios à importação');
     check((await reload(b,initial.owner)).revision===initial.revision,'Falha simulada alterou o remoto');
+    const acceptLeave = (d) => d.accept().catch(() => {});
+    a.on('dialog', acceptLeave);
+    try {
+      await a.goto('about:blank');
+    } finally {
+      a.off('dialog', acceptLeave);
+    }
     await a.unroute(rpcFilter);
-    await observe(a,'estudo_student_states',()=>a.reload());
+    await observe(a,'estudo_student_states',()=>a.goto(new URL(baseUrl).origin, { waitUntil: 'domcontentloaded' }));
     await synced(a);
     const recovered=await cache(a);
     check(!recovered.pending && recovered.owner===initial.owner && recovered.revision===initial.revision+1 && equal(recovered.data,pending.data),'Retentativa não convergiu');
@@ -468,7 +549,7 @@ test('Restauração: confirmação obsoleta e resposta perdida preservam progres
   const marker='QA-RESTORE-'+randomUUID();
   let initial, release, restored, restores=0, saves=0;
   const gate=new Promise(r=>{release=r;});
-  const filter='**/rest/v1/rpc/restore_estudo_state_version';
+  const filter=RESTORE_ROUTE_GLOB;
   try {
     await login(a); await login(b);
     initial=await cache(a);
@@ -477,8 +558,8 @@ test('Restauração: confirmação obsoleta e resposta perdida preservam progres
     const target=snapshots[0];
     const button=a.locator('[data-restore-version="'+target.id+'"]');
     a.on('request',req=>{
-      if(req.method()==='POST' && req.url().endsWith('/rpc/restore_estudo_state_version')) restores++;
-      if(req.method()==='POST' && req.url().endsWith('/rpc/save_estudo_state')) saves++;
+      if(req.method()==='POST' && req.url().endsWith(RESTORE_RPC_PATH)) restores++;
+      if(req.method()==='POST' && req.url().endsWith(SAVE_RPC_PATH)) saves++;
     });
     await button.click();
     // Simular handler disparado enquanto confirmação está aberta (corrida local).
@@ -582,14 +663,14 @@ test('Reabertura offline com cache, fail-closed de admin, edição durante consu
     const getGate=new Promise(r=>{releaseGet=r;});
     let heldGet=false;
     const adminFilter='**/rest/v1/rpc/is_estudo_admin';
-    const stateFilter='**/rest/v1/estudo_student_states?*';
+    const stateFilter=STATE_ROUTE_GLOB;
     await a.route(adminFilter, async route => {
       markAdminStarted();
       await adminGate;
       await route.continue();
     });
     await a.route(stateFilter, async route => {
-      if (!heldGet && route.request().method()==='GET') {
+      if (!heldGet && route.request().method()===STATE_READ_METHOD) {
         heldGet=true;
         markGetStarted();
         await getGate;
@@ -633,9 +714,9 @@ test('Reabertura offline e reconexão preservam conflito manual de restauração
   let initial, restored, releaseRestore=()=>{}, releaseGet=()=>{};
   let saves=0, resolutions=0;
   const restoreGate=new Promise(r=>{releaseRestore=r;});
-  const restoreFilter='**/rest/v1/rpc/restore_estudo_state_version';
+  const restoreFilter=RESTORE_ROUTE_GLOB;
   const restFilter='**/rest/v1/**';
-  const stateFilter='**/rest/v1/estudo_student_states?*';
+  const stateFilter=STATE_ROUTE_GLOB;
   try {
     await login(a); await login(b);
     initial=await cache(a);
@@ -643,8 +724,8 @@ test('Reabertura offline e reconexão preservam conflito manual de restauração
     check(snapshots.length>0,'Fixture sem versões preservadas');
     const target=snapshots[0];
     a.on('request',req=>{
-      if(req.method()==='POST' && req.url().endsWith('/rpc/save_estudo_state')) saves++;
-      if(req.method()==='POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+      if(req.method()==='POST' && req.url().endsWith(SAVE_RPC_PATH)) saves++;
+      if(req.method()==='POST' && req.url().endsWith(RESOLVE_RPC_PATH)) resolutions++;
     });
 
     // Executa restauração no servidor e retém a resposta para produzir restorePending durável no cache.
@@ -688,7 +769,7 @@ test('Reabertura offline e reconexão preservam conflito manual de restauração
     const getGate=new Promise(r=>{releaseGet=r;});
     let heldGet=false;
     await a.route(stateFilter, async route => {
-      if (!heldGet && route.request().method()==='GET') {
+      if (!heldGet && route.request().method()===STATE_READ_METHOD) {
         heldGet=true;
         markGetStarted();
         await getGate;
@@ -734,7 +815,7 @@ test('Resolução de conflito: bloqueia chamadas duplicadas e preserva edição 
   const a=await browser.newPage(), b=await browser.newPage();
   let initial, releaseRpc=()=>{};
   let resolutions=0, heldResolve=false;
-  const resolveFilter='**/rest/v1/rpc/resolve_estudo_sync_conflict_v2';
+  const resolveFilter=RESOLVE_ROUTE_GLOB;
   try {
     await login(a); await login(b);
     initial=await cache(a);
@@ -758,7 +839,7 @@ test('Resolução de conflito: bloqueia chamadas duplicadas e preserva edição 
     await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
 
     a.on('request',req=>{
-      if(req.method()==='POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+      if(req.method()==='POST' && req.url().endsWith(RESOLVE_RPC_PATH)) resolutions++;
     });
     let markRpcInFlight;
     const rpcInFlight=new Promise(r=>{markRpcInFlight=r;});
@@ -823,7 +904,7 @@ test('Resolução de conflito: resposta de rede perdida exige nova consulta remo
   test.skip(!localQA, 'Resposta perdida na resolução reservada à stack descartável.');
   const a=await browser.newPage(), b=await browser.newPage();
   let initial, committed, resolutions=0, failedOnce=false;
-  const resolveFilter='**/rest/v1/rpc/resolve_estudo_sync_conflict_v2';
+  const resolveFilter=RESOLVE_ROUTE_GLOB;
   try {
     await login(a); await login(b);
     initial=await cache(a);
@@ -845,7 +926,7 @@ test('Resolução de conflito: resposta de rede perdida exige nova consulta remo
     await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled();
 
     a.on('request',req=>{
-      if(req.method()==='POST' && req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2')) resolutions++;
+      if(req.method()==='POST' && req.url().endsWith(RESOLVE_RPC_PATH)) resolutions++;
     });
     // O servidor efetivamente comita a resolução, mas a resposta HTTP é perdida (503 simulado).
     await a.route(resolveFilter, async route => {
@@ -902,7 +983,7 @@ test('Persistência: edição concorrente durante save_estudo_state e falha de q
   const markers=['QA-R09-A-'+randomUUID(), 'QA-R09-B-'+randomUUID(), 'QA-R09-QUOTA-'+randomUUID()];
   let initial, releaseFirstSave=()=>{};
   let heldFirst=false, saveCount=0;
-  const saveFilter='**/rest/v1/rpc/save_estudo_state';
+  const saveFilter=SAVE_ROUTE_GLOB;
   try {
     await login(a); await login(b);
     initial=await cache(a);
@@ -910,7 +991,7 @@ test('Persistência: edição concorrente durante save_estudo_state e falha de q
     await view(a,'plan');
 
     a.on('request',req=>{
-      if(req.method()==='POST' && req.url().endsWith('/rpc/save_estudo_state')) saveCount++;
+      if(req.method()==='POST' && req.url().endsWith(SAVE_RPC_PATH)) saveCount++;
     });
     let markFirstInFlight;
     const firstInFlight=new Promise(r=>{markFirstInFlight=r;});
@@ -1023,7 +1104,7 @@ test('Autenticação (duas identidades): transição A -> B com RPC atrasada e q
   const markerAQuota = 'QA-R04-AQUOTA-' + randomUUID();
   const markerB = 'QA-R04-B1-' + randomUUID();
   let initialA, aAuth = null, releaseFirstSave = () => {};
-  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const saveFilter = SAVE_ROUTE_GLOB;
   const decodeSub = (authHeader) => {
     try {
       const token = String(authHeader || '').replace(/^Bearer\s+/i, '').trim();
@@ -1180,7 +1261,7 @@ test('Autenticação e persistência: recuperação após 401/JWT via TOKEN_REFR
   const markerPending = 'QA-R04-PEND-' + randomUUID();
   const markerAfterConfirm = 'QA-R04-POSTCONFIRM-' + randomUUID();
   let initial, aAuth = null, releaseLogout = () => {};
-  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const saveFilter = SAVE_ROUTE_GLOB;
   const logoutFilter = /\/auth\/v1\/logout/;
   try {
     await login(a);
@@ -1280,8 +1361,8 @@ test('Persistência D8: carregamento inicial atrasado com visibilitychange, page
   const b = await browser.newPage();
   const markerD8 = 'QA-D8-PREHYDRATE-' + randomUUID();
   let initial, restored, primaryErr = null, releaseRestore = () => {}, releaseGet = () => {};
-  const restoreFilter = '**/rest/v1/rpc/restore_estudo_state_version';
-  const stateFilter = '**/rest/v1/estudo_student_states?*';
+  const restoreFilter = RESTORE_ROUTE_GLOB;
+  const stateFilter = STATE_ROUTE_GLOB;
   try {
     await login(a);
     await login(b);
@@ -1332,13 +1413,13 @@ test('Persistência D8: carregamento inicial atrasado com visibilitychange, page
     a.on('request', req => {
       if (!watchingPreHydration) return;
       const pathname = new URL(req.url()).pathname;
-      if (['/rest/v1/rpc/save_estudo_state', '/rest/v1/rpc/resolve_estudo_sync_conflict_v2',
+      if ([SAVE_RPC_PATH, RESOLVE_RPC_PATH,
         '/rest/v1/rpc/get_estudo_questions', '/rest/v1/rpc/is_estudo_admin'].includes(pathname)) {
         preHydrationCalls.push(pathname);
       }
     });
     await a.route(stateFilter, async route => {
-      if (!heldGet && route.request().method() === 'GET') {
+      if (!heldGet && route.request().method() === STATE_READ_METHOD) {
         heldGet = true;
         markGetInFlight();
         await getGate;
@@ -1376,7 +1457,7 @@ test('Persistência D8: carregamento inicial atrasado com visibilitychange, page
     watchingPreHydration = false;
     let autoWrites = 0;
     a.on('request', req => {
-      if (req.method() === 'POST' && (req.url().endsWith('/rpc/save_estudo_state') || req.url().endsWith('/rpc/resolve_estudo_sync_conflict_v2'))) {
+      if (req.method() === 'POST' && (req.url().endsWith(SAVE_RPC_PATH) || req.url().endsWith(RESOLVE_RPC_PATH))) {
         autoWrites++;
       }
     });
@@ -1435,7 +1516,7 @@ test('Autenticação D8/D8b: PASSWORD_RECOVERY real (Mailpit) com visibilitychan
   const markerInit = 'QA-D8-REC-INIT-' + randomUUID();
   const markerPending = 'QA-D8-REC-PEND-' + randomUUID();
   const markerPostRec = 'QA-D8-REC-POST-' + randomUUID();
-  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const saveFilter = SAVE_ROUTE_GLOB;
   try {
     await login(a, userRec);
     await view(a, 'plan');
@@ -1566,7 +1647,7 @@ test('Substituição de backup R-05: concorrência entre dispositivos sem auto-m
   const markerBackup2 = 'QA-R05-BKP2-' + randomUUID();
   const markerOther2 = 'QA-R05-OTHER2-' + randomUUID();
   const markerBackup3 = 'QA-R05-BKP3-' + randomUUID();
-  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const saveFilter = SAVE_ROUTE_GLOB;
   const file = value => ({ name: 'qa-r05-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
   async function uploadReplace(value) {
     const chooser = a.waitForEvent('filechooser');
@@ -1582,7 +1663,7 @@ test('Substituição de backup R-05: concorrência entre dispositivos sem auto-m
   let autoResolveRequests = 0;
   let countAutoResolve = false;
   a.on('request', req => {
-    if (countAutoResolve && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) {
+    if (countAutoResolve && new URL(req.url()).pathname.endsWith(RESOLVE_RPC_PATH)) {
       autoResolveRequests++;
     }
   });
@@ -1723,8 +1804,8 @@ test('Exclusão transacional R-07 (btnWipeAll): falha de quota, alteração dura
   let countAutoResolve = false;
   a.on('request', req => {
     const pathname = new URL(req.url()).pathname;
-    if (watchSaves && pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
-    if (countAutoResolve && pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) autoResolveRequests++;
+    if (watchSaves && pathname.endsWith(SAVE_RPC_PATH)) saveCalls++;
+    if (countAutoResolve && pathname.endsWith(RESOLVE_RPC_PATH)) autoResolveRequests++;
   });
   try {
     await login(a, userR07);
@@ -1851,7 +1932,7 @@ test('Pós-commit real e R-06: perda de resposta após commit real em substitui�
   const markerBase = 'QA-R06-BASE-' + randomUUID();
   const markerReplaceCommit = 'QA-R06-REPLACE-COMMIT-' + randomUUID();
   const markerQuotaPostAck = 'QA-R06-QUOTA-ACK-' + randomUUID();
-  const saveFilter = '**/rest/v1/rpc/save_estudo_state';
+  const saveFilter = SAVE_ROUTE_GLOB;
   const file = value => ({ name: 'qa-r06-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
   async function uploadReplace(value) {
     const chooser = a.waitForEvent('filechooser');
@@ -1867,7 +1948,7 @@ test('Pós-commit real e R-06: perda de resposta após commit real em substitui�
   let autoResolveRequests = 0;
   let countAutoResolve = false;
   a.on('request', req => {
-    if (countAutoResolve && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) {
+    if (countAutoResolve && new URL(req.url()).pathname.endsWith(RESOLVE_RPC_PATH)) {
       autoResolveRequests++;
     }
   });
@@ -2081,12 +2162,19 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
     await synced(a);
     await view(a, 'plan');
 
-    await a.route(restFilter, route => route.abort('internetdisconnected'));
+    const ctxA = a.context();
+    let offlineSaveBlocked = 0;
+    const blockRestOffline = (route) => {
+      if (route.request().url().includes('/rest/v1/rpc/save_estudo_state')) offlineSaveBlocked++;
+      return route.abort('internetdisconnected');
+    };
+    await ctxA.route(restFilter, blockRestOffline);
+    await a.route(restFilter, blockRestOffline);
     await add(a, markerOffline);
     await expect.poll(async () => {
       const c = await cacheFor(a, userR11.id);
-      return Boolean(c?.pending && c.data.studyEvents.some(e => e.title === markerOffline));
-    }).toBe(true);
+      return Boolean(offlineSaveBlocked > 0 && c?.pending && c.data.studyEvents.some(e => e.title === markerOffline));
+    }, { timeout: 15000 }).toBe(true);
     await a.evaluate(() => localStorage.removeItem('estudo_library_cache_v1'));
     check(await a.evaluate(() => localStorage.getItem('estudo_library_cache_v1')) === null,
       'Falha ao remover estudo_library_cache_v1 para simular abertura degradada');
@@ -2102,7 +2190,8 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
       'Dados pessoais offline não foram preservados na abertura sem cache de biblioteca');
 
     // Fase C: reconexão online recarrega biblioteca (get_estudo_questions) e sincroniza pendência pessoal na rev 2.
-    await a.unroute(restFilter);
+    await a.unroute(restFilter, blockRestOffline);
+    await ctxA.unroute(restFilter, blockRestOffline);
     const libRespPromise = a.waitForResponse(
       r => new URL(r.url()).pathname.endsWith('/rest/v1/rpc/get_estudo_questions') && r.ok(),
       { timeout: 30000 }
@@ -2122,6 +2211,7 @@ test('Biblioteca compartilhada R-11: logout limpa cache da biblioteca, reabertur
     console.log('A-11 biblioteca QA: logout limpo, abertura offline sem cache de biblioteca e reconexão validados; revisão', remoteFinal.revision);
   } finally {
     try {
+      try { await a.context().unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
       try { await a.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
       await a.context().close();
     } finally {
@@ -2141,14 +2231,14 @@ test('R-11 e R-06 complementar: clique em #syncStatus durante restauração não
   const markerBase = 'QA-R11-BASE-' + randomUUID();
   const markerCloud = 'QA-R11-CLOUD-' + randomUUID();
   const markerLocal = 'QA-R11-LOCAL-' + randomUUID();
-  const restoreFilter = '**/rest/v1/rpc/restore_estudo_state_version';
+  const restoreFilter = RESTORE_ROUTE_GLOB;
   const file = value => ({ name: 'qa-r11-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
   let releaseRestore1 = () => {};
   let releaseRestore2 = () => {};
   let saveCalls = 0;
   let watchSaves = false;
   a.on('request', req => {
-    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+    if (watchSaves && new URL(req.url()).pathname.endsWith(SAVE_RPC_PATH)) saveCalls++;
   });
   try {
     await login(a, userCase);
@@ -2435,11 +2525,7 @@ test('R-08 complementar: dados legados sem ID preservam sessão ativa, duas inte
     bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
   };
 
-  const seedRes = await fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ p_data: legacyPayloadRev1, p_expected_revision: 0 })
-  });
+  const seedRes = await seedStateViaRpc(authHeaders, legacyPayloadRev1, 0);
   const seedBody = await seedRes.json();
   const seedRow = Array.isArray(seedBody) ? seedBody[0] : seedBody;
   check(seedRes.ok && seedRow?.ok === true && Number(seedRow.revision) === 1,
@@ -2449,7 +2535,7 @@ test('R-08 complementar: dados legados sem ID preservam sessão ativa, duas inte
   let autoResolveCalls = 0;
   let watchAutoResolve = false;
   a.on('request', req => {
-    if (watchAutoResolve && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/resolve_estudo_sync_conflict_v2')) {
+    if (watchAutoResolve && new URL(req.url()).pathname.endsWith(RESOLVE_RPC_PATH)) {
       autoResolveCalls++;
     }
   });
@@ -2517,11 +2603,7 @@ test('R-08 complementar: dados legados sem ID preservam sessão ativa, duas inte
         { id: 'cloud-evt-' + tag, title: titleCloudEvt, date: todayKey, type: 'goal', completed: false, notes: '', createdAt: 1700000002000 }
       ]
     };
-    const rev2Res = await fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ p_data: cloudPayloadRev2, p_expected_revision: 1 })
-    });
+    const rev2Res = await seedStateViaRpc(authHeaders, cloudPayloadRev2, 1);
     const rev2Body = await rev2Res.json();
     const rev2Row = Array.isArray(rev2Body) ? rev2Body[0] : rev2Body;
     check(rev2Res.ok && rev2Row?.ok === true && Number(rev2Row.revision) === 2,
@@ -2682,11 +2764,7 @@ test('R-08 residual (IDs whitespace) e R-13 (rejeição real 22023 do PostgreSQL
     srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
     bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
   };
-  const seedRes = await fetch('http://127.0.0.1:54321/rest/v1/rpc/save_estudo_state', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ p_data: wsSeed, p_expected_revision: 0 })
-  });
+  const seedRes = await seedStateViaRpc(authHeaders, wsSeed, 0);
   const seedRow = (await seedRes.json())?.[0];
   check(seedRes.ok && seedRow?.ok === true && Number(seedRow.revision) === 1, 'Falha ao semear fixture R-08 whitespace');
 
@@ -2695,7 +2773,7 @@ test('R-08 residual (IDs whitespace) e R-13 (rejeição real 22023 do PostgreSQL
   let saveCalls = 0;
   let watchSaves = false;
   a.on('request', (req) => {
-    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+    if (watchSaves && new URL(req.url()).pathname.endsWith(SAVE_RPC_PATH)) saveCalls++;
   });
   try {
     await login(a, userCase);
@@ -2750,7 +2828,7 @@ test('R-08 residual (IDs whitespace) e R-13 (rejeição real 22023 do PostgreSQL
     saveCalls = 0;
     watchSaves = true;
     const pgRejectPromise = a.waitForResponse(
-      (r) => new URL(r.url()).pathname === '/rest/v1/rpc/save_estudo_state' && r.request().method() === 'POST',
+      (r) => new URL(r.url()).pathname === SAVE_RPC_PATH && r.request().method() === 'POST',
       { timeout: 40000 }
     );
     const chooser = a.waitForEvent('filechooser');
@@ -2871,7 +2949,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
   let saveCalls = 0;
   let watchSaves = false;
   a.on('request', (req) => {
-    if (watchSaves && new URL(req.url()).pathname.endsWith('/rest/v1/rpc/save_estudo_state')) saveCalls++;
+    if (watchSaves && new URL(req.url()).pathname.endsWith(SAVE_RPC_PATH)) saveCalls++;
   });
 
   try {
@@ -2886,7 +2964,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
 
     // Fase A1: HTTP 413 na fronteira real do SDK @supabase/supabase-js@2 (body texto simples sem JSON/code nem "payload too large")
     let intercept413Save = true;
-    await a.route('**/rest/v1/rpc/save_estudo_state', async (route) => {
+    await a.route(SAVE_ROUTE_GLOB, async (route) => {
       if (intercept413Save && route.request().method() === 'POST') {
         intercept413Save = false;
         await route.fulfill({ status: 413, contentType: 'text/plain', body: 'Entity rejected by gateway' });
@@ -2908,7 +2986,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
     await a.waitForTimeout(1200);
     check(saveCalls === 1, 'HTTP 413 no SDK real disparou retentativa automática indevida: saveCalls=' + saveCalls);
     watchSaves = false;
-    await a.unroute('**/rest/v1/rpc/save_estudo_state');
+    await a.unroute(SAVE_ROUTE_GLOB);
 
     // Retentativa manual explícita pelo clique em #syncStatus (sem rota 413) converge para rev 2
     await observe(a, 'rpc/save_estudo_state', () => a.locator('#syncStatus').click());
@@ -2919,7 +2997,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
     // Tab B avança concorrentemente para rev 3; Tab A recarrega e entra em conflito real com snapshot > 8 MiB.
     await view(a, 'backup');
     const pgRejectSavePromise = a.waitForResponse(
-      (r) => new URL(r.url()).pathname === '/rest/v1/rpc/save_estudo_state' && r.request().method() === 'POST',
+      (r) => new URL(r.url()).pathname === SAVE_RPC_PATH && r.request().method() === 'POST',
       { timeout: 40000 }
     );
     const chooser = a.waitForEvent('filechooser');
@@ -2946,7 +3024,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
 
     // Primeiro valida HTTP 413 na fronteira real do SDK durante resolve_estudo_sync_conflict_v2
     let intercept413Resolve = true;
-    await a.route('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2', async (route) => {
+    await a.route(RESOLVE_ROUTE_GLOB, async (route) => {
       if (intercept413Resolve && route.request().method() === 'POST') {
         intercept413Resolve = false;
         await route.fulfill({ status: 413, contentType: 'text/plain', body: 'Entity rejected by gateway' });
@@ -2960,14 +3038,14 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
     await expect(a.locator('#btnReorganizeConflictData')).toBeVisible();
     await expect(a.locator('#btnExportConflictBackup')).toBeVisible();
     await expect(a.locator('#btnRetrySyncConflict')).toBeHidden();
-    await a.unroute('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2');
+    await a.unroute(RESOLVE_ROUTE_GLOB);
 
     // Recarrega para exercitar rejeição REAL do PostgreSQL (SQLSTATE 22023) ao escolher "Manter versão da nuvem"!
     await a.reload();
     await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 25000 });
     await expect(a.locator('#btnUseCloudVersion')).toBeEnabled();
     const pgRejectCloudPromise = a.waitForResponse(
-      (r) => new URL(r.url()).pathname === '/rest/v1/rpc/resolve_estudo_sync_conflict_v2' && r.request().method() === 'POST',
+      (r) => new URL(r.url()).pathname === RESOLVE_RPC_PATH && r.request().method() === 'POST',
       { timeout: 40000 }
     );
     await a.locator('#btnUseCloudVersion').click();
@@ -3051,7 +3129,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
 
     // Contraste obrigatório: HTTP 502 na resolução É INCERTO (não rejeição permanente)
     let intercept502Resolve = true;
-    await a.route('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2', async (route) => {
+    await a.route(RESOLVE_ROUTE_GLOB, async (route) => {
       if (intercept502Resolve && route.request().method() === 'POST') {
         intercept502Resolve = false;
         await route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad Gateway' });
@@ -3064,7 +3142,7 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
     await expect(a.locator('#btnRetrySyncConflict')).toBeVisible();
     await expect(a.locator('#btnRetrySyncConflict')).toBeEnabled();
     await expect(a.locator('#btnReorganizeConflictData')).toBeHidden();
-    await a.unroute('**/rest/v1/rpc/resolve_estudo_sync_conflict_v2');
+    await a.unroute(RESOLVE_ROUTE_GLOB);
 
     // Nova consulta via #btnRetrySyncConflict reabilita escolhas contra rev 4
     await observe(a, 'estudo_student_states', () => a.locator('#btnRetrySyncConflict').click());
@@ -3101,6 +3179,321 @@ test('R-13 conflito e fronteira HTTP 413: rejeição real 22023 (inclusive nuvem
     }
   }
 });
+
+if (s2Active) {
+  test('S2c: contrato integral de geração (restore_v2 stale, falha fechada de snapshot, cache pré-S2, enforcement 42501 e P7/P9)', async ({ browser }) => {
+    test.skip(!localQA, 'Cenário S2c reservado à stack descartável.');
+    const userCase = await createDisposableUser();
+    const cfg = readFileSync(__dirname + '/../../public/config.js', 'utf8');
+    const anonKey = process.env.QA_ANON_KEY || cfg.match(/"supabaseAnonKey"\s*:\s*"([^"]+)"/)?.[1] || '';
+    const loginRes = await fetch('http://127.0.0.1:54321/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: userCase.email, password: userCase.password })
+    });
+    const loginBody = await loginRes.json();
+    check(loginRes.ok && loginBody.access_token, 'Falha ao autenticar conta sintética S2c');
+    const authHeaders = {
+      apikey: anonKey,
+      Authorization: 'Bearer ' + loginBody.access_token,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation'
+    };
+
+    const p9Question = {
+      enunciado: 'Questão S2c P7/P9',
+      banca: 'FGV',
+      topico: 'Psicologia Clínica',
+      dificuldade: 'Difícil',
+      gabarito: 'A',
+      alternativas: { A: 'Correta', B: 'B', C: 'C', D: 'D', E: 'E' }
+    };
+    const p9ActiveExam = {
+      id: 's2c-mix-' + randomUUID(),
+      title: 'Sessão Mista S2c P7/P9',
+      mode: 'prova',
+      timerType: 'up',
+      countdownSec: 3600,
+      questions: [p9Question],
+      currentIndex: 0,
+      answers: { 0: 'A' },
+      confirmed: { 0: true },
+      eliminated: {},
+      flagged: {},
+      certainty: { 0: 'Certeza' },
+      notes: { 0: 'Nota P9 S2c preservada' },
+      errorCauses: {},
+      timePerQ: { 0: 18 },
+      elapsedSec: 18,
+      startedAt: '2026-12-29T12:00:00.000Z',
+      finishedAt: null,
+      modeTransitions: [{ from: 'estudo', to: 'prova', at: '2026-12-29T12:00:18.000Z', elapsedSec: 18, questionIndex: 0 }]
+    };
+    const initialState = {
+      schemaVersion: 1,
+      history: [],
+      activeExam: p9ActiveExam,
+      activeExams: [],
+      theme: 'dark',
+      uiThemeVersion: 2,
+      updatedAt: 1700001000000,
+      srs: {},
+      srsConfig: { preset: 'default', batchLimit: 15, includeUncertain: true },
+      studyEvents: [{ id: 'ev-s2c-1', title: 'QA-S2C-BASE', date: '2026-12-29', type: 'goal', completed: false, notes: '' }],
+      bankStudy: { favorites: {}, review: {}, consulted: {}, errorArchive: {} }
+    };
+    const seedRes = await seedStateViaRpc(authHeaders, initialState, 0);
+    const seedRow = (await seedRes.json())?.[0];
+    check(seedRes.ok && seedRow?.ok === true && Number(seedRow.revision) === 1, 'Falha ao semear conta S2c');
+    const serverGen = seedRow.recovery_generation;
+    check(typeof serverGen === 'string' && serverGen.length > 0, 'recovery_generation ausente no seed S2c');
+
+    // Cria um par de snapshots real via resolve_estudo_sync_conflict_v3 (rev 1 -> rev 2)
+    const snapRes = await fetch('http://127.0.0.1:54321/rest/v1/rpc/resolve_estudo_sync_conflict_v3', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        p_choice: 'device',
+        p_local_data: { ...initialState, updatedAt: 1700001005000 },
+        p_final_data: null,
+        p_expected_remote_revision: 1,
+        p_local_revision: 1,
+        p_expected_recovery_generation: serverGen
+      })
+    });
+    const snapRow = (await snapRes.json())?.[0];
+    check(snapRes.ok && snapRow?.ok === true && Number(snapRow.revision) === 2, 'Falha ao criar snapshot S2c rev 2');
+
+    const ctx = await browser.newContext();
+    const a = await ctx.newPage();
+    try {
+      await login(a, userCase);
+      const c1 = await cacheFor(a, userCase.id);
+      check(c1.revision === 2 && c1.recoveryGeneration === serverGen &&
+        c1.data.activeExam?.questions?.[0]?.banca === 'FGV' &&
+        c1.data.activeExam?.modeTransitions?.length === 1 &&
+        c1.data.activeExam?.notes?.[0] === 'Nota P9 S2c preservada',
+        'Hidratação S2c inicial perdeu geração ou metadados P7/P9');
+
+      // Fase A: restore_estudo_state_version_v2 recebe stale de geração (G_OTHER != serverGen) -> abre conflito manual preservando P7/P9
+      await view(a, 'backup');
+      await expect(a.locator('#savedVersionList [data-restore-version]').first()).toBeVisible({ timeout: 15000 });
+      const fakeNewGen = randomUUID();
+      let restoreReqArgs = null;
+      await a.route(RESTORE_ROUTE_GLOB, async (route) => {
+        restoreReqArgs = route.request().postDataJSON();
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([{
+            ok: false,
+            stale: true,
+            revision: 2,
+            state_data: { ...initialState, activeExam: null, studyEvents: [{ id: 'ev-other-gen', title: 'OUTRA-GEN', date: '2026-12-29', type: 'goal', completed: false, notes: '' }] },
+            recovery_generation: fakeNewGen
+          }])
+        });
+      });
+      await a.locator('#savedVersionList [data-restore-version]').first().click();
+      await a.locator('#btnConfirmOk').click();
+      await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 20000 });
+      await a.unroute(RESTORE_ROUTE_GLOB);
+      check(restoreReqArgs?.p_expected_recovery_generation === serverGen,
+        'restore_estudo_state_version_v2 não enviou recovery_generation esperado');
+      const afterRestoreStale = await cacheFor(a, userCase.id);
+      check(afterRestoreStale.syncConflict?.manualOnly === true &&
+        afterRestoreStale.syncConflict?.remoteRecoveryGeneration === fakeNewGen &&
+        afterRestoreStale.data.activeExam?.questions?.[0]?.banca === 'FGV' &&
+        afterRestoreStale.data.activeExam?.modeTransitions?.length === 1,
+        'Stale por geração em restore_v2 não preservou conflito manual ou dados P7/P9');
+
+      // 1º clique envia fakeNewGen -> PostgreSQL real devolve stale com serverGen real e atualiza o modal; 2º clique converge rev 2 -> 3
+      const { rows: staleResolveRows } = await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+      check(staleResolveRows?.[0]?.stale === true && staleResolveRows?.[0]?.recovery_generation === serverGen,
+        'resolve_estudo_sync_conflict_v3 deveria rejeitar fakeNewGen e devolver serverGen real');
+      await expect(a.locator('#btnKeepLocalVersion')).toBeEnabled({ timeout: 15000 });
+      await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+      await synced(a);
+
+      // Fase B: resposta inválida (has_state:true, data:null, rev 99 > rev 3 na mesma geração serverGen) -> falha fechada sem sobrescrever cache limpo P7/P9 e ZERO fallback GET estudo_student_states!
+      let legacyFallbackCalls = 0;
+      const trackLegacy = (req) => {
+        if (new URL(req.url()).pathname === '/rest/v1/estudo_student_states') legacyFallbackCalls++;
+      };
+      a.on('request', trackLegacy);
+      await a.route(STATE_ROUTE_GLOB, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([{ has_state: true, data: null, revision: 99, updated_at: '2026-12-29T12:00:00.000Z', recovery_generation: serverGen }])
+        });
+      });
+      await a.reload();
+      await expect(a.locator('.app-shell')).toBeVisible({ timeout: 45000 });
+      await expect(a.locator('#syncStatus')).toContainText(/Offline/i, { timeout: 20000 });
+      check(legacyFallbackCalls === 0, 'Resposta incoerente de get_estudo_state_snapshot fez fallback indevido para estudo_student_states!');
+      const afterFailClosed = await cacheFor(a, userCase.id);
+      check(afterFailClosed.revision === 3 &&
+        afterFailClosed.data.activeExam?.questions?.[0]?.banca === 'FGV' &&
+        afterFailClosed.data.activeExam?.notes?.[0] === 'Nota P9 S2c preservada',
+        'Falha fechada sob data:null rev 99 sobrescreveu ou perdeu dados P7/P9');
+      await a.unroute(STATE_ROUTE_GLOB);
+      a.off('request', trackLegacy);
+      await a.evaluate(() => window.dispatchEvent(new Event('online')));
+      await synced(a);
+
+      // Fase C: cache legado pré-S2 (sem recoveryGeneration nem syncedDigest) divergente na rev 1 < rev 3 -> exige escolha manual, sem sobrescrita
+      const markerPreS2 = 'QA-S2C-PRES2-' + randomUUID().slice(0, 8);
+      await a.evaluate(({ uid, payload, marker }) => {
+        const legacyData = JSON.parse(JSON.stringify(payload));
+        legacyData.studyEvents.push({ id: 'ev-pres2-1', title: marker, date: '2026-12-29', type: 'goal', completed: false, notes: '' });
+        localStorage.setItem('estudo_student_cache_v1:' + uid, JSON.stringify({
+          __estudoCache: true,
+          revision: 1,
+          pending: false,
+          data: legacyData
+        }));
+      }, { uid: userCase.id, payload: initialState, marker: markerPreS2 });
+
+      await a.reload();
+      await expect(a.locator('#syncConflictModal')).toBeVisible({ timeout: 30000 });
+      const cachePreS2 = await cacheFor(a, userCase.id);
+      check(cachePreS2.syncConflict?.manualOnly === true &&
+        cachePreS2.data.studyEvents.some((e) => e.title === markerPreS2) &&
+        cachePreS2.data.activeExam?.questions?.[0]?.banca === 'FGV',
+        'Cache pré-S2 divergente não abriu conflito manual preservando dados P7/P9');
+      await observe(a, 'rpc/resolve_estudo_sync_conflict_v2', () => a.locator('#btnKeepLocalVersion').click());
+      await synced(a);
+      const afterAdopt = await reload(a, userCase.id);
+      check(afterAdopt.revision === 4 && afterAdopt.recoveryGeneration === serverGen &&
+        afterAdopt.data.studyEvents.some((e) => e.title === markerPreS2) &&
+        afterAdopt.data.activeExam?.questions?.[0]?.banca === 'FGV' &&
+        afterAdopt.data.activeExam?.modeTransitions?.length === 1 &&
+        afterAdopt.data.activeExam?.notes?.[0] === 'Nota P9 S2c preservada' &&
+        afterAdopt.data.activeExam?.confirmed?.[0] === true,
+        'Adoção de cache pré-S2 não preservou todos os metadados P7/P9 na rev 4');
+
+      // Fase D: rejeição 42501 de RPC legada bloqueada orienta recarregar e preserva pendência
+      const markerEnf = 'QA-S2C-ENF-' + randomUUID().slice(0, 8);
+      await a.route(SAVE_ROUTE_GLOB, async (route) => {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: '42501', message: 'permission denied for function save_estudo_state' })
+        });
+      });
+      await view(a, 'plan');
+      await add(a, markerEnf);
+      await expect(a.locator('#syncStatus')).toContainText(/Atualize a página/i, { timeout: 20000 });
+      const cacheEnf = await cacheFor(a, userCase.id);
+      check(cacheEnf.pending === true && cacheEnf.data.studyEvents.some((e) => e.title === markerEnf),
+        'Rejeição 42501 em enforcement não preservou edição pendente no cache');
+      await a.unroute(SAVE_ROUTE_GLOB);
+      await a.reload();
+      await synced(a);
+      const afterEnfReload = await reload(a, userCase.id);
+      check(afterEnfReload.revision === 5 && afterEnfReload.data.studyEvents.some((e) => e.title === markerEnf),
+        'Recarregamento pós-enforcement não recuperou pendência com segurança');
+      console.log('S2c E2E validado: restore_v2 stale, falha fechada de snapshot, cache pré-S2, enforcement 42501 e P7/P9 íntegros na rev 5.');
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+
+test('A-19: conta recém-criada sem histórico preserva e sincroniza alterações offline de tema e SRS ao reconectar', async ({ browser }) => {
+  test.skip(!localQA, 'Cenário A-19 reservado à stack descartável com conta sintética isolada.');
+  const userCase = await createDisposableUser();
+  const ctxA = await browser.newContext();
+  const a = await ctxA.newPage();
+  const cspViolations = [];
+  await a.addInitScript(() => {
+    window.__e2eCspViolations = [];
+    document.addEventListener('securitypolicyviolation', (ev) => {
+      window.__e2eCspViolations.push(ev.violatedDirective + ':' + ev.blockedURI);
+    });
+  });
+  try {
+    // 1) Primeiro login online: conta zerada na revisão 0 (sem histórico)
+    await login(a, userCase);
+    const rev0 = await cacheFor(a, userCase.id);
+    check(rev0 && rev0.revision === 0 && !rev0.pending, 'Conta nova deveria iniciar limpa na rev 0');
+    await expect(a.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    // 2) Recarregamento limpo ainda na rev 0: não deve gerar falso conflito nem push desnecessário
+    await a.reload();
+    await expect(a.locator('.app-shell')).toBeVisible({ timeout: 30000 });
+    await expect(a.locator('#syncConflictModal')).toBeHidden();
+    const afterCleanReload = await cacheFor(a, userCase.id);
+    check(afterCleanReload && afterCleanReload.revision === 0 && !afterCleanReload.pending,
+      'Recarregamento limpo de conta nova não deveria alterar rev 0 ou marcar pendência');
+
+    // 3) Offline: altera tema (dark -> light) e preset SRS (default -> intensive) sem criar nenhum histórico
+    const abortSaveOffline = (route) => route.abort('internetdisconnected');
+    await ctxA.route(SAVE_ROUTE_GLOB, abortSaveOffline);
+    await a.route(SAVE_ROUTE_GLOB, abortSaveOffline);
+    await ctxA.setOffline(true);
+    await expect.poll(() => a.evaluate(() => navigator.onLine)).toBe(false);
+    await a.locator('#btnTheme').click();
+    await expect(a.locator('html')).toHaveAttribute('data-theme', 'light');
+    await view(a, 'errors');
+    await a.locator('#srsPreset').selectOption('intensive');
+    await expect.poll(async () => {
+      const c = await cacheFor(a, userCase.id);
+      return Boolean(c && c.revision === 0 && c.pending === true &&
+        c.data?.theme === 'light' && c.data?.srsConfig?.preset === 'intensive');
+    }).toBe(true);
+    // Aguarda a tentativa debounced (550ms) falhar ainda offline antes de encerrar a aba
+    await expect(a.locator('#syncStatus')).toContainText(/Falha ao sincronizar|Offline/i, { timeout: 10000 });
+
+    // 4) Encerra a página ainda sob bloqueio offline (pagehide conclui sem rede), restaura rede e reabre o app
+    await a.goto('about:blank');
+    await a.close();
+    await ctxA.unroute(SAVE_ROUTE_GLOB, abortSaveOffline);
+    await ctxA.setOffline(false);
+    const a2 = await ctxA.newPage();
+    await a2.addInitScript(() => {
+      window.__e2eCspViolations = [];
+      document.addEventListener('securitypolicyviolation', (ev) => {
+        window.__e2eCspViolations.push(ev.violatedDirective + ':' + ev.blockedURI);
+      });
+    });
+    await a2.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
+    await synced(a2);
+    await expect(a2.locator('#syncConflictModal')).toBeHidden();
+    await expect(a2.locator('html')).toHaveAttribute('data-theme', 'light');
+    const rev1 = await cacheFor(a2, userCase.id);
+    check(rev1 && rev1.revision === 1 && !rev1.pending &&
+      rev1.data?.theme === 'light' && rev1.data?.srsConfig?.preset === 'intensive',
+      'Preferências offline não foram promovidas para rev 1: ' + JSON.stringify({
+        rev: rev1?.revision, pending: rev1?.pending,
+        theme: rev1?.data?.theme, preset: rev1?.data?.srsConfig?.preset
+      }));
+
+    const v = await a2.evaluate(() => window.__e2eCspViolations || []);
+    cspViolations.push(...v);
+    check(cspViolations.length === 0, 'Violações CSP inesperadas no fluxo A-19: ' + cspViolations.join(', '));
+
+    // 5) Segundo dispositivo limpo confirma persistência remota real no PostgreSQL
+    const ctxB = await browser.newContext();
+    const b = await ctxB.newPage();
+    try {
+      await login(b, userCase);
+      await expect(b.locator('html')).toHaveAttribute('data-theme', 'light');
+      const cacheB = await cacheFor(b, userCase.id);
+      check(cacheB && cacheB.revision === 1 &&
+        cacheB.data?.theme === 'light' && cacheB.data?.srsConfig?.preset === 'intensive',
+        'Segundo dispositivo não recebeu tema/SRS persistidos da conta nova');
+      console.log('A-19 E2E validado (rev 0 -> 1, tema light + SRS intensive preservados offline e replicados em 2º contexto, 0 violações CSP).');
+    } finally {
+      await ctxB.close();
+    }
+  } finally {
+    await ctxA.close();
+  }
+});
+
+
 
 
 
