@@ -466,8 +466,9 @@ test('Backup pessoal: rejeição atômica, quota, cache pendente e retentativa r
     check(equal({...pending.data,updatedAt:initial.data.updatedAt,studyEvents:pending.data.studyEvents.filter(e=>e.id!==event.id)},initial.data),
       'O candidato modificou dados alheios à importação');
     check((await reload(b,initial.owner)).revision===initial.revision,'Falha simulada alterou o remoto');
+    await a.goto('about:blank');
     await a.unroute(rpcFilter);
-    await observe(a,'estudo_student_states',()=>a.reload());
+    await observe(a,'estudo_student_states',()=>a.goto(root, { waitUntil: 'domcontentloaded' }));
     await synced(a);
     const recovered=await cache(a);
     check(!recovered.pending && recovered.owner===initial.owner && recovered.revision===initial.revision+1 && equal(recovered.data,pending.data),'Retentativa não convergiu');
