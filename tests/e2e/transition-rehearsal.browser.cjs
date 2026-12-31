@@ -86,17 +86,25 @@ function assertDisposableEnvironment() {
   return { mainHtmlHash, candHtmlHash };
 }
 
+function cleanPgEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PG')) delete env[key];
+  }
+  return env;
+}
+
 function psqlFile(filePath) {
   execFileSync('psql', [DB_URL, '-v', 'ON_ERROR_STOP=1', '-f', filePath], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PGHOST: '', PGHOSTADDR: '', PGPORT: '', PGDATABASE: '', PGUSER: '', PGPASSWORD: '' }
+    env: cleanPgEnv()
   });
 }
 
 function psqlQuery(sql) {
   return execFileSync('psql', [DB_URL, '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c', sql], {
     encoding: 'utf8',
-    env: { ...process.env, PGHOST: '', PGHOSTADDR: '', PGPORT: '', PGDATABASE: '', PGUSER: '', PGPASSWORD: '' }
+    env: cleanPgEnv()
   }).trim();
 }
 
@@ -828,6 +836,7 @@ async function run() {
 
     console.log('PASS Fase 5B (PROVA EMPÍRICA DE RISCO): Com Fase B aberta sobre dados P7/P9, uma edição trivial em main (b8b9c6c) apagou silenciosamente modeTransitions e banca na rev 2 — confirmando a proibição operacional de rollback para main/Fase B após gravações P7/P9.');
     console.log('ALL REHEARSAL PHASES PASSED (1, 2, 3, 4, 5A, 5B).');
+    console.log(`::notice title=Transition Rehearsal Summary::PASS 6/6 fases (1,2,3,4,5A,5B) | main=${mainHtmlHash.slice(0, 12)} cand=${candHtmlHash.slice(0, 12)} gen=${genG1} | main42501Pill="${pillInMainAfter42501}" | pendingReconciled=3/3(rev2,snaps=${pendingVersionCount}) | P7P9IntactUnderLegacyAttack=true | preP7P9Rollback=rev4 | postP7P9HazardConfirmed=true`);
   } finally {
     for (const ctx of contexts) {
       try { await ctx.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
@@ -839,6 +848,8 @@ async function run() {
 }
 
 run().catch((err) => {
+  const detail = String(err && err.stack ? err.stack : err).replace(/\r?\n/g, ' | ').slice(0, 1500);
+  console.log(`::error title=Transition Rehearsal Failure::${detail}`);
   console.error('TRANSITION REHEARSAL FAILED:', err);
   process.exit(1);
 });
