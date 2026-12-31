@@ -171,3 +171,76 @@ jobs:
         if: always()
         run: |
           cd "$RUNNER_TEMP/estudo-native-s2" && supabase stop --no-backup
+
+  transition-rehearsal:
+    name: Ensaio operacional de transição (main b8b9c6c -> S1+S2c+Enforcement -> candidato -> rollback)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.79.0
+      - name: Preparar stack descartável na baseline exata de main (pré-S1) e extrair HTML de b8b9c6c
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAIN_REF="b8b9c6c197bd56eeb82e4107adc4a88f17efc0dd"
+          git fetch --no-tags --depth=1 origin "$MAIN_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$MAIN_REF"
+          mkdir -p "$RUNNER_TEMP/main-public"
+          git show "$MAIN_REF:public/index.html" > "$RUNNER_TEMP/main-public/index.html"
+          git show "$MAIN_REF:public/_headers" > "$RUNNER_TEMP/main-public/_headers"
+          MAIN_SHA256=$(sha256sum "$RUNNER_TEMP/main-public/index.html" | awk '{print $1}')
+          test "$MAIN_SHA256" = "ec63e76f88856989df5f199b255803d6ae0d18c6b9bc369797fe2a8c6ee8907c"
+          echo "ESTUDO_REHEARSAL_MAIN_HTML_SHA256=$MAIN_SHA256" >> "$GITHUB_ENV"
+
+          mkdir -p "$RUNNER_TEMP/estudo-rehearsal"
+          cd "$RUNNER_TEMP/estudo-rehearsal"
+          supabase init
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('supabase/config.toml')
+          s=p.read_text()
+          s=re.sub(r'(?m)^site_url\s*=.*$', 'site_url = "http://127.0.0.1:4174"', s)
+          s=re.sub(r'(?m)^additional_redirect_urls\s*=.*$', 'additional_redirect_urls = ["http://127.0.0.1:4174"]', s)
+          s,n=re.subn(r'(?m)^minimum_password_length\s*=.*$', 'minimum_password_length = 12', s)
+          assert n == 1, "minimum_password_length não encontrada na configuração local"
+          p.write_text(s)
+          PY
+          mkdir -p supabase/migrations
+          cp "$GITHUB_WORKSPACE/supabase/bootstrap/00-initial.sql" supabase/migrations/20261226000000_bootstrap.sql
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          supabase start > "$RUNNER_TEMP/estudo-start-rehearsal.log" 2>&1 || { echo '::error::Falha ao iniciar a stack descartável de ensaio'; tail -n 30 "$RUNNER_TEMP/estudo-start-rehearsal.log" | sed -E 's/(sb_secret_|eyJ)[A-Za-z0-9_.-]+/[omitido]/g'; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/estudo-rehearsal.env"
+          chmod 600 "$RUNNER_TEMP/estudo-rehearsal.env"
+      - name: Instalar Playwright
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Executar ensaio operacional ponta a ponta (main b8b9c6c -> S1+S2c+Fase B -> candidato -> rollback)
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/estudo-rehearsal.env"
+          test "$API_URL" = 'http://127.0.0.1:54321'
+          : "${ANON_KEY:?ANON_KEY ausente}" "${SERVICE_ROLE_KEY:?SERVICE_ROLE_KEY ausente}" "${DB_URL:?DB_URL ausente}"
+          echo "::add-mask::$ANON_KEY"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+          echo "::add-mask::$DB_URL"
+          export ESTUDO_REHEARSAL_SUPABASE_URL="$API_URL"
+          export ESTUDO_REHEARSAL_ANON_KEY="$ANON_KEY"
+          export ESTUDO_REHEARSAL_SERVICE_KEY="$SERVICE_ROLE_KEY"
+          export ESTUDO_REHEARSAL_DB_URL="$DB_URL"
+          export ESTUDO_REHEARSAL_MAIN_DIR="$RUNNER_TEMP/main-public"
+          export ESTUDO_REHEARSAL_CANDIDATE_DIR="$GITHUB_WORKSPACE/public"
+          export ESTUDO_REHEARSAL_PORT=4174
+          node tests/e2e/transition-rehearsal.browser.cjs
+      - name: Encerrar stack descartável de ensaio
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/estudo-rehearsal" && supabase stop --no-backup

@@ -37,7 +37,6 @@ function parseCloudflareHeaders(content) {
 function matchesPattern(pathname, pattern) {
   if (pattern === '/*') return true;
   if (pattern === pathname) return true;
-  if (pattern === '/index.html' && pathname === '/') return true;
   if (pattern.endsWith('/*')) {
     const prefix = pattern.slice(0, -1);
     return pathname.startsWith(prefix);

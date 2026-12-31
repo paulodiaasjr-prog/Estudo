@@ -50,6 +50,12 @@ test('A-21: Supabase JS CDN dependency is pinned to exact SemVer with SHA-384 SR
 
 test('A-10/A-21: public/_headers enforces strict hash-based CSP without unsafe-inline in script-src and matches live inline script', () => {
   const rules = parseCloudflareHeaders(headersRaw);
+  const rootSlashHeaders = resolveHeadersForPath(rules, '/');
+  assert.equal(rootSlashHeaders['X-Content-Type-Options'], 'nosniff');
+  assert.equal(rootSlashHeaders['X-Frame-Options'], 'DENY');
+  assert.equal(rootSlashHeaders['Referrer-Policy'], 'strict-origin-when-cross-origin');
+  assert.equal(rootSlashHeaders['Cache-Control'], 'no-cache');
+
   const rootHeaders = resolveHeadersForPath(rules, '/index.html');
   assert.equal(rootHeaders['X-Content-Type-Options'], 'nosniff');
   assert.equal(rootHeaders['X-Frame-Options'], 'DENY');
