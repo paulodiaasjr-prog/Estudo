@@ -830,13 +830,13 @@ async function run() {
     const hazardAfter = await getPgStudentState(userHazard.id);
     assert.equal(hazardAfter.revision, 2);
     const strippedModeTransitions = hazardAfter.data.history[0].modeTransitions;
-    const strippedBanca = hazardAfter.data.history[0].questions[0].banca;
-    assert.equal(strippedModeTransitions, undefined, 'Fase 5B: esperado que main b8b9c6c remova modeTransitions quando Fase B está aberta');
-    assert.equal(strippedBanca, undefined, 'Fase 5B: esperado que main b8b9c6c remova banca quando Fase B está aberta');
+    const afterBanca = hazardAfter.data.history[0].questions[0].banca;
+    assert.equal(strippedModeTransitions, undefined, 'Fase 5B: esperado que main b8b9c6c remova modeTransitions (ensureRecordSchema fixo) quando Fase B está aberta');
+    assert.equal(afterBanca, 'CESPE/CEBRASPE', 'Fase 5B: sanitizeQuestion em main b8b9c6c preserva banca via spread ...q');
 
-    console.log('PASS Fase 5B (PROVA EMPÍRICA DE RISCO): Com Fase B aberta sobre dados P7/P9, uma edição trivial em main (b8b9c6c) apagou silenciosamente modeTransitions e banca na rev 2 — confirmando a proibição operacional de rollback para main/Fase B após gravações P7/P9.');
+    console.log('PASS Fase 5B (PROVA EMPÍRICA DE RISCO): Com Fase B aberta sobre dados P7/P9, uma edição trivial em main (b8b9c6c) apagou silenciosamente modeTransitions (P9) na rev 2 (enquanto q.banca passou via ...q em sanitizeQuestion) — confirmando a proibição operacional de rollback para main/Fase B após gravações P7/P9.');
     console.log('ALL REHEARSAL PHASES PASSED (1, 2, 3, 4, 5A, 5B).');
-    console.log(`::notice title=Transition Rehearsal Summary::PASS 6/6 fases (1,2,3,4,5A,5B) | main=${mainHtmlHash.slice(0, 12)} cand=${candHtmlHash.slice(0, 12)} gen=${genG1} | main42501Pill="${pillInMainAfter42501}" | pendingReconciled=3/3(rev2,snaps=${pendingVersionCount}) | P7P9IntactUnderLegacyAttack=true | preP7P9Rollback=rev4 | postP7P9HazardConfirmed=true`);
+    console.log(`::notice title=Transition Rehearsal Summary::PASS 6/6 fases (1,2,3,4,5A,5B) | main=${mainHtmlHash.slice(0, 12)} cand=${candHtmlHash.slice(0, 12)} gen=${genG1} | main42501Pill="${pillInMainAfter42501}" | pendingReconciled=3/3(rev2,snaps=${pendingVersionCount}) | P7P9IntactUnderLegacyAttack=true | preP7P9Rollback=rev4 | postP7P9ModeTransitionsStripped=true(bancaPassedThrough=true)`);
   } finally {
     for (const ctx of contexts) {
       try { await ctx.unrouteAll({ behavior: 'ignoreErrors' }); } catch (_) {}
